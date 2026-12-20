@@ -830,3 +830,116 @@ func TestWriteFileAtomicCreatesMissingParentDirs(t *testing.T) {
 		t.Fatalf("read target = (%q, %v), want ({\"ok\":true}, nil)", string(data), err)
 	}
 }
+
+func TestEvalDeepestCanonicalizesExistingPrefix(t *testing.T) {
+	ws := t.TempDir()
+	existingFile := filepath.Join(ws, "doc.md")
+	if err := os.WriteFile(existingFile, []byte("ok"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	g, err := New(Config{})
+	if err != nil {
+		t.Fatalf("New() error: %v", err)
+	}
+
+	// Real OS parity: ResolveRoot and evalDeepest must agree with filepath.EvalSymlinks.
+	wantRoot, err := filepath.EvalSymlinks(ws)
+	if err != nil {
+		t.Fatalf("filepath.EvalSymlinks(%q): %v", ws, err)
+	}
+	gotRoot, err := g.ResolveRoot(ws)
+	if err != nil {
+		t.Fatalf("ResolveRoot(%q) error: %v", ws, err)
+	}
+	if gotRoot != wantRoot {
+		t.Fatalf("ResolveRoot(%q) = %q, want %q", ws, gotRoot, wantRoot)
+	}
+
+	// Mixing raw (unexpanded) root with EvalSymlinks-expanded target (and vice versa) must succeed.
+	if err := EnsureConfined([]string{wantRoot}, filepath.Join(ws, "doc.md")); err != nil {
+		t.Fatalf("EnsureConfined(canonical root, raw existing file) = %v, want nil", err)
+	}
+	if err := EnsureConfined([]string{wantRoot}, filepath.Join(ws, "future", "nested.md")); err != nil {
+		t.Fatalf("EnsureConfined(canonical root, raw non-existent file) = %v, want nil", err)
+	}
+	if err := EnsureConfined([]string{ws}, filepath.Join(wantRoot, "future", "nested.md")); err != nil {
+		t.Fatalf("EnsureConfined(raw root, canonical non-existent file) = %v, want nil", err)
+	}
+
+	// Deterministic Windows 8.3 short-path canonicalization test (runs on all OSes):
+	// simulate GetLongPathName expanding a short-name directory ("RUNNER~1") to
+	// its canonical long-name directory ("runneradmin") while preserving non-existent tails.
+	base := t.TempDir()
+	shortDir := filepath.Join(base, "RUNNER~1", "workspace")
+	longDir := filepath.Join(base, "runneradmin", "workspace")
+	if err := os.MkdirAll(shortDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(longDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(shortDir, "note.md"), []byte("hello"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	realBase, err := filepath.EvalSymlinks(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	realShortPrefix := filepath.Join(realBase, "RUNNER~1")
+	realLongPrefix := filepath.Join(realBase, "runneradmin")
+
+	origCanon := canonicalizeExistingPath
+	t.Cleanup(func() { canonicalizeExistingPath = origCanon })
+	canonicalizeExistingPath = func(p string) (string, error) {
+		resolved, err := filepath.EvalSymlinks(p)
+		if err != nil {
+			return "", err
+		}
+		if resolved == realShortPrefix || strings.HasPrefix(resolved, realShortPrefix+string(filepath.Separator)) {
+			return realLongPrefix + strings.TrimPrefix(resolved, realShortPrefix), nil
+		}
+		return resolved, nil
+	}
+
+	resolvedShortRoot, err := g.ResolveRoot(shortDir)
+	if err != nil {
+		t.Fatalf("ResolveRoot(shortDir) error: %v", err)
+	}
+	resolvedLongRoot, err := g.ResolveRoot(longDir)
+	if err != nil {
+		t.Fatalf("ResolveRoot(longDir) error: %v", err)
+	}
+	if resolvedShortRoot != resolvedLongRoot {
+		t.Fatalf("ResolveRoot(shortDir) = %q, want %q", resolvedShortRoot, resolvedLongRoot)
+	}
+
+	// EnsureConfined, ResolveRead, and ResolveWrite must accept short-path targets
+	// against long-path roots and long-path targets against short-path roots.
+	if err := EnsureConfined([]string{longDir}, filepath.Join(shortDir, "note.md")); err != nil {
+		t.Fatalf("EnsureConfined(long root, short existing file) = %v, want nil", err)
+	}
+	if err := EnsureConfined([]string{longDir}, filepath.Join(shortDir, "sub", "new.md")); err != nil {
+		t.Fatalf("EnsureConfined(long root, short non-existent file) = %v, want nil", err)
+	}
+	if err := EnsureConfined([]string{shortDir}, filepath.Join(longDir, "sub", "new.md")); err != nil {
+		t.Fatalf("EnsureConfined(short root, long non-existent file) = %v, want nil", err)
+	}
+	if got, err := g.ResolveRead(shortDir, "note.md"); err != nil {
+		t.Fatalf("ResolveRead(shortDir, note.md) error: %v", err)
+	} else if got != filepath.Join(resolvedLongRoot, "note.md") {
+		t.Fatalf("ResolveRead(shortDir, note.md) = %q, want %q", got, filepath.Join(resolvedLongRoot, "note.md"))
+	}
+	if got, err := g.ResolveWrite(shortDir, "sub/new.md"); err != nil {
+		t.Fatalf("ResolveWrite(shortDir, sub/new.md) error: %v", err)
+	} else if got != filepath.Join(resolvedLongRoot, "sub", "new.md") {
+		t.Fatalf("ResolveWrite(shortDir, sub/new.md) = %q, want %q", got, filepath.Join(resolvedLongRoot, "sub", "new.md"))
+	}
+
+	// Outside paths must still be rejected after canonicalization.
+	outsideFile := filepath.Join(base, "RUNNER~1", "other", "escape.md")
+	if err := EnsureConfined([]string{longDir}, outsideFile); !errors.Is(err, ErrOutsideRoot) {
+		t.Fatalf("EnsureConfined(long root, outside short path) = %v, want ErrOutsideRoot", err)
+	}
+}

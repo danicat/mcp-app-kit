@@ -27,6 +27,10 @@ import (
 
 const maxSymlinkHops = 40
 
+// canonicalizeExistingPath normalizes an existing path through OS-native
+// symlink and Windows 8.3 long-path resolution. Overridden only in unit tests.
+var canonicalizeExistingPath = filepath.EvalSymlinks
+
 // ErrOutsideRoot is returned when a resolved path escapes its allowed root
 // directories.
 var ErrOutsideRoot = errors.New("pathguard: path is outside allowed roots")
@@ -457,7 +461,19 @@ func evalDeepestWithBudget(p string, budget int) (string, error) {
 		}
 	}
 
-	return buildPath(curRoot, resolved), nil
+	existingLen := len(resolved) - missingCount
+	existingPath := buildPath(curRoot, resolved[:existingLen])
+	canonicalExisting, cerr := canonicalizeExistingPath(existingPath)
+	if cerr != nil {
+		return "", cerr
+	}
+	if missingCount == 0 {
+		return canonicalExisting, nil
+	}
+	parts := make([]string, 0, 1+missingCount)
+	parts = append(parts, canonicalExisting)
+	parts = append(parts, resolved[existingLen:]...)
+	return filepath.Join(parts...), nil
 }
 
 func splitAbsPath(p string) (string, []string, error) {
