@@ -1,0 +1,65 @@
+{
+  "name": "@danicat/mcp-app-kit-ui",
+  "version": "0.1.0",
+  "description": "Shared TypeScript and CSS UI primitives for MCP Apps",
+  "license": "Apache-2.0",
+  "type": "module",
+  "sideEffects": [
+    "./dist/tokens.css",
+    "./dist/primitives.css",
+    "./dist/auth-setup.css",
+    "./src/tokens.css",
+    "./src/primitives.css",
+    "./src/auth-setup.css"
+  ],
+  "files": [
+    "dist"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./tokens.css": "./dist/tokens.css",
+    "./primitives.css": "./dist/primitives.css",
+    "./auth-setup.css": "./dist/auth-setup.css",
+    "./theme": {
+      "types": "./dist/theme.d.ts",
+      "import": "./dist/theme.js"
+    },
+    "./bind": {
+      "types": "./dist/bind.d.ts",
+      "import": "./dist/bind.js"
+    },
+    "./auth-setup": {
+      "types": "./dist/auth-setup.d.ts",
+      "import": "./dist/auth-setup.js"
+    },
+    "./settings-dialog": {
+      "types": "./dist/settings-dialog.d.ts",
+      "import": "./dist/settings-dialog.js"
+    },
+    "./smoke": {
+      "types": "./dist/smoke.d.ts",
+      "import": "./dist/smoke.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc && node -e \"import('node:fs').then(fs => { for (const f of ['tokens.css', 'primitives.css', 'auth-setup.css']) fs.copyFileSync('src/' + f, 'dist/' + f); })\"",
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.test.json --noEmit",
+    "test": "npm run build && node --test test/*.test.ts"
+  },
+  "peerDependencies": {
+    "@modelcontextprotocol/ext-apps": "^2.0.0"
+  },
+  "peerDependenciesMeta": {
+    "@modelcontextprotocol/ext-apps": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/ext-apps": "^2.2.0",
+    "@types/node": "^22.0.0",
+    "typescript": "^5.8.3"
+  }
+}

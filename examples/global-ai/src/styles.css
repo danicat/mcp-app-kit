@@ -1,0 +1,161 @@
+/*
+ * Copyright 2026 Daniela Petruzalek
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+/* Detached Global AI workspace and cancellable background job panel */
+.auth-setup-mount[hidden] {
+  display: none;
+}
+
+.workspace-shell {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ui-space-4);
+  width: 100%;
+  max-width: 820px;
+  margin: 0 auto;
+  min-width: 0;
+}
+
+.workspace-shell[hidden] {
+  display: none;
+}
+
+.workspace-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ui-space-3);
+  padding: var(--ui-space-4);
+  border-radius: var(--ui-radius-md);
+  border: var(--ui-border-width) solid var(--ui-border);
+  background-color: var(--ui-surface-highest);
+  box-shadow: var(--ui-shadow-sm);
+  min-width: 0;
+}
+
+.workspace-card-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--ui-space-2);
+  min-width: 0;
+}
+
+.workspace-card-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--ui-text);
+}
+
+.workspace-card-subtitle {
+  margin: 0;
+  font-size: 13px;
+  color: var(--ui-text-secondary);
+  overflow-wrap: anywhere;
+}
+
+.job-controls {
+  display: flex;
+  align-items: flex-end;
+  flex-wrap: wrap;
+  gap: var(--ui-space-2);
+  min-width: 0;
+}
+
+.job-controls .kit-field {
+  flex: 1 1 220px;
+}
+
+.job-control-buttons {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--ui-space-2);
+}
+
+.job-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--ui-space-2);
+  font-size: 12px;
+  color: var(--ui-text-muted);
+  min-width: 0;
+}
+
+.job-log-viewer {
+  min-height: 180px;
+  max-height: 320px;
+  overflow-y: auto;
+}
+
+.job-history {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ui-space-1);
+  min-width: 0;
+}
+
+.job-history-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--ui-space-2);
+  width: 100%;
+  padding: 7px 10px;
+  border-radius: var(--ui-radius-sm);
+  border: var(--ui-border-width) solid var(--ui-border-subtle);
+  background-color: var(--ui-surface);
+  color: var(--ui-text);
+  font-family: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  text-align: left;
+  min-width: 0;
+}
+
+.job-history-item:hover {
+  border-color: var(--ui-ring);
+}
+
+.job-history-item[aria-current="true"] {
+  border-color: var(--ui-ring);
+  background-color: var(--ui-surface-highest);
+}
+
+.job-history-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+@container (max-width: 440px) {
+  .workspace-card {
+    padding: var(--ui-space-3);
+  }
+
+  .job-control-buttons {
+    width: 100%;
+  }
+
+  .job-control-buttons .kit-btn {
+    flex: 1 1 auto;
+    white-space: normal;
+  }
+}

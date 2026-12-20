@@ -1,0 +1,451 @@
+# Copyright 2026 Daniela Petruzalek
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+name: Release (Go MCP App)
+
+on:
+  workflow_call:
+    inputs:
+      go-version:
+        description: 'Go toolchain version'
+        type: string
+        default: '1.26'
+      node-version:
+        description: 'Node.js version for UI build and pre-publish launcher smoke gate'
+        type: string
+        default: '22'
+      cmd-path:
+        description: 'Go main package path for primary binary (e.g. ./cmd/server)'
+        type: string
+        required: true
+      binary-name:
+        description: 'Optional primary binary name (defaults to bin/launch.config.json binaryName, then plugin.json name)'
+        type: string
+        default: ''
+      ui-dir:
+        description: 'Optional UI directory to build before cross-compiling Go binaries'
+        type: string
+        default: ''
+      ui-build-cmd:
+        description: 'Command to build UI assets inside ui-dir'
+        type: string
+        default: 'npm ci && npm run build'
+      required-files:
+        description: 'Comma-separated paths required inside the unpacked plugin archive'
+        type: string
+        default: 'plugin.json,mcp_config.json,rules/AGENTS.md,bin/launch.mjs'
+      targets:
+        description: 'Comma-separated GOOS/GOARCH targets to cross-compile'
+        type: string
+        default: 'darwin/arm64,darwin/amd64,linux/amd64,linux/arm64,windows/amd64'
+    outputs:
+      tag:
+        description: 'Published release tag (v<version>)'
+        value: ${{ jobs.release.outputs.tag }}
+      release-url:
+        description: 'Published GitHub Release URL'
+        value: ${{ jobs.release.outputs.release-url }}
+      archive-sha256:
+        description: 'SHA-256 digest of the plugin release archive'
+        value: ${{ jobs.release.outputs.archive-sha256 }}
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build, Verify, and Release
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      release-url: ${{ steps.publish.outputs.release-url }}
+      archive-sha256: ${{ steps.package.outputs.archive-sha256 }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: ${{ inputs.go-version }}
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ inputs.node-version }}
+
+      - name: Gate 1 — Verify git tag matches plugin.json version
+        id: meta
+        shell: bash
+        env:
+          INPUT_BINARY_NAME: ${{ inputs.binary-name }}
+        run: |
+          set -euo pipefail
+          node -e '
+            const fs = require("node:fs");
+            const SAFE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+            const manifest = JSON.parse(fs.readFileSync("plugin.json", "utf8"));
+            if (!manifest.name || !manifest.version || !manifest.repository) {
+              console.error("plugin.json must define name, version, and repository.");
+              process.exit(1);
+            }
+            const refType = process.env.GITHUB_REF_TYPE;
+            const refName = process.env.GITHUB_REF_NAME;
+            const expectedTag = `v${manifest.version}`;
+            if (refType !== "tag" || refName !== expectedTag) {
+              console.error(`Tag mismatch: git ref is ${refType}:${refName}, expected tag ${expectedTag} from plugin.json.`);
+              process.exit(1);
+            }
+
+            let configBinaryName = "";
+            const companions = [];
+            if (fs.existsSync("bin/launch.config.json")) {
+              const cfg = JSON.parse(fs.readFileSync("bin/launch.config.json", "utf8"));
+              if (!cfg || typeof cfg !== "object" || Array.isArray(cfg)) {
+                console.error("bin/launch.config.json must be a JSON object.");
+                process.exit(1);
+              }
+              if (cfg.binaryName !== undefined) {
+                if (typeof cfg.binaryName !== "string" || !SAFE_NAME.test(cfg.binaryName.trim()) || cfg.binaryName.includes("..")) {
+                  console.error(`Invalid bin/launch.config.json binaryName: ${String(cfg.binaryName)}`);
+                  process.exit(1);
+                }
+                configBinaryName = cfg.binaryName.trim();
+              }
+              if (cfg.companions !== undefined) {
+                if (!Array.isArray(cfg.companions)) {
+                  console.error("bin/launch.config.json companions must be an array.");
+                  process.exit(1);
+                }
+                const seen = new Set();
+                for (const entry of cfg.companions) {
+                  let name;
+                  let cmd;
+                  if (typeof entry === "string") {
+                    name = entry.trim();
+                    cmd = `./cmd/${name}`;
+                  } else if (entry && typeof entry === "object" && !Array.isArray(entry) && typeof entry.name === "string") {
+                    name = entry.name.trim();
+                    cmd = typeof entry.cmd === "string" && entry.cmd.trim() ? entry.cmd.trim() : `./cmd/${name}`;
+                  } else {
+                    console.error("Each bin/launch.config.json companion entry must be a binary name string or {\"name\",\"cmd\"} object.");
+                    process.exit(1);
+                  }
+                  if (!SAFE_NAME.test(name) || name.includes("..")) {
+                    console.error(`Invalid companion binary name in bin/launch.config.json: ${name}`);
+                    process.exit(1);
+                  }
+                  if (!seen.has(name)) {
+                    seen.add(name);
+                    companions.push({ name, cmd });
+                  }
+                }
+              }
+            }
+
+            const binaryName = (process.env.INPUT_BINARY_NAME || "").trim() || configBinaryName || manifest.name;
+            const out = process.env.GITHUB_OUTPUT;
+            fs.appendFileSync(out, `plugin-name=${manifest.name}\n`);
+            fs.appendFileSync(out, `version=${manifest.version}\n`);
+            fs.appendFileSync(out, `tag=${expectedTag}\n`);
+            fs.appendFileSync(out, `binary-name=${binaryName}\n`);
+            fs.appendFileSync(out, `companions=${JSON.stringify(companions)}\n`);
+            console.log(`Verified tag ${expectedTag} for ${manifest.name} (binary: ${binaryName}, companions: ${companions.map((c) => c.name).join(",") || "none"})`);
+          '
+
+      - name: Build UI bundle
+        if: inputs.ui-dir != ''
+        shell: bash
+        working-directory: ${{ inputs.ui-dir }}
+        env:
+          UI_BUILD_CMD: ${{ inputs.ui-build-cmd }}
+        run: |
+          set -euo pipefail
+          bash -lc "$UI_BUILD_CMD"
+
+      - name: Cross-compile primary and companion binaries
+        shell: bash
+        env:
+          CMD_PATH: ${{ inputs.cmd-path }}
+          BINARY_NAME: ${{ steps.meta.outputs.binary-name }}
+          VERSION: ${{ steps.meta.outputs.version }}
+          TARGETS: ${{ inputs.targets }}
+          COMPANIONS_JSON: ${{ steps.meta.outputs.companions }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist/release
+
+          node -e '
+            const { execFileSync } = require("node:child_process");
+            const path = require("node:path");
+
+            const version = process.env.VERSION;
+            const targets = process.env.TARGETS.split(",").map((s) => s.trim()).filter(Boolean);
+            const companions = JSON.parse(process.env.COMPANIONS_JSON || "[]");
+
+            const binaries = [{ name: process.env.BINARY_NAME, cmd: process.env.CMD_PATH }];
+            for (const comp of companions) {
+              binaries.push({ name: comp.name, cmd: comp.cmd });
+            }
+
+            for (const pair of targets) {
+              const [goos, goarch] = pair.split("/");
+              if (!goos || !goarch) {
+                console.error(`Invalid target "${pair}"; expected GOOS/GOARCH.`);
+                process.exit(1);
+              }
+              const ext = goos === "windows" ? ".exe" : "";
+              for (const bin of binaries) {
+                const asset = `${bin.name}-v${version}-${goos}-${goarch}${ext}`;
+                const outPath = path.join("dist", "release", asset);
+                console.log(`Building ${asset} from ${bin.cmd}...`);
+                execFileSync(
+                  "go",
+                  ["build", "-trimpath", `-ldflags=-s -w -X main.version=${version}`, "-o", outPath, bin.cmd],
+                  {
+                    stdio: "inherit",
+                    env: { ...process.env, CGO_ENABLED: "0", GOOS: goos, GOARCH: goarch },
+                  },
+                );
+              }
+            }
+          '
+
+      - name: Build plugin archive and SHA-256 checksums.txt
+        id: package
+        shell: bash
+        env:
+          PLUGIN_NAME: ${{ steps.meta.outputs.plugin-name }}
+          VERSION: ${{ steps.meta.outputs.version }}
+          REQUIRED_FILES: ${{ inputs.required-files }}
+        run: |
+          set -euo pipefail
+          STAGE_DIR="${RUNNER_TEMP}/plugin-stage"
+          rm -rf "$STAGE_DIR"
+          mkdir -p "$STAGE_DIR"
+
+          copy_if_exists() {
+            local src="$1"
+            if [ -e "$src" ]; then
+              mkdir -p "$STAGE_DIR/$(dirname "$src")"
+              cp -R "$src" "$STAGE_DIR/$src"
+            fi
+          }
+
+          # Include standard plugin package files and directories (excluding compiled binaries in bin/).
+          for item in plugin.json mcp_config.json rules skills assets LICENSE README.md bin/launch.mjs bin/launch.config.json; do
+            copy_if_exists "$item"
+          done
+
+          # Ensure every path listed in required-files is staged.
+          IFS=',' read -ra REQ_ARR <<< "$REQUIRED_FILES"
+          for raw in "${REQ_ARR[@]}"; do
+            req="$(echo "$raw" | xargs)"
+            [ -z "$req" ] && continue
+            if [ ! -e "$req" ]; then
+              echo "Required plugin file missing from workspace: $req" >&2
+              exit 1
+            fi
+            copy_if_exists "$req"
+          done
+
+          ARCHIVE_NAME="${PLUGIN_NAME}-v${VERSION}.tar.gz"
+          tar -C "$STAGE_DIR" -czf "dist/release/${ARCHIVE_NAME}" .
+
+          (
+            cd dist/release
+            rm -f checksums.txt
+            LC_ALL=C sha256sum * > checksums.txt
+          )
+
+          ARCHIVE_SHA="$(sha256sum "dist/release/${ARCHIVE_NAME}" | awk '{print $1}')"
+          echo "archive-name=${ARCHIVE_NAME}" >> "$GITHUB_OUTPUT"
+          echo "archive-sha256=${ARCHIVE_SHA}" >> "$GITHUB_OUTPUT"
+          echo "Built dist/release/${ARCHIVE_NAME} (sha256:${ARCHIVE_SHA})"
+
+      - name: Gate 2 — Read-only unpacked archive verification and live launcher bootstrap smoke test
+        shell: bash
+        env:
+          PLUGIN_NAME: ${{ steps.meta.outputs.plugin-name }}
+          BINARY_NAME: ${{ steps.meta.outputs.binary-name }}
+          VERSION: ${{ steps.meta.outputs.version }}
+          ARCHIVE_NAME: ${{ steps.package.outputs.archive-name }}
+          REQUIRED_FILES: ${{ inputs.required-files }}
+          COMPANIONS_JSON: ${{ steps.meta.outputs.companions }}
+        run: |
+          set -euo pipefail
+          UNPACKED="${RUNNER_TEMP}/unpacked-plugin"
+          rm -rf "$UNPACKED"
+          mkdir -p "$UNPACKED"
+
+          cleanup() {
+            chmod -R u+w "$UNPACKED" 2>/dev/null || true
+          }
+          trap cleanup EXIT
+
+          tar -xzf "dist/release/${ARCHIVE_NAME}" -C "$UNPACKED"
+
+          # Verify all required files exist in the unpacked archive.
+          IFS=',' read -ra REQ_ARR <<< "$REQUIRED_FILES"
+          for raw in "${REQ_ARR[@]}"; do
+            req="$(echo "$raw" | xargs)"
+            [ -z "$req" ] && continue
+            if [ ! -e "${UNPACKED}/${req}" ]; then
+              echo "Unpacked archive missing required file: ${req}" >&2
+              exit 1
+            fi
+          done
+
+          # Verify checksums.txt integrity for every release artifact.
+          (cd dist/release && sha256sum -c checksums.txt)
+
+          # Enforce read-only PLUGIN_ROOT before running live bootstrap smoke test.
+          chmod -R a-w "$UNPACKED"
+
+          UNPACKED_DIR="$UNPACKED" node -e '
+            const { spawn } = require("node:child_process");
+            const crypto = require("node:crypto");
+            const fs = require("node:fs");
+            const http = require("node:http");
+            const os = require("node:os");
+            const path = require("node:path");
+
+            const unpacked = process.env.UNPACKED_DIR;
+            const pluginName = process.env.PLUGIN_NAME;
+            const binaryName = process.env.BINARY_NAME;
+            const version = process.env.VERSION;
+            const companions = JSON.parse(process.env.COMPANIONS_JSON || "[]");
+            const releaseDir = path.resolve("dist/release");
+            const expectedAsset = `${binaryName}-v${version}-linux-amd64`;
+            const sha256 = (p) => crypto.createHash("sha256").update(fs.readFileSync(p)).digest("hex");
+            const expectedHash = sha256(path.join(releaseDir, expectedAsset));
+
+            const server = http.createServer((req, res) => {
+              const name = path.basename((req.url || "/").split("?")[0]);
+              const filePath = path.join(releaseDir, name);
+              if (!fs.existsSync(filePath)) {
+                res.writeHead(404);
+                res.end("Not found");
+                return;
+              }
+              res.writeHead(200);
+              fs.createReadStream(filePath).pipe(res);
+            });
+
+            async function smokeCase(label, envExtra, expectedCacheDir) {
+              const child = spawn(process.execPath, [path.join(unpacked, "bin", "launch.mjs")], {
+                env: {
+                  PATH: process.env.PATH,
+                  PLUGIN_ROOT: unpacked,
+                  MCP_APP_KIT_RELEASE_BASE_URL: `http://127.0.0.1:${server.address().port}`,
+                  ...envExtra,
+                },
+                stdio: ["pipe", "pipe", "pipe"],
+              });
+
+              // Close stdin immediately so stdio MCP servers exit cleanly on EOF.
+              child.stdin.end();
+
+              let stderr = "";
+              child.stderr.on("data", (d) => { stderr += d.toString("utf8"); });
+
+              const result = await new Promise((resolve) => {
+                let settled = false;
+                const timer = setTimeout(() => {
+                  if (!settled) {
+                    settled = true;
+                    child.kill("SIGTERM");
+                    resolve({ timedOutCleanly: true, code: 0, stderr });
+                  }
+                }, 3000);
+                child.on("exit", (code, signal) => {
+                  if (!settled) {
+                    settled = true;
+                    clearTimeout(timer);
+                    resolve({ timedOutCleanly: false, code, signal, stderr });
+                  }
+                });
+              });
+
+              const cachedBinary = path.join(expectedCacheDir, expectedAsset);
+              if (!fs.existsSync(cachedBinary)) {
+                throw new Error(`[${label}] Expected cached binary not found at ${cachedBinary}.\nstderr:\n${result.stderr}`);
+              }
+              const actualHash = sha256(cachedBinary);
+              if (actualHash !== expectedHash) {
+                throw new Error(`[${label}] Cached binary SHA-256 mismatch: expected ${expectedHash}, got ${actualHash}`);
+              }
+              for (const comp of companions) {
+                const compAsset = `${comp.name}-v${version}-linux-amd64`;
+                const cachedComp = path.join(expectedCacheDir, compAsset);
+                if (!fs.existsSync(cachedComp)) {
+                  throw new Error(`[${label}] Expected companion binary missing from cache: ${compAsset}`);
+                }
+                const expectedCompHash = sha256(path.join(releaseDir, compAsset));
+                const actualCompHash = sha256(cachedComp);
+                if (actualCompHash !== expectedCompHash) {
+                  throw new Error(`[${label}] Cached companion SHA-256 mismatch for ${compAsset}: expected ${expectedCompHash}, got ${actualCompHash}`);
+                }
+              }
+              if (!result.timedOutCleanly && result.code !== 0) {
+                throw new Error(`[${label}] Launched binary exited non-zero (${result.code}):\n${result.stderr}`);
+              }
+              console.log(`Smoke gate PASS (${label}): verified ${cachedBinary}`);
+            }
+
+            (async () => {
+              await new Promise((r) => server.listen(0, "127.0.0.1", r));
+              const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), "release-go-smoke-"));
+              try {
+                // Case 1: PLUGIN_DATA set with clean empty HOME
+                const home1 = path.join(tmpBase, "home1");
+                const data1 = path.join(tmpBase, "data1");
+                fs.mkdirSync(home1, { recursive: true });
+                await smokeCase(
+                  "PLUGIN_DATA set",
+                  { HOME: home1, USERPROFILE: home1, PLUGIN_DATA: data1 },
+                  path.join(data1, "bin"),
+                );
+
+                // Case 2: PLUGIN_DATA unset with clean empty HOME (OS cache fallback)
+                const home2 = path.join(tmpBase, "home2");
+                fs.mkdirSync(home2, { recursive: true });
+                await smokeCase(
+                  "PLUGIN_DATA unset",
+                  { HOME: home2, USERPROFILE: home2 },
+                  path.join(home2, ".cache", pluginName, "bin"),
+                );
+              } finally {
+                server.close();
+                fs.rmSync(tmpBase, { recursive: true, force: true });
+              }
+            })().catch((err) => {
+              console.error(err && err.message ? err.message : String(err));
+              process.exit(1);
+            });
+          '
+
+      - name: Publish GitHub Release
+        id: publish
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          set -euo pipefail
+          gh release create "$TAG" dist/release/* --title "$TAG" --generate-notes
+          RELEASE_URL="$(gh release view "$TAG" --json url --jq .url)"
+          echo "release-url=${RELEASE_URL}" >> "$GITHUB_OUTPUT"
+          echo "Published release: ${RELEASE_URL}"

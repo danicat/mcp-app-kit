@@ -1,0 +1,113 @@
+# Copyright 2026 Daniela Petruzalek
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+name: CI (Node MCP App)
+
+on:
+  workflow_call:
+    inputs:
+      node-version:
+        description: 'Node.js version'
+        type: string
+        default: '22'
+      build-cmd:
+        description: 'Build command'
+        type: string
+        default: 'npm run build'
+      test-cmd:
+        description: 'Test command executed in a clean isolated HOME'
+        type: string
+        default: 'npm test'
+      html-bundle-path:
+        description: 'Optional built HTML bundle path to smoke-check'
+        type: string
+        default: ''
+
+jobs:
+  test:
+    name: Test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ inputs.node-version }}
+
+      - name: Install dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm ci
+
+      - name: Build project
+        shell: bash
+        env:
+          BUILD_CMD: ${{ inputs.build-cmd }}
+        run: |
+          set -euo pipefail
+          bash -lc "$BUILD_CMD"
+
+      - name: Smoke-check HTML bundle
+        if: inputs.html-bundle-path != ''
+        shell: bash
+        env:
+          HTML_BUNDLE_PATH: ${{ inputs.html-bundle-path }}
+        run: |
+          set -euo pipefail
+          node -e '
+            const fs = require("node:fs");
+            const p = process.env.HTML_BUNDLE_PATH;
+            if (!fs.existsSync(p)) {
+              console.error(`HTML bundle not found: ${p}`);
+              process.exit(1);
+            }
+            const html = fs.readFileSync(p, "utf8");
+            if (html.trim().length === 0) {
+              console.error(`HTML bundle is empty: ${p}`);
+              process.exit(1);
+            }
+            if (!/<(?:!doctype\s+html|html)\b/i.test(html)) {
+              console.error(`HTML bundle missing root <html> markup: ${p}`);
+              process.exit(1);
+            }
+            console.log(`HTML bundle OK: ${p} (${Buffer.byteLength(html, "utf8")} bytes)`);
+          '
+
+      - name: Run tests in clean isolated HOME
+        shell: bash
+        env:
+          TEST_CMD: ${{ inputs.test-cmd }}
+        run: |
+          set -euo pipefail
+          export npm_config_cache="${RUNNER_TEMP}/npm-cache"
+          CLEAN_HOME="${RUNNER_TEMP}/clean-home-node"
+          rm -rf "$CLEAN_HOME"
+          mkdir -p "$CLEAN_HOME/.config" "$CLEAN_HOME/.cache" "$CLEAN_HOME/AppData/Local" "$CLEAN_HOME/AppData/Roaming"
+
+          export HOME="$CLEAN_HOME"
+          export USERPROFILE="$CLEAN_HOME"
+          export XDG_CONFIG_HOME="$CLEAN_HOME/.config"
+          export XDG_CACHE_HOME="$CLEAN_HOME/.cache"
+          export LOCALAPPDATA="$CLEAN_HOME/AppData/Local"
+          export APPDATA="$CLEAN_HOME/AppData/Roaming"
+
+          bash -lc "$TEST_CMD"

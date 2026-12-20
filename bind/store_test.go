@@ -1,0 +1,425 @@
+// Copyright 2026 Daniela Petruzalek
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package bind
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+type fakeClock struct {
+	mu  sync.Mutex
+	now time.Time
+}
+
+func newFakeClock(start time.Time) *fakeClock {
+	return &fakeClock{now: start}
+}
+
+func (c *fakeClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.now
+}
+
+func (c *fakeClock) Advance(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.now = c.now.Add(d)
+}
+
+func activeSlots[T any](s *Store[T]) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.pruneLocked(s.clock())
+	return len(s.slots)
+}
+
+func TestValidateToken(t *testing.T) {
+	t.Parallel()
+
+	if MinTokenLen != 24 || MaxTokenLen != 64 {
+		t.Fatalf("token bounds = [%d, %d], want [24, 64]", MinTokenLen, MaxTokenLen)
+	}
+
+	cases := []struct {
+		name    string
+		token   string
+		wantErr bool
+	}{
+		{name: "min_length", token: strings.Repeat("a", MinTokenLen), wantErr: false},
+		{name: "max_length", token: strings.Repeat("Z", MaxTokenLen), wantErr: false},
+		{name: "allowed_charset", token: "AbcDef0123456789_-abcdef", wantErr: false},
+		{name: "too_short", token: strings.Repeat("a", MinTokenLen-1), wantErr: true},
+		{name: "too_long", token: strings.Repeat("a", MaxTokenLen+1), wantErr: true},
+		{name: "space_rejected", token: "valid_prefix_1234567 890", wantErr: true},
+		{name: "slash_rejected", token: "valid_prefix_1234567/890", wantErr: true},
+		{name: "dot_rejected", token: "valid_prefix_1234567.890", wantErr: true},
+		{name: "non_ascii_rejected", token: "valid_prefix_1234567é890", wantErr: true},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			err := ValidateToken(tc.token)
+			if tc.wantErr && err == nil {
+				t.Fatalf("ValidateToken(%q) = nil, want error", tc.token)
+			}
+			if !tc.wantErr && err != nil {
+				t.Fatalf("ValidateToken(%q) = %v, want nil", tc.token, err)
+			}
+		})
+	}
+}
+
+func TestStoreFulfillBeforeWaitAndSingleUse(t *testing.T) {
+	t.Parallel()
+
+	type binding struct {
+		Workspace string
+		Target    string
+	}
+
+	s := NewStore[binding](Options{})
+	token := "token_fulfill_before_wait_01"
+	want := binding{
+		Workspace: "/repo/main",
+		Target:    "README.md",
+	}
+
+	if err := s.Fulfill(token, want); err != nil {
+		t.Fatalf("Fulfill() error = %v", err)
+	}
+	if got := activeSlots(s); got != 1 {
+		t.Fatalf("activeSlots() = %d, want 1", got)
+	}
+
+	got, ok, err := s.Wait(context.Background(), token, time.Second)
+	if err != nil {
+		t.Fatalf("first Wait() error = %v", err)
+	}
+	if !ok {
+		t.Fatalf("first Wait() ok = false, want true")
+	}
+	if got != want {
+		t.Fatalf("first Wait() = %+v, want %+v", got, want)
+	}
+	if n := activeSlots(s); n != 0 {
+		t.Fatalf("activeSlots() after single-use consume = %d, want 0", n)
+	}
+
+	// Second Wait must not see the already-consumed binding.
+	got2, ok2, err := s.Wait(context.Background(), token, 25*time.Millisecond)
+	if err != nil {
+		t.Fatalf("second Wait() error = %v", err)
+	}
+	if ok2 {
+		t.Fatalf("second Wait() ok = true (got %+v), want false", got2)
+	}
+	if n := activeSlots(s); n != 0 {
+		t.Fatalf("activeSlots() after timeout cleanup = %d, want 0", n)
+	}
+}
+
+func TestStoreWaitBeforeFulfillInstantWakeup(t *testing.T) {
+	t.Parallel()
+
+	s := NewStore[string](Options{MaxWait: 5 * time.Second})
+	token := "token_wait_before_fulfill_01"
+
+	type waitRes struct {
+		val string
+		ok  bool
+		err error
+		dur time.Duration
+	}
+	ch := make(chan waitRes, 1)
+
+	go func() {
+		start := time.Now()
+		val, ok, err := s.Wait(context.Background(), token, 5*time.Second)
+		ch <- waitRes{val: val, ok: ok, err: err, dur: time.Since(start)}
+	}()
+
+	// Wait until the waiter slot is registered.
+	deadline := time.Now().Add(time.Second)
+	for activeSlots(s) == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("timed out waiting for waiter slot registration")
+		}
+		time.Sleep(time.Millisecond)
+	}
+
+	if err := s.Fulfill(token, "bound-workspace"); err != nil {
+		t.Fatalf("Fulfill() error = %v", err)
+	}
+
+	res := <-ch
+	if res.err != nil {
+		t.Fatalf("Wait() error = %v", res.err)
+	}
+	if !res.ok || res.val != "bound-workspace" {
+		t.Fatalf("Wait() = (%q, %v), want (%q, true)", res.val, res.ok, "bound-workspace")
+	}
+	if res.dur > time.Second {
+		t.Fatalf("Wait() wakeup took %v, expected instant wakeup", res.dur)
+	}
+	if n := activeSlots(s); n != 0 {
+		t.Fatalf("activeSlots() after wakeup consume = %d, want 0", n)
+	}
+}
+
+func TestStoreSequentialWaitBurstsCatchLateFulfill(t *testing.T) {
+	t.Parallel()
+
+	s := NewStore[string](Options{})
+	token := "token_sequential_bursts_01"
+
+	// First short wait times out without fulfillment.
+	_, ok, err := s.Wait(context.Background(), token, 15*time.Millisecond)
+	if err != nil || ok {
+		t.Fatalf("first Wait() = (_, %v, %v), want (_, false, nil)", ok, err)
+	}
+
+	// Fulfillment arrives between bursts.
+	if err := s.Fulfill(token, "late-value"); err != nil {
+		t.Fatalf("Fulfill() error = %v", err)
+	}
+
+	// Second wait catches it immediately.
+	val, ok, err := s.Wait(context.Background(), token, time.Second)
+	if err != nil || !ok || val != "late-value" {
+		t.Fatalf("second Wait() = (%q, %v, %v), want (%q, true, nil)", val, ok, err, "late-value")
+	}
+}
+
+func TestStoreTTLExpiration(t *testing.T) {
+	t.Parallel()
+
+	clk := newFakeClock(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+	s := NewStore[string](Options{
+		TTL:   30 * time.Second,
+		Clock: clk.Now,
+	})
+	token := "token_ttl_expiration_001"
+
+	if err := s.Fulfill(token, "ephemeral"); err != nil {
+		t.Fatalf("Fulfill() error = %v", err)
+	}
+	if got := activeSlots(s); got != 1 {
+		t.Fatalf("activeSlots() before expiry = %d, want 1", got)
+	}
+
+	clk.Advance(29 * time.Second)
+	if got := activeSlots(s); got != 1 {
+		t.Fatalf("activeSlots() at 29s = %d, want 1", got)
+	}
+
+	clk.Advance(1 * time.Second)
+	if got := activeSlots(s); got != 0 {
+		t.Fatalf("activeSlots() at 30s = %d, want 0", got)
+	}
+
+	_, ok, err := s.Wait(context.Background(), token, 15*time.Millisecond)
+	if err != nil {
+		t.Fatalf("Wait() after expiry error = %v", err)
+	}
+	if ok {
+		t.Fatal("Wait() after expiry returned ok = true, want false")
+	}
+}
+
+func TestStoreEarliestExpiringEviction(t *testing.T) {
+	t.Parallel()
+
+	clk := newFakeClock(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+	s := NewStore[string](Options{
+		TTL:        60 * time.Second,
+		MaxEntries: 3,
+		Clock:      clk.Now,
+	})
+
+	tok1 := "token_evict_earliest_001"
+	tok2 := "token_evict_earliest_002"
+	tok3 := "token_evict_earliest_003"
+	tok4 := "token_evict_earliest_004"
+
+	// Insert tok1 at t=0 (expires t=60), tok2 at t=10 (expires t=70), tok3 at t=20 (expires t=80).
+	if err := s.Fulfill(tok1, "v1"); err != nil {
+		t.Fatalf("Fulfill(tok1) error = %v", err)
+	}
+	clk.Advance(10 * time.Second)
+	if err := s.Fulfill(tok2, "v2"); err != nil {
+		t.Fatalf("Fulfill(tok2) error = %v", err)
+	}
+	clk.Advance(10 * time.Second)
+	if err := s.Fulfill(tok3, "v3"); err != nil {
+		t.Fatalf("Fulfill(tok3) error = %v", err)
+	}
+
+	// Refresh tok1 at t=30 so its expiresAt becomes t=90; now tok2 (t=70) is earliest-expiring!
+	clk.Advance(10 * time.Second)
+	if err := s.Fulfill(tok1, "v1-refreshed"); err != nil {
+		t.Fatalf("Fulfill(tok1 refresh) error = %v", err)
+	}
+
+	// Inserting tok4 at capacity=3 must evict tok2 (earliest expiresAt=t=70).
+	clk.Advance(5 * time.Second)
+	if err := s.Fulfill(tok4, "v4"); err != nil {
+		t.Fatalf("Fulfill(tok4) error = %v", err)
+	}
+	if got := activeSlots(s); got != 3 {
+		t.Fatalf("activeSlots() = %d, want 3", got)
+	}
+
+	// tok1, tok3, tok4 must all still be present with expected values (proving
+	// tok2 was the slot evicted at capacity=3).
+	for _, want := range []struct {
+		tok string
+		val string
+	}{
+		{tok1, "v1-refreshed"},
+		{tok3, "v3"},
+		{tok4, "v4"},
+	} {
+		got, ok, err := s.Wait(context.Background(), want.tok, time.Second)
+		if err != nil || !ok || got != want.val {
+			t.Fatalf("Wait(%s) = (%q, %v, %v), want (%q, true, nil)", want.tok, got, ok, err, want.val)
+		}
+	}
+
+	// tok2 was evicted and must not be present.
+	if _, ok, err := s.Wait(context.Background(), tok2, 10*time.Millisecond); err != nil || ok {
+		t.Fatalf("Wait(tok2) = (_, %v, %v), want (_, false, nil)", ok, err)
+	}
+	if got := activeSlots(s); got != 0 {
+		t.Fatalf("activeSlots() = %d, want 0", got)
+	}
+}
+
+func TestStoreContextCancellation(t *testing.T) {
+	t.Parallel()
+
+	s := NewStore[string](Options{})
+	token := "token_context_cancel_001"
+
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		time.Sleep(20 * time.Millisecond)
+		cancel()
+	}()
+
+	_, ok, err := s.Wait(ctx, token, 5*time.Second)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("Wait() error = %v, want context.Canceled", err)
+	}
+	if ok {
+		t.Fatal("Wait() ok = true, want false")
+	}
+	if n := activeSlots(s); n != 0 {
+		t.Fatalf("activeSlots() after cancel = %d, want 0", n)
+	}
+}
+
+func TestStoreTimeoutClampedToMaxWait(t *testing.T) {
+	t.Parallel()
+
+	s := NewStore[string](Options{MaxWait: 30 * time.Millisecond})
+	token := "token_timeout_clamp_0001"
+
+	start := time.Now()
+	_, ok, err := s.Wait(context.Background(), token, 10*time.Second)
+	elapsed := time.Since(start)
+	if err != nil || ok {
+		t.Fatalf("Wait() = (_, %v, %v), want (_, false, nil)", ok, err)
+	}
+	if elapsed > 500*time.Millisecond {
+		t.Fatalf("Wait() took %v, expected clamping to MaxWait (30ms)", elapsed)
+	}
+}
+
+func TestStoreInvalidTokensRejected(t *testing.T) {
+	t.Parallel()
+
+	s := NewStore[string](Options{})
+	if err := s.Fulfill("short", "v"); err == nil {
+		t.Fatal("Fulfill(short) = nil, want error")
+	}
+	if _, _, err := s.Wait(context.Background(), "short", time.Second); err == nil {
+		t.Fatal("Wait(short) = nil, want error")
+	}
+}
+
+func TestStoreConcurrentStress(t *testing.T) {
+	t.Parallel()
+
+	s := NewStore[int](Options{
+		MaxEntries: 128,
+		MaxWait:    time.Second,
+	})
+
+	const pairs = 64
+	var delivered atomic.Int64
+	var wg sync.WaitGroup
+
+	for i := range pairs {
+		tok := fmt.Sprintf("stress_token_0000_%08d", i)
+		// Spawn two competing waiters and one fulfiller per token to verify
+		// strictly single-use delivery under concurrent contention.
+		for range 2 {
+			wg.Add(1)
+			go func(token string, want int) {
+				defer wg.Done()
+				val, ok, err := s.Wait(context.Background(), token, 500*time.Millisecond)
+				if err != nil {
+					t.Errorf("Wait(%s) unexpected error: %v", token, err)
+					return
+				}
+				if ok {
+					if val != want {
+						t.Errorf("Wait(%s) = %d, want %d", token, val, want)
+					}
+					delivered.Add(1)
+				}
+			}(tok, i)
+		}
+
+		wg.Add(1)
+		go func(token string, val int) {
+			defer wg.Done()
+			if val%2 == 0 {
+				time.Sleep(time.Duration(val%5) * time.Millisecond)
+			}
+			if err := s.Fulfill(token, val); err != nil {
+				t.Errorf("Fulfill(%s) error: %v", token, err)
+			}
+		}(tok, i)
+	}
+
+	wg.Wait()
+
+	if got := delivered.Load(); got != pairs {
+		t.Fatalf("total single-use deliveries = %d, want exactly %d", got, pairs)
+	}
+	if n := activeSlots(s); n != 0 {
+		t.Fatalf("activeSlots() after stress = %d, want 0", n)
+	}
+}

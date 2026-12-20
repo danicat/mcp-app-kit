@@ -1,0 +1,180 @@
+/*
+ * Copyright 2026 Daniela Petruzalek
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+/* Sidepanel Example layout styles (layered on top of @danicat/mcp-app-kit-ui) */
+.kit-zone-dock {
+  flex-direction: column;
+  align-items: stretch;
+}
+
+.sp-strip-input {
+  flex: 1 1 180px;
+  min-width: 0;
+}
+
+.sp-path-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--ui-space-2);
+  margin-bottom: var(--ui-space-3);
+  min-width: 0;
+}
+
+.sp-breadcrumb {
+  font-family: var(--ui-font-mono);
+  font-size: 12px;
+  color: var(--ui-text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.sp-file-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--ui-space-1);
+  min-width: 0;
+}
+
+.sp-file-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--ui-space-2);
+  width: 100%;
+  min-width: 0;
+  padding: 8px 10px;
+  border-radius: var(--ui-radius-sm);
+  border: var(--ui-border-width) solid var(--ui-border-subtle);
+  background-color: var(--ui-surface-highest);
+  color: var(--ui-text);
+  font-family: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.sp-file-row:hover {
+  border-color: var(--ui-ring);
+}
+
+.sp-file-row:focus-visible {
+  outline: 2px solid var(--ui-ring);
+  outline-offset: 1px;
+}
+
+.sp-file-row[aria-selected="true"] {
+  border-color: var(--ui-accent);
+  background-color: var(--ui-info-bg);
+}
+
+.sp-file-main {
+  display: flex;
+  align-items: center;
+  gap: var(--ui-space-2);
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.sp-file-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.sp-file-meta {
+  flex: 0 0 auto;
+  font-family: var(--ui-font-mono);
+  font-size: 11px;
+  color: var(--ui-text-muted);
+}
+
+.sp-empty {
+  margin: var(--ui-space-4) 0;
+  font-size: 13px;
+  color: var(--ui-text-muted);
+  text-align: center;
+}
+
+.sp-dock-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--ui-space-2);
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.sp-dock-target {
+  font-family: var(--ui-font-mono);
+  font-size: 12px;
+  color: var(--ui-text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+  flex: 1 1 140px;
+}
+
+.sp-dock-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--ui-space-2);
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.sp-check-row {
+  display: flex;
+  align-items: center;
+  gap: var(--ui-space-2);
+  font-size: 13px;
+  color: var(--ui-text);
+  cursor: pointer;
+}
+
+.sp-title-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+/* Tooltip positioning inside header: drop below icon so it never clips above top edge */
+.kit-zone-header .kit-tooltip {
+  bottom: auto;
+  top: calc(100% + 6px);
+  left: auto;
+  right: 0;
+  transform: none;
+}
+
+@container (max-width: 440px) {
+  .sp-dock-actions {
+    width: 100%;
+  }
+
+  .sp-dock-actions .kit-btn {
+    flex: 1 1 0;
+  }
+}

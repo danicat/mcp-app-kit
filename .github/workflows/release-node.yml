@@ -1,0 +1,260 @@
+# Copyright 2026 Daniela Petruzalek
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+name: Release (Node MCP App)
+
+on:
+  workflow_call:
+    inputs:
+      node-version:
+        description: 'Node.js version'
+        type: string
+        default: '22'
+      build-cmd:
+        description: 'Build command'
+        type: string
+        default: 'npm run build'
+      required-files:
+        description: 'Comma-separated paths required inside the unpacked plugin archive'
+        type: string
+        default: 'plugin.json,mcp_config.json,rules/AGENTS.md,dist/server.mjs'
+      archive-paths:
+        description: 'Space-separated files and directories to include in the release archive when present'
+        type: string
+        default: 'plugin.json mcp_config.json rules skills dist assets LICENSE README.md'
+      smoke-entry:
+        description: 'Relative path to Node entry script inside the unpacked archive for startup smoke check'
+        type: string
+        default: 'dist/server.mjs'
+    outputs:
+      tag:
+        description: 'Published release tag (v<version>)'
+        value: ${{ jobs.release.outputs.tag }}
+      release-url:
+        description: 'Published GitHub Release URL'
+        value: ${{ jobs.release.outputs.release-url }}
+      archive-sha256:
+        description: 'SHA-256 digest of the plugin release archive'
+        value: ${{ jobs.release.outputs.archive-sha256 }}
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build, Verify, and Release
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      release-url: ${{ steps.publish.outputs.release-url }}
+      archive-sha256: ${{ steps.package.outputs.archive-sha256 }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ inputs.node-version }}
+
+      - name: Gate 1 — Verify git tag matches plugin.json version
+        id: meta
+        shell: bash
+        run: |
+          set -euo pipefail
+          node -e '
+            const fs = require("node:fs");
+            const manifest = JSON.parse(fs.readFileSync("plugin.json", "utf8"));
+            if (!manifest.name || !manifest.version) {
+              console.error("plugin.json must define name and version.");
+              process.exit(1);
+            }
+            const refType = process.env.GITHUB_REF_TYPE;
+            const refName = process.env.GITHUB_REF_NAME;
+            const expectedTag = `v${manifest.version}`;
+            if (refType !== "tag" || refName !== expectedTag) {
+              console.error(`Tag mismatch: git ref is ${refType}:${refName}, expected tag ${expectedTag} from plugin.json.`);
+              process.exit(1);
+            }
+            const out = process.env.GITHUB_OUTPUT;
+            fs.appendFileSync(out, `plugin-name=${manifest.name}\n`);
+            fs.appendFileSync(out, `version=${manifest.version}\n`);
+            fs.appendFileSync(out, `tag=${expectedTag}\n`);
+            console.log(`Verified tag ${expectedTag} for ${manifest.name}`);
+          '
+
+      - name: Install dependencies and build
+        shell: bash
+        env:
+          BUILD_CMD: ${{ inputs.build-cmd }}
+        run: |
+          set -euo pipefail
+          npm ci
+          bash -lc "$BUILD_CMD"
+
+      - name: Bundle plugin archive and SHA-256 checksums.txt
+        id: package
+        shell: bash
+        env:
+          PLUGIN_NAME: ${{ steps.meta.outputs.plugin-name }}
+          VERSION: ${{ steps.meta.outputs.version }}
+          ARCHIVE_PATHS: ${{ inputs.archive-paths }}
+          REQUIRED_FILES: ${{ inputs.required-files }}
+        run: |
+          set -euo pipefail
+          STAGE_DIR="${RUNNER_TEMP}/plugin-stage"
+          rm -rf "$STAGE_DIR"
+          mkdir -p "$STAGE_DIR" release-artifacts
+
+          copy_if_exists() {
+            local src="$1"
+            if [ -e "$src" ]; then
+              mkdir -p "$STAGE_DIR/$(dirname "$src")"
+              cp -R "$src" "$STAGE_DIR/$src"
+            fi
+          }
+
+          # shellcheck disable=SC2086
+          for item in $ARCHIVE_PATHS; do
+            copy_if_exists "$item"
+          done
+
+          IFS=',' read -ra REQ_ARR <<< "$REQUIRED_FILES"
+          for raw in "${REQ_ARR[@]}"; do
+            req="$(echo "$raw" | xargs)"
+            [ -z "$req" ] && continue
+            if [ ! -e "$req" ]; then
+              echo "Required plugin file missing from workspace: $req" >&2
+              exit 1
+            fi
+            copy_if_exists "$req"
+          done
+
+          ARCHIVE_NAME="${PLUGIN_NAME}-v${VERSION}.tar.gz"
+          tar -C "$STAGE_DIR" -czf "release-artifacts/${ARCHIVE_NAME}" .
+
+          (
+            cd release-artifacts
+            rm -f checksums.txt
+            LC_ALL=C sha256sum * > checksums.txt
+          )
+
+          ARCHIVE_SHA="$(sha256sum "release-artifacts/${ARCHIVE_NAME}" | awk '{print $1}')"
+          echo "archive-name=${ARCHIVE_NAME}" >> "$GITHUB_OUTPUT"
+          echo "archive-sha256=${ARCHIVE_SHA}" >> "$GITHUB_OUTPUT"
+          echo "Built release-artifacts/${ARCHIVE_NAME} (sha256:${ARCHIVE_SHA})"
+
+      - name: Gate 2 — Read-only unpacked archive verification and clean-HOME startup smoke check
+        shell: bash
+        env:
+          ARCHIVE_NAME: ${{ steps.package.outputs.archive-name }}
+          REQUIRED_FILES: ${{ inputs.required-files }}
+          SMOKE_ENTRY: ${{ inputs.smoke-entry }}
+        run: |
+          set -euo pipefail
+          UNPACKED="${RUNNER_TEMP}/unpacked-plugin"
+          rm -rf "$UNPACKED"
+          mkdir -p "$UNPACKED"
+
+          cleanup() {
+            chmod -R u+w "$UNPACKED" 2>/dev/null || true
+          }
+          trap cleanup EXIT
+
+          tar -xzf "release-artifacts/${ARCHIVE_NAME}" -C "$UNPACKED"
+
+          IFS=',' read -ra REQ_ARR <<< "$REQUIRED_FILES"
+          for raw in "${REQ_ARR[@]}"; do
+            req="$(echo "$raw" | xargs)"
+            [ -z "$req" ] && continue
+            if [ ! -e "${UNPACKED}/${req}" ]; then
+              echo "Unpacked archive missing required file: ${req}" >&2
+              exit 1
+            fi
+          done
+
+          (cd release-artifacts && sha256sum -c checksums.txt)
+
+          chmod -R a-w "$UNPACKED"
+
+          ENTRY_PATH="${UNPACKED}/${SMOKE_ENTRY}"
+          if [ ! -f "$ENTRY_PATH" ]; then
+            echo "Smoke entry file not found in unpacked archive: ${SMOKE_ENTRY}" >&2
+            exit 1
+          fi
+
+          node --check "$ENTRY_PATH"
+
+          UNPACKED_DIR="$UNPACKED" ENTRY_FILE="$ENTRY_PATH" node -e '
+            const { spawn } = require("node:child_process");
+            const fs = require("node:fs");
+            const os = require("node:os");
+            const path = require("node:path");
+
+            const cleanHome = fs.mkdtempSync(path.join(os.tmpdir(), "release-node-smoke-"));
+            const child = spawn(process.execPath, [process.env.ENTRY_FILE], {
+              env: {
+                PATH: process.env.PATH,
+                HOME: cleanHome,
+                USERPROFILE: cleanHome,
+                XDG_CONFIG_HOME: path.join(cleanHome, ".config"),
+                XDG_CACHE_HOME: path.join(cleanHome, ".cache"),
+                PLUGIN_ROOT: process.env.UNPACKED_DIR,
+              },
+              stdio: ["pipe", "pipe", "pipe"],
+            });
+
+            child.stdin.end();
+            let stderr = "";
+            child.stderr.on("data", (d) => { stderr += d.toString("utf8"); });
+
+            new Promise((resolve) => {
+              let settled = false;
+              const timer = setTimeout(() => {
+                if (!settled) {
+                  settled = true;
+                  child.kill("SIGTERM");
+                  resolve({ timedOutCleanly: true, code: 0 });
+                }
+              }, 2500);
+              child.on("exit", (code) => {
+                if (!settled) {
+                  settled = true;
+                  clearTimeout(timer);
+                  resolve({ timedOutCleanly: false, code });
+                }
+              });
+            }).then((res) => {
+              fs.rmSync(cleanHome, { recursive: true, force: true });
+              if (!res.timedOutCleanly && res.code !== 0) {
+                console.error(`Startup smoke check failed with exit code ${res.code}:\n${stderr}`);
+                process.exit(1);
+              }
+              console.log(`Read-only clean-HOME startup smoke check PASS: ${process.env.ENTRY_FILE}`);
+            });
+          '
+
+      - name: Publish GitHub Release
+        id: publish
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          set -euo pipefail
+          gh release create "$TAG" release-artifacts/* --title "$TAG" --generate-notes
+          RELEASE_URL="$(gh release view "$TAG" --json url --jq .url)"
+          echo "release-url=${RELEASE_URL}" >> "$GITHUB_OUTPUT"
+          echo "Published release: ${RELEASE_URL}"

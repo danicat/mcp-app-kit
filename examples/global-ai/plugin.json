@@ -1,0 +1,10 @@
+{
+  "name": "global-ai-example",
+  "version": "0.1.0",
+  "description": "Global AI MCP App example with isolated credentials, Configure AI support, and cancellable background jobs.",
+  "author": {
+    "name": "Daniela Petruzalek"
+  },
+  "repository": "https://github.com/danicat/mcp-app-kit",
+  "license": "Apache-2.0"
+}

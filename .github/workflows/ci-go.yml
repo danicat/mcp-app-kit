@@ -1,0 +1,198 @@
+# Copyright 2026 Daniela Petruzalek
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+name: CI (Go MCP App)
+
+on:
+  workflow_call:
+    inputs:
+      go-version:
+        description: 'Go toolchain version'
+        type: string
+        default: '1.26'
+      node-version:
+        description: 'Node.js version for UI build and launcher tests'
+        type: string
+        default: '22'
+      ui-dir:
+        description: 'Optional UI directory to build before Go tests'
+        type: string
+        default: ''
+      ui-build-cmd:
+        description: 'Command to build UI assets inside ui-dir'
+        type: string
+        default: 'npm ci && npm run build'
+      html-bundle-path:
+        description: 'Optional built HTML bundle path to smoke-check'
+        type: string
+        default: ''
+      check-launcher:
+        description: 'Verify bin/launch.mjs matches canonical mcp-app-kit launcher via SHA-256'
+        type: boolean
+        default: true
+      kit-repo:
+        description: 'GitHub repository hosting canonical distribution/bin/launch.mjs'
+        type: string
+        default: 'danicat/mcp-app-kit'
+      kit-ref:
+        description: 'Pinned git tag or commit SHA for canonical launcher check'
+        type: string
+        default: 'v0.1.0'
+      go-test-args:
+        description: 'Optional extra flags appended to go test -race -count=1'
+        type: string
+        default: ''
+
+jobs:
+  test:
+    name: Test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: ${{ inputs.go-version }}
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ inputs.node-version }}
+
+      - name: Build UI bundle
+        if: inputs.ui-dir != ''
+        shell: bash
+        working-directory: ${{ inputs.ui-dir }}
+        env:
+          UI_BUILD_CMD: ${{ inputs.ui-build-cmd }}
+        run: |
+          set -euo pipefail
+          bash -lc "$UI_BUILD_CMD"
+
+      - name: Smoke-check HTML bundle
+        if: inputs.html-bundle-path != ''
+        shell: bash
+        env:
+          HTML_BUNDLE_PATH: ${{ inputs.html-bundle-path }}
+        run: |
+          set -euo pipefail
+          node -e '
+            const fs = require("node:fs");
+            const p = process.env.HTML_BUNDLE_PATH;
+            if (!fs.existsSync(p)) {
+              console.error(`HTML bundle not found: ${p}`);
+              process.exit(1);
+            }
+            const html = fs.readFileSync(p, "utf8");
+            if (html.trim().length === 0) {
+              console.error(`HTML bundle is empty: ${p}`);
+              process.exit(1);
+            }
+            if (!/<(?:!doctype\s+html|html)\b/i.test(html)) {
+              console.error(`HTML bundle missing root <html> markup: ${p}`);
+              process.exit(1);
+            }
+            console.log(`HTML bundle OK: ${p} (${Buffer.byteLength(html, "utf8")} bytes)`);
+          '
+
+      - name: Run go vet and race-enabled go test in clean isolated HOME
+        shell: bash
+        env:
+          GO_TEST_ARGS: ${{ inputs.go-test-args }}
+        run: |
+          set -euo pipefail
+          # Preserve Go module and build caches strictly outside CLEAN_HOME so
+          # module downloads and temp cleanup never hit read-only modcache permissions.
+          export GOPATH="${GOPATH:-$(go env GOPATH)}"
+          export GOMODCACHE="${GOMODCACHE:-$(go env GOMODCACHE)}"
+          export GOCACHE="${GOCACHE:-$(go env GOCACHE)}"
+          export GOPATH="${GOPATH:-${RUNNER_TEMP}/gopath}"
+          export GOMODCACHE="${GOMODCACHE:-${RUNNER_TEMP}/go-modcache}"
+          export GOCACHE="${GOCACHE:-${RUNNER_TEMP}/go-buildcache}"
+          mkdir -p "$GOMODCACHE" "$GOCACHE"
+          # Ensure CGO is enabled for go test -race (never set CGO_ENABLED=0 here).
+          unset CGO_ENABLED || true
+
+          CLEAN_HOME="${RUNNER_TEMP}/clean-home-go"
+          rm -rf "$CLEAN_HOME"
+          mkdir -p "$CLEAN_HOME/.config" "$CLEAN_HOME/.cache" "$CLEAN_HOME/AppData/Local" "$CLEAN_HOME/AppData/Roaming"
+
+          export HOME="$CLEAN_HOME"
+          export USERPROFILE="$CLEAN_HOME"
+          export XDG_CONFIG_HOME="$CLEAN_HOME/.config"
+          export XDG_CACHE_HOME="$CLEAN_HOME/.cache"
+          export LOCALAPPDATA="$CLEAN_HOME/AppData/Local"
+          export APPDATA="$CLEAN_HOME/AppData/Roaming"
+
+          go vet ./...
+          # shellcheck disable=SC2086
+          go test -race -count=1 $GO_TEST_ARGS ./...
+
+      - name: Run launcher tests in clean isolated HOME
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ ! -f "bin/launch.test.mjs" ]; then
+            echo "No bin/launch.test.mjs found; skipping launcher unit tests."
+            exit 0
+          fi
+
+          # Preserve Go caches outside CLEAN_HOME (launch.test.mjs compiles a Go fixture on Windows).
+          export GOPATH="${GOPATH:-$(go env GOPATH)}"
+          export GOMODCACHE="${GOMODCACHE:-$(go env GOMODCACHE)}"
+          export GOCACHE="${GOCACHE:-$(go env GOCACHE)}"
+          export GOPATH="${GOPATH:-${RUNNER_TEMP}/gopath}"
+          export GOMODCACHE="${GOMODCACHE:-${RUNNER_TEMP}/go-modcache}"
+          export GOCACHE="${GOCACHE:-${RUNNER_TEMP}/go-buildcache}"
+          mkdir -p "$GOMODCACHE" "$GOCACHE"
+
+          CLEAN_HOME="${RUNNER_TEMP}/clean-home-launcher"
+          rm -rf "$CLEAN_HOME"
+          mkdir -p "$CLEAN_HOME/.config" "$CLEAN_HOME/.cache" "$CLEAN_HOME/AppData/Local" "$CLEAN_HOME/AppData/Roaming"
+
+          export HOME="$CLEAN_HOME"
+          export USERPROFILE="$CLEAN_HOME"
+          export XDG_CONFIG_HOME="$CLEAN_HOME/.config"
+          export XDG_CACHE_HOME="$CLEAN_HOME/.cache"
+          export LOCALAPPDATA="$CLEAN_HOME/AppData/Local"
+          export APPDATA="$CLEAN_HOME/AppData/Roaming"
+
+          node --test bin/launch.test.mjs
+
+      - name: Check bin/launch.mjs against canonical kit-ref via sync-launcher.mjs
+        if: inputs.check-launcher && runner.os == 'Linux'
+        shell: bash
+        env:
+          KIT_REPO: ${{ inputs.kit-repo }}
+          KIT_REF: ${{ inputs.kit-ref }}
+        run: |
+          set -euo pipefail
+          if [ ! -f "bin/launch.mjs" ]; then
+            echo "Missing required bin/launch.mjs when check-launcher is enabled." >&2
+            exit 1
+          fi
+          KIT_TMP="${RUNNER_TEMP}/mcp-app-kit-sync"
+          rm -rf "$KIT_TMP"
+          mkdir -p "${KIT_TMP}/distribution/scripts" "${KIT_TMP}/distribution/bin"
+          BASE_URL="https://raw.githubusercontent.com/${KIT_REPO}/${KIT_REF}/distribution"
+          curl -fsSL "${BASE_URL}/scripts/sync-launcher.mjs" -o "${KIT_TMP}/distribution/scripts/sync-launcher.mjs"
+          curl -fsSL "${BASE_URL}/bin/launch.mjs" -o "${KIT_TMP}/distribution/bin/launch.mjs"
+          node "${KIT_TMP}/distribution/scripts/sync-launcher.mjs" --check bin/launch.mjs

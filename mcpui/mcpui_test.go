@@ -1,0 +1,564 @@
+// Copyright 2026 Daniela Petruzalek
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package mcpui_test
+
+import (
+	"context"
+	"errors"
+	"reflect"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/danicat/mcp-app-kit/mcpui"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+func boolPtr(v bool) *bool { return &v }
+
+func TestHasUICapabilityNilSafe(t *testing.T) {
+	t.Parallel()
+
+	if mcpui.HasUICapability(nil) {
+		t.Fatal("HasUICapability(nil) = true, want false")
+	}
+	if mcpui.HasUICapability(&mcp.CallToolRequest{}) {
+		t.Fatal("HasUICapability(empty req) = true, want false")
+	}
+}
+
+func TestToolMeta(t *testing.T) {
+	t.Parallel()
+
+	t.Run("valid_aux_pane_and_global", func(t *testing.T) {
+		t.Parallel()
+		meta, err := mcpui.ToolMeta(mcpui.ToolMetaOptions{
+			ResourceURI: "ui://demo/app.html",
+			Visibility:  []string{"model", "app"},
+			Entrypoints: []mcpui.Entrypoint{
+				{Type: "aux_pane", Title: "Demo", HideFloatingComposer: true},
+				{Type: "global", Title: "Demo Full"},
+			},
+		})
+		if err != nil {
+			t.Fatalf("ToolMeta() error = %v", err)
+		}
+
+		ui, ok := meta["ui"].(map[string]any)
+		if !ok {
+			t.Fatalf("meta[ui] = %T, want map[string]any", meta["ui"])
+		}
+		if ui["resourceUri"] != "ui://demo/app.html" {
+			t.Fatalf("resourceUri = %v, want ui://demo/app.html", ui["resourceUri"])
+		}
+		if !reflect.DeepEqual(ui["visibility"], []string{"model", "app"}) {
+			t.Fatalf("visibility = %v, want [model app]", ui["visibility"])
+		}
+
+		agy, ok := meta[mcpui.AntigravityUIKey].(map[string]any)
+		if !ok {
+			t.Fatalf("meta[%s] = %T, want map[string]any", mcpui.AntigravityUIKey, meta[mcpui.AntigravityUIKey])
+		}
+		eps, ok := agy["entrypoints"].([]map[string]any)
+		if !ok || len(eps) != 2 {
+			t.Fatalf("entrypoints = %#v, want 2 entries", agy["entrypoints"])
+		}
+		if eps[0]["type"] != "aux_pane" || eps[0]["title"] != "Demo" || eps[0]["hideFloatingComposer"] != true {
+			t.Fatalf("entrypoints[0] = %#v", eps[0])
+		}
+		if _, hasHide := eps[1]["hideFloatingComposer"]; hasHide {
+			t.Fatalf("entrypoints[1] should omit hideFloatingComposer when false: %#v", eps[1])
+		}
+	})
+
+	t.Run("valid_file_viewer", func(t *testing.T) {
+		t.Parallel()
+		meta, err := mcpui.ToolMeta(mcpui.ToolMetaOptions{
+			ResourceURI: "ui://viewer/app.html",
+			Entrypoints: []mcpui.Entrypoint{
+				{Type: "file", Title: "Viewer", Extensions: []string{".md", ".markdown"}},
+			},
+		})
+		if err != nil {
+			t.Fatalf("ToolMeta() error = %v", err)
+		}
+		agy := meta[mcpui.AntigravityUIKey].(map[string]any)
+		eps := agy["entrypoints"].([]map[string]any)
+		if !reflect.DeepEqual(eps[0]["extensions"], []string{".md", ".markdown"}) {
+			t.Fatalf("extensions = %#v", eps[0]["extensions"])
+		}
+	})
+
+	t.Run("omits_empty_sections", func(t *testing.T) {
+		t.Parallel()
+		meta, err := mcpui.ToolMeta(mcpui.ToolMetaOptions{
+			ResourceURI: "ui://inline/card.html",
+		})
+		if err != nil {
+			t.Fatalf("ToolMeta() error = %v", err)
+		}
+		if _, ok := meta[mcpui.AntigravityUIKey]; ok {
+			t.Fatalf("expected %s to be omitted when no entrypoints set", mcpui.AntigravityUIKey)
+		}
+		ui := meta["ui"].(map[string]any)
+		if _, ok := ui["visibility"]; ok {
+			t.Fatal("expected visibility to be omitted when empty")
+		}
+	})
+
+	t.Run("validation_errors", func(t *testing.T) {
+		t.Parallel()
+		badCases := []struct {
+			name string
+			opts mcpui.ToolMetaOptions
+		}{
+			{
+				name: "non_ui_scheme",
+				opts: mcpui.ToolMetaOptions{ResourceURI: "https://example.com/app.html"},
+			},
+			{
+				name: "bare_ui_scheme",
+				opts: mcpui.ToolMetaOptions{ResourceURI: "ui://"},
+			},
+			{
+				name: "entrypoint_without_resource_uri",
+				opts: mcpui.ToolMetaOptions{
+					Entrypoints: []mcpui.Entrypoint{{Type: "aux_pane"}},
+				},
+			},
+			{
+				name: "file_combined_with_aux_pane",
+				opts: mcpui.ToolMetaOptions{
+					ResourceURI: "ui://bad/app.html",
+					Entrypoints: []mcpui.Entrypoint{
+						{Type: "file", Extensions: []string{".md"}},
+						{Type: "aux_pane"},
+					},
+				},
+			},
+			{
+				name: "unknown_entrypoint_type",
+				opts: mcpui.ToolMetaOptions{
+					ResourceURI: "ui://bad/app.html",
+					Entrypoints: []mcpui.Entrypoint{{Type: "sidebar"}},
+				},
+			},
+		}
+
+		for _, tc := range badCases {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				if _, err := mcpui.ToolMeta(tc.opts); err == nil {
+					t.Fatalf("ToolMeta(%+v) = nil error, want error", tc.opts)
+				}
+			})
+		}
+	})
+}
+
+func TestResourceMeta(t *testing.T) {
+	t.Parallel()
+
+	t.Run("empty", func(t *testing.T) {
+		t.Parallel()
+		meta := mcpui.ResourceMeta(mcpui.ResourceMetaOptions{})
+		if len(meta) != 0 {
+			t.Fatalf("ResourceMeta(empty) = %#v, want empty", meta)
+		}
+	})
+
+	t.Run("populated", func(t *testing.T) {
+		t.Parallel()
+		meta := mcpui.ResourceMeta(mcpui.ResourceMetaOptions{
+			PrefersBorder: boolPtr(false),
+			Scrollable:    boolPtr(false),
+			CSP: &mcpui.CSPConfig{
+				ConnectDomains:  []string{"https://api.example.com"},
+				ResourceDomains: []string{"https://cdn.example.com"},
+				FrameDomains:    []string{"https://embed.example.com"},
+				BaseURIDomains:  []string{"https://base.example.com"},
+			},
+		})
+		ui := meta["ui"].(map[string]any)
+		if ui["prefersBorder"] != false {
+			t.Fatalf("prefersBorder = %v, want false", ui["prefersBorder"])
+		}
+		csp := ui["csp"].(map[string]any)
+		if !reflect.DeepEqual(csp["connectDomains"], []string{"https://api.example.com"}) {
+			t.Fatalf("connectDomains = %#v", csp["connectDomains"])
+		}
+		if !reflect.DeepEqual(csp["resourceDomains"], []string{"https://cdn.example.com"}) {
+			t.Fatalf("resourceDomains = %#v", csp["resourceDomains"])
+		}
+		if !reflect.DeepEqual(csp["frameDomains"], []string{"https://embed.example.com"}) {
+			t.Fatalf("frameDomains = %#v", csp["frameDomains"])
+		}
+		if !reflect.DeepEqual(csp["baseUriDomains"], []string{"https://base.example.com"}) {
+			t.Fatalf("baseUriDomains = %#v", csp["baseUriDomains"])
+		}
+		agy := meta[mcpui.AntigravityUIKey].(map[string]any)
+		if agy["scrollable"] != false {
+			t.Fatalf("scrollable = %v, want false", agy["scrollable"])
+		}
+	})
+}
+
+func TestStructuredResult(t *testing.T) {
+	t.Parallel()
+
+	type payload struct {
+		Data string `json:"data"`
+	}
+
+	res, out, err := mcpui.StructuredResult("summary text", payload{Data: "ok"})
+	if err != nil {
+		t.Fatalf("StructuredResult() error = %v", err)
+	}
+	if out.Data != "ok" {
+		t.Fatalf("out = %+v, want {Data: ok}", out)
+	}
+	if res.StructuredContent != nil {
+		t.Fatalf("StructuredContent = %#v, want nil (populated by mcp.AddTool)", res.StructuredContent)
+	}
+	if len(res.Content) != 1 {
+		t.Fatalf("len(Content) = %d, want 1", len(res.Content))
+	}
+	tc, ok := res.Content[0].(*mcp.TextContent)
+	if !ok || tc.Text != "summary text" {
+		t.Fatalf("Content[0] = %#v, want TextContent(summary text)", res.Content[0])
+	}
+
+	// Exceeding MaxToolResultBytes must fail fast.
+	oversized := payload{Data: strings.Repeat("x", mcpui.MaxToolResultBytes+1)}
+	if _, _, err := mcpui.StructuredResult("too big", oversized); err == nil {
+		t.Fatal("StructuredResult(oversized) = nil error, want error")
+	}
+}
+
+func TestAddAppToolCapabilityGating(t *testing.T) {
+	t.Parallel()
+
+	type echoIn struct {
+		Message string `json:"message"`
+	}
+	type echoOut struct {
+		Echo string `json:"echo"`
+	}
+
+	cases := []struct {
+		name     string
+		caps     *mcp.ClientCapabilities
+		wantErr  bool
+		wantEcho string
+	}{
+		{
+			name: "extensions_capability_allowed",
+			caps: &mcp.ClientCapabilities{
+				Extensions: map[string]any{
+					mcpui.UIExtensionID: map[string]any{},
+				},
+			},
+			wantErr:  false,
+			wantEcho: "hello",
+		},
+		{
+			name: "experimental_capability_allowed",
+			caps: &mcp.ClientCapabilities{
+				Experimental: map[string]any{
+					mcpui.UIExtensionID: map[string]any{},
+				},
+			},
+			wantErr:  false,
+			wantEcho: "hello",
+		},
+		{
+			name:    "missing_capability_blocked",
+			caps:    &mcp.ClientCapabilities{},
+			wantErr: true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+
+			server := mcp.NewServer(&mcp.Implementation{Name: "test-server", Version: "0.1.0"}, nil)
+			origTool := &mcp.Tool{
+				Name:        "app_echo",
+				Description: "Echoes a message to the UI",
+			}
+			mcpui.AddAppTool(server, origTool, func(_ context.Context, _ *mcp.CallToolRequest, in echoIn) (*mcp.CallToolResult, echoOut, error) {
+				return mcpui.StructuredResult("echo: "+in.Message, echoOut{Echo: in.Message})
+			})
+
+			// Caller's original Tool must not be mutated.
+			if origTool.Meta != nil {
+				t.Fatalf("AddAppTool mutated caller Tool.Meta: %#v", origTool.Meta)
+			}
+
+			t1, t2 := mcp.NewInMemoryTransports()
+			serverSession, err := server.Connect(ctx, t1, nil)
+			if err != nil {
+				t.Fatalf("server.Connect() error = %v", err)
+			}
+			defer serverSession.Close()
+
+			client := mcp.NewClient(&mcp.Implementation{Name: "test-client", Version: "0.1.0"}, &mcp.ClientOptions{
+				Capabilities: tc.caps,
+			})
+			clientSession, err := client.Connect(ctx, t2, nil)
+			if err != nil {
+				t.Fatalf("client.Connect() error = %v", err)
+			}
+			defer clientSession.Close()
+
+			// Verify tool metadata advertises visibility: ["app"].
+			listRes, err := clientSession.ListTools(ctx, nil)
+			if err != nil {
+				t.Fatalf("ListTools() error = %v", err)
+			}
+			if len(listRes.Tools) != 1 {
+				t.Fatalf("len(Tools) = %d, want 1", len(listRes.Tools))
+			}
+			uiMeta, ok := listRes.Tools[0].Meta["ui"].(map[string]any)
+			if !ok {
+				t.Fatalf("listed tool Meta[ui] = %#v", listRes.Tools[0].Meta)
+			}
+			vis, ok := uiMeta["visibility"].([]any)
+			if !ok || len(vis) != 1 || vis[0] != "app" {
+				t.Fatalf("listed tool visibility = %#v, want [app]", uiMeta["visibility"])
+			}
+
+			res, err := clientSession.CallTool(ctx, &mcp.CallToolParams{
+				Name:      "app_echo",
+				Arguments: map[string]any{"message": "hello"},
+			})
+			if err != nil {
+				t.Fatalf("CallTool() protocol error = %v", err)
+			}
+
+			if tc.wantErr {
+				if !res.IsError {
+					t.Fatalf("CallTool() IsError = false, want true")
+				}
+				txt, ok := res.Content[0].(*mcp.TextContent)
+				if !ok || !strings.Contains(txt.Text, mcpui.UIExtensionID) {
+					t.Fatalf("error text = %#v, want message mentioning %s", res.Content[0], mcpui.UIExtensionID)
+				}
+				return
+			}
+
+			if res.IsError {
+				t.Fatalf("CallTool() IsError = true, content = %#v", res.Content)
+			}
+			sc, ok := res.StructuredContent.(map[string]any)
+			if !ok || sc["echo"] != tc.wantEcho {
+				t.Fatalf("StructuredContent = %#v, want echo=%q", res.StructuredContent, tc.wantEcho)
+			}
+		})
+	}
+}
+
+func TestAddUIResource(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	server := mcp.NewServer(&mcp.Implementation{Name: "res-server", Version: "0.1.0"}, nil)
+
+	// Static validation errors.
+	if err := mcpui.AddUIResource(nil, "ui://app/index.html", "nil", []byte("<html/>"), mcpui.ResourceMetaOptions{}); err == nil {
+		t.Fatal("AddUIResource(nil server) = nil, want error")
+	}
+	if err := mcpui.AddUIResource(server, "https://bad", "bad", []byte("<html/>"), mcpui.ResourceMetaOptions{}); err == nil {
+		t.Fatal("AddUIResource(non-ui URI) = nil, want error")
+	}
+	if err := mcpui.AddUIResource(server, "ui://app/index.html", "empty", nil, mcpui.ResourceMetaOptions{}); err == nil {
+		t.Fatal("AddUIResource(empty html) = nil, want error")
+	}
+	oversized := make([]byte, mcpui.MaxHTMLBytes+1)
+	if err := mcpui.AddUIResource(server, "ui://app/index.html", "big", oversized, mcpui.ResourceMetaOptions{}); err == nil {
+		t.Fatal("AddUIResource(oversized html) = nil, want error")
+	}
+
+	// Register static resource.
+	if err := mcpui.AddUIResource(
+		server,
+		"ui://app/static.html",
+		"Static App",
+		[]byte("<!doctype html><h1>static</h1>"),
+		mcpui.ResourceMetaOptions{PrefersBorder: boolPtr(false)},
+	); err != nil {
+		t.Fatalf("AddUIResource() error = %v", err)
+	}
+
+	t1, t2 := mcp.NewInMemoryTransports()
+	ss, err := server.Connect(ctx, t1, nil)
+	if err != nil {
+		t.Fatalf("server.Connect() error = %v", err)
+	}
+	defer ss.Close()
+
+	client := mcp.NewClient(&mcp.Implementation{Name: "res-client", Version: "0.1.0"}, nil)
+	cs, err := client.Connect(ctx, t2, nil)
+	if err != nil {
+		t.Fatalf("client.Connect() error = %v", err)
+	}
+	defer cs.Close()
+
+	staticRes, err := cs.ReadResource(ctx, &mcp.ReadResourceParams{URI: "ui://app/static.html"})
+	if err != nil {
+		t.Fatalf("ReadResource(static) error = %v", err)
+	}
+	if len(staticRes.Contents) != 1 || staticRes.Contents[0].MIMEType != mcpui.AppResourceMIME || staticRes.Contents[0].Text != "<!doctype html><h1>static</h1>" {
+		t.Fatalf("ReadResource(static) = %#v", staticRes.Contents)
+	}
+}
+
+func TestBool(t *testing.T) {
+	t.Parallel()
+
+	t1 := mcpui.Bool(true)
+	t2 := mcpui.Bool(true)
+	f1 := mcpui.Bool(false)
+
+	if t1 == nil || !*t1 {
+		t.Fatalf("Bool(true) = %v, want *true", t1)
+	}
+	if f1 == nil || *f1 {
+		t.Fatalf("Bool(false) = %v, want *false", f1)
+	}
+	if t1 == t2 {
+		t.Fatal("Bool(true) returned aliased pointers")
+	}
+}
+
+func TestAddUIResourceFunc(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	server := mcp.NewServer(&mcp.Implementation{Name: "dyn-server", Version: "0.1.0"}, nil)
+
+	// Registration validation errors.
+	noop := func(context.Context) ([]byte, error) { return []byte("<html/>"), nil }
+	if err := mcpui.AddUIResourceFunc(nil, "ui://app/dyn.html", "nil-srv", noop, mcpui.ResourceMetaOptions{}); err == nil {
+		t.Fatal("AddUIResourceFunc(nil server) = nil, want error")
+	}
+	if err := mcpui.AddUIResourceFunc(server, "ui://app/dyn.html", "nil-load", nil, mcpui.ResourceMetaOptions{}); err == nil {
+		t.Fatal("AddUIResourceFunc(nil loader) = nil, want error")
+	}
+	if err := mcpui.AddUIResourceFunc(server, "https://bad/dyn.html", "bad-uri", noop, mcpui.ResourceMetaOptions{}); err == nil {
+		t.Fatal("AddUIResourceFunc(non-ui URI) = nil, want error")
+	}
+	if err := mcpui.AddUIResourceFunc(server, "ui://", "bare-uri", noop, mcpui.ResourceMetaOptions{}); err == nil {
+		t.Fatal("AddUIResourceFunc(bare ui://) = nil, want error")
+	}
+
+	// Dynamic hot-reload resource: changes HTML between reads.
+	var version atomic.Int32
+	if err := mcpui.AddUIResourceFunc(
+		server,
+		"ui://app/hot.html",
+		"Hot App",
+		func(context.Context) ([]byte, error) {
+			n := version.Add(1)
+			if n == 1 {
+				return []byte("<!doctype html><h1>v1</h1>"), nil
+			}
+			return []byte("<!doctype html><h1>v2</h1>"), nil
+		},
+		mcpui.ResourceMetaOptions{
+			PrefersBorder: mcpui.Bool(false),
+			Scrollable:    mcpui.Bool(true),
+		},
+	); err != nil {
+		t.Fatalf("AddUIResourceFunc(hot) error = %v", err)
+	}
+
+	// Loader returning error.
+	if err := mcpui.AddUIResourceFunc(
+		server,
+		"ui://app/err.html",
+		"Err App",
+		func(context.Context) ([]byte, error) { return nil, errors.New("disk read failed") },
+		mcpui.ResourceMetaOptions{},
+	); err != nil {
+		t.Fatalf("AddUIResourceFunc(err) error = %v", err)
+	}
+
+	// Loader returning empty bytes.
+	if err := mcpui.AddUIResourceFunc(
+		server,
+		"ui://app/empty.html",
+		"Empty App",
+		func(context.Context) ([]byte, error) { return nil, nil },
+		mcpui.ResourceMetaOptions{},
+	); err != nil {
+		t.Fatalf("AddUIResourceFunc(empty) error = %v", err)
+	}
+
+	// Loader returning oversized bytes.
+	if err := mcpui.AddUIResourceFunc(
+		server,
+		"ui://app/oversized.html",
+		"Big App",
+		func(context.Context) ([]byte, error) { return make([]byte, mcpui.MaxHTMLBytes+1), nil },
+		mcpui.ResourceMetaOptions{},
+	); err != nil {
+		t.Fatalf("AddUIResourceFunc(oversized) error = %v", err)
+	}
+
+	t1, t2 := mcp.NewInMemoryTransports()
+	ss, err := server.Connect(ctx, t1, nil)
+	if err != nil {
+		t.Fatalf("server.Connect() error = %v", err)
+	}
+	defer ss.Close()
+
+	client := mcp.NewClient(&mcp.Implementation{Name: "dyn-client", Version: "0.1.0"}, nil)
+	cs, err := client.Connect(ctx, t2, nil)
+	if err != nil {
+		t.Fatalf("client.Connect() error = %v", err)
+	}
+	defer cs.Close()
+
+	// Verify hot-reload returns updated HTML on second read.
+	first, err := cs.ReadResource(ctx, &mcp.ReadResourceParams{URI: "ui://app/hot.html"})
+	if err != nil {
+		t.Fatalf("ReadResource(hot #1) error = %v", err)
+	}
+	if len(first.Contents) != 1 || first.Contents[0].MIMEType != mcpui.AppResourceMIME || first.Contents[0].Text != "<!doctype html><h1>v1</h1>" {
+		t.Fatalf("ReadResource(hot #1) = %#v", first.Contents)
+	}
+	uiMeta, ok := first.Contents[0].Meta["ui"].(map[string]any)
+	if !ok || uiMeta["prefersBorder"] != false {
+		t.Fatalf("ReadResource(hot #1) Meta = %#v", first.Contents[0].Meta)
+	}
+
+	second, err := cs.ReadResource(ctx, &mcp.ReadResourceParams{URI: "ui://app/hot.html"})
+	if err != nil {
+		t.Fatalf("ReadResource(hot #2) error = %v", err)
+	}
+	if len(second.Contents) != 1 || second.Contents[0].Text != "<!doctype html><h1>v2</h1>" {
+		t.Fatalf("ReadResource(hot #2) = %#v, want v2", second.Contents)
+	}
+
+	// Verify error, empty, and oversized read paths fail fast.
+	for _, uri := range []string{"ui://app/err.html", "ui://app/empty.html", "ui://app/oversized.html"} {
+		if _, err := cs.ReadResource(ctx, &mcp.ReadResourceParams{URI: uri}); err == nil {
+			t.Errorf("ReadResource(%q) = nil error, want error", uri)
+		}
+	}
+}

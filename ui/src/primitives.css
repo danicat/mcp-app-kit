@@ -1,0 +1,536 @@
+/*
+ * Copyright 2026 Daniela Petruzalek
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+@layer kit {
+  *,
+  *::before,
+  *::after {
+    box-sizing: border-box;
+  }
+
+  [hidden] {
+    display: none !important;
+  }
+
+  html,
+  body {
+    margin: 0;
+    padding: 0;
+    background-color: var(--ui-bg);
+    color: var(--ui-text);
+    font-family: var(--ui-font-sans);
+    font-size: 14px;
+    line-height: 1.45;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  /* Container-query root for side-panel and full-page MCP Apps */
+  .kit-app {
+    container-type: inline-size;
+    container-name: kit-app;
+    display: flex;
+    flex-direction: column;
+    min-height: 100vh;
+    min-width: 0;
+    width: 100%;
+    background-color: var(--ui-bg);
+    color: var(--ui-text);
+  }
+
+  /* Four-zone vertical stack */
+  .kit-zone-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--ui-space-2);
+    padding: var(--ui-space-2) var(--ui-space-3);
+    border-bottom: var(--ui-border-width) solid var(--ui-border-subtle);
+    background-color: var(--ui-surface);
+    min-width: 0;
+  }
+
+  .kit-zone-header-title {
+    display: flex;
+    align-items: center;
+    gap: var(--ui-space-2);
+    min-width: 0;
+    font-weight: 600;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .kit-zone-header-actions {
+    display: flex;
+    align-items: center;
+    gap: var(--ui-space-2);
+    flex-wrap: wrap;
+    min-width: 0;
+  }
+
+  .kit-zone-strip {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--ui-space-2);
+    padding: var(--ui-space-2) var(--ui-space-3);
+    border-bottom: var(--ui-border-width) solid var(--ui-border-subtle);
+    background-color: var(--ui-surface-subtle);
+    min-width: 0;
+  }
+
+  .kit-zone-stage {
+    flex: 1 1 auto;
+    min-width: 0;
+    min-height: 0;
+    padding: var(--ui-space-4);
+    overflow: auto;
+  }
+
+  .kit-zone-dock {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--ui-space-2);
+    padding: var(--ui-space-2) var(--ui-space-3);
+    border-top: var(--ui-border-width) solid var(--ui-border-subtle);
+    background-color: var(--ui-surface);
+    min-width: 0;
+  }
+
+  /* Inline 24x24 monochrome SVG icon utility */
+  .kit-icon {
+    width: 20px;
+    height: 20px;
+    flex: 0 0 auto;
+    display: inline-block;
+    vertical-align: middle;
+    overflow: visible;
+  }
+
+  /* Buttons */
+  .kit-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    padding: 7px 12px;
+    border-radius: var(--ui-radius-sm);
+    border: var(--ui-border-width) solid var(--ui-border);
+    background-color: var(--ui-surface-highest);
+    color: var(--ui-text);
+    font-family: inherit;
+    font-size: 13px;
+    font-weight: 500;
+    line-height: 1.25;
+    cursor: pointer;
+    max-width: 100%;
+    min-width: 0;
+    white-space: nowrap;
+    transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+  }
+
+  .kit-btn:hover:not(:disabled) {
+    border-color: var(--ui-ring);
+  }
+
+  .kit-btn:focus-visible {
+    outline: 2px solid var(--ui-ring);
+    outline-offset: 2px;
+  }
+
+  .kit-btn:disabled {
+    background-color: var(--ui-disabled-bg);
+    color: var(--ui-disabled-fg);
+    border-color: var(--ui-border-subtle);
+    cursor: not-allowed;
+  }
+
+  .kit-btn-primary {
+    background-color: var(--ui-accent);
+    border-color: var(--ui-accent);
+    color: var(--ui-accent-fg);
+  }
+
+  .kit-btn-primary:hover:not(:disabled) {
+    background-color: var(--ui-accent-hover);
+    border-color: var(--ui-accent-hover);
+  }
+
+  .kit-btn-ghost {
+    background-color: transparent;
+    border-color: transparent;
+  }
+
+  .kit-btn-ghost:hover:not(:disabled) {
+    background-color: var(--ui-surface-subtle);
+    border-color: var(--ui-border-subtle);
+  }
+
+  .kit-btn-icon {
+    padding: 6px;
+    width: 32px;
+    height: 32px;
+  }
+
+  /* Status pills */
+  .kit-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 2px 9px;
+    border-radius: var(--ui-radius-full);
+    border: var(--ui-border-width) solid var(--ui-border);
+    font-size: 12px;
+    font-weight: 600;
+    line-height: 1.4;
+    white-space: nowrap;
+  }
+
+  .kit-pill-success {
+    background-color: var(--ui-success-bg);
+    color: var(--ui-success-fg);
+    border-color: var(--ui-success-border);
+  }
+
+  .kit-pill-warning {
+    background-color: var(--ui-warning-bg);
+    color: var(--ui-warning-fg);
+    border-color: var(--ui-warning-border);
+  }
+
+  .kit-pill-danger {
+    background-color: var(--ui-danger-bg);
+    color: var(--ui-danger-fg);
+    border-color: var(--ui-danger-border);
+  }
+
+  .kit-pill-neutral {
+    background-color: var(--ui-surface-subtle);
+    color: var(--ui-text-secondary);
+    border-color: var(--ui-border);
+  }
+
+  /* 100% opaque inverse tooltip */
+  .kit-tooltip-anchor {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+  }
+
+  .kit-tooltip {
+    position: absolute;
+    left: 50%;
+    bottom: calc(100% + 6px);
+    transform: translateX(-50%);
+    z-index: 40;
+    padding: 5px 9px;
+    border-radius: var(--ui-radius-xs);
+    background-color: var(--ui-tooltip-bg);
+    color: var(--ui-tooltip-fg);
+    font-size: 12px;
+    font-weight: 500;
+    line-height: 1.3;
+    white-space: nowrap;
+    opacity: 1;
+    box-shadow: var(--ui-shadow-md);
+    pointer-events: none;
+  }
+
+  .kit-tooltip kbd {
+    display: inline-block;
+    margin-left: 4px;
+    padding: 1px 5px;
+    border-radius: var(--ui-radius-xs);
+    background-color: var(--ui-tooltip-kbd-bg);
+    color: var(--ui-tooltip-fg);
+    font-family: var(--ui-font-mono);
+    font-size: 11px;
+    line-height: 1.25;
+  }
+
+  .kit-tooltip[hidden] {
+    display: none;
+  }
+
+  /* Form fields */
+  .kit-field {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    min-width: 0;
+  }
+
+  .kit-label {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--ui-text-secondary);
+  }
+
+  .kit-input {
+    width: 100%;
+    min-width: 0;
+    padding: 8px 10px;
+    border-radius: var(--ui-radius-sm);
+    border: var(--ui-border-width) solid var(--ui-border);
+    background-color: var(--ui-bg);
+    color: var(--ui-text);
+    font-family: inherit;
+    font-size: 13px;
+  }
+
+  .kit-input:focus-visible {
+    outline: 2px solid var(--ui-ring);
+    outline-offset: 1px;
+    border-color: var(--ui-ring);
+  }
+
+  /* Inline feedback banners */
+  .kit-status {
+    padding: 9px 11px;
+    border-radius: var(--ui-radius-sm);
+    border: var(--ui-border-width) solid var(--ui-border);
+    font-size: 13px;
+    line-height: 1.4;
+    overflow-wrap: anywhere;
+  }
+
+  .kit-status[hidden] {
+    display: none;
+  }
+
+  .kit-status-info {
+    background-color: var(--ui-info-bg);
+    color: var(--ui-info-fg);
+    border-color: var(--ui-info-border);
+  }
+
+  .kit-status-success {
+    background-color: var(--ui-success-bg);
+    color: var(--ui-success-fg);
+    border-color: var(--ui-success-border);
+  }
+
+  .kit-status-error {
+    background-color: var(--ui-danger-bg);
+    color: var(--ui-danger-fg);
+    border-color: var(--ui-danger-border);
+  }
+
+  /* Code blocks and path rows */
+  .kit-path-row {
+    display: flex;
+    align-items: center;
+    gap: var(--ui-space-2);
+    min-width: 0;
+  }
+
+  .kit-code {
+    display: block;
+    flex: 1 1 auto;
+    min-width: 0;
+    margin: 0;
+    padding: 8px 10px;
+    border-radius: var(--ui-radius-sm);
+    border: var(--ui-border-width) solid var(--ui-border-subtle);
+    background-color: var(--ui-bg);
+    color: var(--ui-text);
+    font-family: var(--ui-font-mono);
+    font-size: 12px;
+    line-height: 1.45;
+    overflow-x: auto;
+    overflow-wrap: anywhere;
+    white-space: pre-wrap;
+  }
+
+  /* Zone 3 Connect Workspace unbound card */
+  .kit-connect-card {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: var(--ui-space-3);
+    width: 100%;
+    max-width: 440px;
+    margin: var(--ui-space-6) auto;
+    padding: var(--ui-space-5);
+    border-radius: var(--ui-radius-md);
+    border: var(--ui-border-width) solid var(--ui-border);
+    background-color: var(--ui-surface-highest);
+    box-shadow: var(--ui-shadow-sm);
+    min-width: 0;
+  }
+
+  .kit-connect-header {
+    display: flex;
+    align-items: center;
+    gap: var(--ui-space-2);
+    min-width: 0;
+  }
+
+  .kit-connect-title {
+    margin: 0;
+    font-size: 16px;
+    font-weight: 600;
+    color: var(--ui-text);
+  }
+
+  .kit-connect-description {
+    margin: 0;
+    font-size: 13px;
+    color: var(--ui-text-secondary);
+    overflow-wrap: anywhere;
+  }
+
+  .kit-connect-actions {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--ui-space-2);
+    width: 100%;
+    min-width: 0;
+  }
+
+  /* Native Settings <dialog closedby="any"> */
+  dialog.kit-settings-dialog {
+    width: min(520px, calc(100vw - 24px));
+    max-width: 100%;
+    max-height: calc(100vh - 32px);
+    margin: auto;
+    padding: 0;
+    border: var(--ui-border-width) solid var(--ui-border);
+    border-radius: var(--ui-radius-lg);
+    background-color: var(--ui-surface-highest);
+    color: var(--ui-text);
+    box-shadow: var(--ui-shadow-lg);
+    overflow: hidden;
+  }
+
+  dialog.kit-settings-dialog::backdrop {
+    background-color: var(--ui-backdrop);
+    backdrop-filter: blur(2px);
+  }
+
+  .kit-settings-shell {
+    display: flex;
+    flex-direction: column;
+    max-height: calc(100vh - 32px);
+    min-width: 0;
+  }
+
+  .kit-settings-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--ui-space-2);
+    padding: var(--ui-space-3) var(--ui-space-4);
+    border-bottom: var(--ui-border-width) solid var(--ui-border-subtle);
+    background-color: var(--ui-surface);
+    min-width: 0;
+  }
+
+  .kit-settings-title {
+    margin: 0;
+    font-size: 15px;
+    font-weight: 600;
+    color: var(--ui-text);
+  }
+
+  .kit-settings-body {
+    display: flex;
+    flex-direction: column;
+    gap: var(--ui-space-3);
+    padding: var(--ui-space-4);
+    overflow: auto;
+    min-width: 0;
+  }
+
+  .kit-settings-card {
+    display: flex;
+    flex-direction: column;
+    gap: var(--ui-space-2);
+    padding: var(--ui-space-3);
+    border-radius: var(--ui-radius-md);
+    border: var(--ui-border-width) solid var(--ui-border-subtle);
+    background-color: var(--ui-surface);
+    min-width: 0;
+  }
+
+  .kit-settings-card-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: var(--ui-space-2);
+    min-width: 0;
+  }
+
+  .kit-settings-card-title {
+    margin: 0;
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--ui-text);
+  }
+
+  .kit-settings-card-detail {
+    margin: 0;
+    font-size: 13px;
+    color: var(--ui-text-secondary);
+    overflow-wrap: anywhere;
+  }
+
+  .kit-settings-card-actions {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--ui-space-2);
+    padding-top: var(--ui-space-1);
+  }
+
+  /* Narrow side-panel adaptation (380px to 440px) */
+  @container (max-width: 440px) {
+    .kit-zone-header {
+      flex-wrap: wrap;
+      padding: var(--ui-space-2);
+    }
+
+    .kit-zone-header-actions {
+      width: 100%;
+      justify-content: flex-end;
+    }
+
+    .kit-zone-stage {
+      padding: var(--ui-space-3);
+    }
+
+    .kit-connect-card {
+      padding: var(--ui-space-4);
+    }
+
+    .kit-path-row {
+      flex-direction: column;
+      align-items: stretch;
+    }
+
+    .kit-connect-actions .kit-btn {
+      flex: 1 1 auto;
+      white-space: normal;
+    }
+
+    .kit-settings-card-header {
+      align-items: flex-start;
+    }
+  }
+}
