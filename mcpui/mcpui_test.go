@@ -63,6 +63,9 @@ func TestToolMeta(t *testing.T) {
 		if ui["resourceUri"] != "ui://demo/app.html" {
 			t.Fatalf("resourceUri = %v, want ui://demo/app.html", ui["resourceUri"])
 		}
+		if meta["ui/resourceUri"] != "ui://demo/app.html" {
+			t.Fatalf("meta[ui/resourceUri] = %v, want ui://demo/app.html", meta["ui/resourceUri"])
+		}
 		if !reflect.DeepEqual(ui["visibility"], []string{"model", "app"}) {
 			t.Fatalf("visibility = %v, want [model app]", ui["visibility"])
 		}
@@ -113,8 +116,108 @@ func TestToolMeta(t *testing.T) {
 			t.Fatalf("expected %s to be omitted when no entrypoints set", mcpui.AntigravityUIKey)
 		}
 		ui := meta["ui"].(map[string]any)
+		if ui["resourceUri"] != "ui://inline/card.html" {
+			t.Fatalf("resourceUri = %v, want ui://inline/card.html", ui["resourceUri"])
+		}
+		if meta["ui/resourceUri"] != "ui://inline/card.html" {
+			t.Fatalf("meta[ui/resourceUri] = %v, want ui://inline/card.html", meta["ui/resourceUri"])
+		}
 		if _, ok := ui["visibility"]; ok {
 			t.Fatal("expected visibility to be omitted when empty")
+		}
+	})
+
+	t.Run("app_only_without_resource_uri_omits_both_resource_uri_keys", func(t *testing.T) {
+		t.Parallel()
+		meta, err := mcpui.ToolMeta(mcpui.ToolMetaOptions{
+			Visibility: []string{"app"},
+		})
+		if err != nil {
+			t.Fatalf("ToolMeta() error = %v", err)
+		}
+		if _, ok := meta["ui/resourceUri"]; ok {
+			t.Fatalf("meta[ui/resourceUri] present on app-only tool without ResourceURI: %#v", meta)
+		}
+		ui := meta["ui"].(map[string]any)
+		if _, ok := ui["resourceUri"]; ok {
+			t.Fatalf("meta[ui][resourceUri] present on app-only tool without ResourceURI: %#v", ui)
+		}
+		if !reflect.DeepEqual(ui["visibility"], []string{"app"}) {
+			t.Fatalf("visibility = %#v, want [app]", ui["visibility"])
+		}
+	})
+
+	t.Run("wire_list_tools_emits_both_resource_uri_keys", func(t *testing.T) {
+		t.Parallel()
+		ctx := context.Background()
+		server := mcp.NewServer(&mcp.Implementation{Name: "meta-server", Version: "0.1.0"}, nil)
+		meta, err := mcpui.ToolMeta(mcpui.ToolMetaOptions{
+			ResourceURI: "ui://pane/app.html",
+			Entrypoints: []mcpui.Entrypoint{{Type: "aux_pane", Title: "Pane", HideFloatingComposer: true}},
+		})
+		if err != nil {
+			t.Fatalf("ToolMeta() error = %v", err)
+		}
+		mcp.AddTool(server, &mcp.Tool{
+			Name:        "open_pane",
+			Description: "Opens side pane",
+			Meta:        meta,
+		}, func(_ context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, struct{}, error) {
+			return mcpui.StructuredResult("opened", struct{}{})
+		})
+		mcpui.AddAppTool(server, &mcp.Tool{
+			Name:        "app_helper",
+			Description: "App-only helper",
+		}, func(_ context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, struct{}, error) {
+			return mcpui.StructuredResult("ok", struct{}{})
+		})
+
+		t1, t2 := mcp.NewInMemoryTransports()
+		ss, err := server.Connect(ctx, t1, nil)
+		if err != nil {
+			t.Fatalf("server.Connect() error = %v", err)
+		}
+		defer ss.Close()
+
+		client := mcp.NewClient(&mcp.Implementation{Name: "meta-client", Version: "0.1.0"}, nil)
+		cs, err := client.Connect(ctx, t2, nil)
+		if err != nil {
+			t.Fatalf("client.Connect() error = %v", err)
+		}
+		defer cs.Close()
+
+		listRes, err := cs.ListTools(ctx, nil)
+		if err != nil {
+			t.Fatalf("ListTools() error = %v", err)
+		}
+		byName := make(map[string]*mcp.Tool, len(listRes.Tools))
+		for _, tool := range listRes.Tools {
+			byName[tool.Name] = tool
+		}
+
+		openTool := byName["open_pane"]
+		if openTool == nil {
+			t.Fatal("open_pane missing from ListTools")
+		}
+		openUI, ok := openTool.Meta["ui"].(map[string]any)
+		if !ok || openUI["resourceUri"] != "ui://pane/app.html" {
+			t.Fatalf("open_pane _meta.ui.resourceUri = %#v, want ui://pane/app.html", openTool.Meta["ui"])
+		}
+		if openTool.Meta["ui/resourceUri"] != "ui://pane/app.html" {
+			t.Fatalf("open_pane _meta[ui/resourceUri] = %#v, want ui://pane/app.html", openTool.Meta["ui/resourceUri"])
+		}
+
+		appTool := byName["app_helper"]
+		if appTool == nil {
+			t.Fatal("app_helper missing from ListTools")
+		}
+		if _, ok := appTool.Meta["ui/resourceUri"]; ok {
+			t.Fatalf("app_helper unexpectedly emitted _meta[ui/resourceUri]: %#v", appTool.Meta)
+		}
+		if appUI, ok := appTool.Meta["ui"].(map[string]any); ok {
+			if _, hasURI := appUI["resourceUri"]; hasURI {
+				t.Fatalf("app_helper unexpectedly emitted _meta.ui.resourceUri: %#v", appUI)
+			}
 		}
 	})
 

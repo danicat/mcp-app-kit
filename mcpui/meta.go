@@ -103,6 +103,7 @@ func ToolMeta(opts ToolMetaOptions) (mcp.Meta, error) {
 	ui := map[string]any{}
 	if opts.ResourceURI != "" {
 		ui["resourceUri"] = opts.ResourceURI
+		meta["ui/resourceUri"] = opts.ResourceURI
 	}
 	if len(opts.Visibility) > 0 {
 		ui["visibility"] = slices.Clone(opts.Visibility)
