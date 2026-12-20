@@ -57,10 +57,23 @@ func StructuredResult[Out any](plainText string, out Out) (*mcp.CallToolResult, 
 	}
 	if len(encoded) > MaxToolResultBytes {
 		return nil, zero, fmt.Errorf(
-			"structured tool result size %d bytes exceeds host limit of %d bytes (1 MiB); fetch large payloads through an app-only tool",
+			"structured tool result size %d bytes exceeds host limit of %d bytes (1 MiB); fetch large payloads through an app-only tool using AppStructuredResult",
 			len(encoded),
 			MaxToolResultBytes,
 		)
+	}
+	return TextResult(plainText), out, nil
+}
+
+// AppStructuredResult builds a CallToolResult carrying plainText for CLI parity
+// while leaving StructuredContent unset so mcp.AddTool populates it from out.
+// Unlike StructuredResult, it does not enforce the 1 MiB conversation-trajectory
+// cap and is intended strictly for visibility:["app"] UI hydration tools
+// registered with AddAppTool.
+func AppStructuredResult[Out any](plainText string, out Out) (*mcp.CallToolResult, Out, error) {
+	var zero Out
+	if _, err := json.Marshal(out); err != nil {
+		return nil, zero, fmt.Errorf("marshal app structured tool result: %w", err)
 	}
 	return TextResult(plainText), out, nil
 }

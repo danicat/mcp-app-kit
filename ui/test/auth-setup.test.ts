@@ -202,6 +202,61 @@ describe("auth-setup anti-auto-close guard", () => {
     unsubscribe();
   });
 
+  it("forces allowDismiss to false whenever refreshed status flips to configured: false", async () => {
+    let dismissedCount = 0;
+    const controller = new AuthSetupController({
+      status: {
+        configured: true,
+        backend: "gemini_api",
+        envPath: "/home/user/.plugin_data/example/.env",
+        envExists: true,
+      },
+      bridge: {
+        async configureEnterpriseAuth() {
+          throw new Error("unexpected configureEnterpriseAuth call");
+        },
+        async refreshAuth() {
+          return {
+            ok: false,
+            status: {
+              ...UNCONFIGURED_STATUS,
+              configured: false,
+              envExists: false,
+            },
+          };
+        },
+      },
+      onDismiss() {
+        dismissedCount++;
+      },
+    });
+
+    // Opened from Settings while configured -> dismiss allowed initially.
+    controller.open({ tab: "api_key", allowDismiss: true });
+    assert.equal(controller.getSnapshot().authSetupOpen, true);
+    assert.equal(controller.getSnapshot().allowDismiss, true);
+
+    // External .env deletion arrives via receiveStatusUpdate -> allowDismiss revoked!
+    controller.receiveStatusUpdate({
+      ...UNCONFIGURED_STATUS,
+      configured: false,
+      envExists: false,
+    });
+    assert.equal(controller.getSnapshot().allowDismiss, false);
+    assert.equal(controller.dismiss(), false);
+    assert.equal(controller.getSnapshot().authSetupOpen, true);
+    assert.equal(dismissedCount, 0);
+
+    // Re-open with allowDismiss: true, then Refresh returns configured: false -> also revoked!
+    controller.open({ tab: "api_key", allowDismiss: true });
+    assert.equal(controller.getSnapshot().allowDismiss, true);
+    await controller.refreshApiKey();
+    assert.equal(controller.getSnapshot().allowDismiss, false);
+    assert.equal(controller.dismiss(), false);
+    assert.equal(controller.getSnapshot().authSetupOpen, true);
+    assert.equal(dismissedCount, 0);
+  });
+
   it("hydrates non-empty status.location over default 'global' until user edits location", () => {
     const controller = new AuthSetupController({
       status: UNCONFIGURED_STATUS,

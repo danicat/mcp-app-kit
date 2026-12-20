@@ -21,6 +21,10 @@ on:
         description: 'Go toolchain version'
         type: string
         default: '1.26'
+      go-dir:
+        description: 'Optional directory containing the Go module (go.mod) to vet and test'
+        type: string
+        default: '.'
       node-version:
         description: 'Node.js version for UI build and launcher tests'
         type: string
@@ -48,7 +52,7 @@ on:
       kit-ref:
         description: 'Pinned git tag or commit SHA for canonical launcher check'
         type: string
-        default: 'v0.1.0'
+        default: 'v0.1.1'
       go-test-args:
         description: 'Optional extra flags appended to go test -race -count=1'
         type: string
@@ -115,6 +119,7 @@ jobs:
 
       - name: Run go vet and race-enabled go test in clean isolated HOME
         shell: bash
+        working-directory: ${{ inputs.go-dir }}
         env:
           GO_TEST_ARGS: ${{ inputs.go-test-args }}
         run: |

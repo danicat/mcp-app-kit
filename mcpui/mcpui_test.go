@@ -247,6 +247,79 @@ func TestStructuredResult(t *testing.T) {
 	}
 }
 
+func TestAppStructuredResult(t *testing.T) {
+	t.Parallel()
+
+	type payload struct {
+		Data string `json:"data"`
+	}
+
+	large := payload{Data: strings.Repeat("x", mcpui.MaxToolResultBytes+64*1024)}
+	res, out, err := mcpui.AppStructuredResult("large hydration payload", large)
+	if err != nil {
+		t.Fatalf("AppStructuredResult(large) error = %v", err)
+	}
+	if len(out.Data) != len(large.Data) {
+		t.Fatalf("len(out.Data) = %d, want %d", len(out.Data), len(large.Data))
+	}
+	if res.StructuredContent != nil {
+		t.Fatalf("StructuredContent = %#v, want nil (populated by mcp.AddTool)", res.StructuredContent)
+	}
+	tc, ok := res.Content[0].(*mcp.TextContent)
+	if !ok || tc.Text != "large hydration payload" {
+		t.Fatalf("Content[0] = %#v, want TextContent(large hydration payload)", res.Content[0])
+	}
+
+	// Unmarshalable values must still fail fast.
+	type badPayload struct {
+		Ch chan int `json:"ch"`
+	}
+	if _, _, err := mcpui.AppStructuredResult("bad", badPayload{Ch: make(chan int)}); err == nil {
+		t.Fatal("AppStructuredResult(unmarshalable) = nil error, want error")
+	}
+
+	// End-to-end check inside AddAppTool with a >1 MiB payload.
+	ctx := context.Background()
+	server := mcp.NewServer(&mcp.Implementation{Name: "app-res-server", Version: "0.1.0"}, nil)
+	mcpui.AddAppTool(server, &mcp.Tool{Name: "app_hydrate"}, func(_ context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, payload, error) {
+		return mcpui.AppStructuredResult("hydrated", large)
+	})
+
+	t1, t2 := mcp.NewInMemoryTransports()
+	ss, err := server.Connect(ctx, t1, nil)
+	if err != nil {
+		t.Fatalf("server.Connect() error = %v", err)
+	}
+	defer ss.Close()
+
+	client := mcp.NewClient(&mcp.Implementation{Name: "app-res-client", Version: "0.1.0"}, &mcp.ClientOptions{
+		Capabilities: &mcp.ClientCapabilities{
+			Extensions: map[string]any{mcpui.UIExtensionID: map[string]any{}},
+		},
+	})
+	cs, err := client.Connect(ctx, t2, nil)
+	if err != nil {
+		t.Fatalf("client.Connect() error = %v", err)
+	}
+	defer cs.Close()
+
+	callRes, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: "app_hydrate", Arguments: map[string]any{}})
+	if err != nil {
+		t.Fatalf("CallTool(app_hydrate) error = %v", err)
+	}
+	if callRes.IsError {
+		t.Fatalf("CallTool(app_hydrate) IsError = true, content = %#v", callRes.Content)
+	}
+	sc, ok := callRes.StructuredContent.(map[string]any)
+	if !ok {
+		t.Fatalf("StructuredContent = %T, want map[string]any", callRes.StructuredContent)
+	}
+	gotData, _ := sc["data"].(string)
+	if len(gotData) != len(large.Data) {
+		t.Fatalf("len(StructuredContent.data) = %d, want %d", len(gotData), len(large.Data))
+	}
+}
+
 func TestAddAppToolCapabilityGating(t *testing.T) {
 	t.Parallel()
 

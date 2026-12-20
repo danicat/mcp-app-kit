@@ -250,6 +250,8 @@ export class AuthSetupController {
    */
   receiveStatusUpdate(status: AuthStatusSnapshot): AuthSetupStateSnapshot {
     // Anti-auto-close guard: never flip authSetupOpen to false when status.configured turns true.
+    // Gate enforcement: whenever status flips to unconfigured (e.g. external .env deletion),
+    // revoke allowDismiss so the user cannot dismiss past the mandatory AI setup gate.
     const incomingLocation = (status.location ?? "").trim();
     const nextLocation =
       !this.locationEdited && incomingLocation.length > 0
@@ -257,6 +259,7 @@ export class AuthSetupController {
         : this.state.location;
     this.state = {
       ...this.state,
+      allowDismiss: status.configured ? this.state.allowDismiss : false,
       status: { ...status },
       project: this.state.project || (status.project ?? "").trim(),
       location: nextLocation,
@@ -296,6 +299,7 @@ export class AuthSetupController {
       // Save only: resets verification so Continue stays disabled until Test passes green; never auto-closes.
       this.state = {
         ...this.state,
+        allowDismiss: result.status.configured ? this.state.allowDismiss : false,
         busyAction: null,
         enterpriseVerified: false,
         status: { ...result.status },
@@ -341,6 +345,7 @@ export class AuthSetupController {
       // Never auto-closes: enables Continue when ok === true and waits for explicit user click.
       this.state = {
         ...this.state,
+        allowDismiss: result.status.configured ? this.state.allowDismiss : false,
         busyAction: null,
         enterpriseVerified: result.ok,
         status: { ...result.status },
@@ -386,6 +391,7 @@ export class AuthSetupController {
       // Never auto-closes: enables Continue when ok === true and waits for explicit user click.
       this.state = {
         ...this.state,
+        allowDismiss: result.status.configured ? this.state.allowDismiss : false,
         busyAction: null,
         apiKeyVerified: result.ok,
         status: { ...result.status },

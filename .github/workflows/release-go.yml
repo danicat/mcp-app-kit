@@ -49,6 +49,10 @@ on:
         description: 'Comma-separated GOOS/GOARCH targets to cross-compile'
         type: string
         default: 'darwin/arm64,darwin/amd64,linux/amd64,linux/arm64,windows/amd64'
+      smoke-args:
+        description: 'Space-separated arguments passed to bin/launch.mjs during Gate 2 read-only bootstrap smoke test'
+        type: string
+        default: '--version'
     outputs:
       tag:
         description: 'Published release tag (v<version>)'
@@ -284,6 +288,7 @@ jobs:
           ARCHIVE_NAME: ${{ steps.package.outputs.archive-name }}
           REQUIRED_FILES: ${{ inputs.required-files }}
           COMPANIONS_JSON: ${{ steps.meta.outputs.companions }}
+          SMOKE_ARGS: ${{ inputs.smoke-args }}
         run: |
           set -euo pipefail
           UNPACKED="${RUNNER_TEMP}/unpacked-plugin"
@@ -327,6 +332,7 @@ jobs:
             const binaryName = process.env.BINARY_NAME;
             const version = process.env.VERSION;
             const companions = JSON.parse(process.env.COMPANIONS_JSON || "[]");
+            const smokeArgs = (process.env.SMOKE_ARGS || "").trim().split(/\s+/).filter(Boolean);
             const releaseDir = path.resolve("dist/release");
             const expectedAsset = `${binaryName}-v${version}-linux-amd64`;
             const sha256 = (p) => crypto.createHash("sha256").update(fs.readFileSync(p)).digest("hex");
@@ -345,7 +351,7 @@ jobs:
             });
 
             async function smokeCase(label, envExtra, expectedCacheDir) {
-              const child = spawn(process.execPath, [path.join(unpacked, "bin", "launch.mjs")], {
+              const child = spawn(process.execPath, [path.join(unpacked, "bin", "launch.mjs"), ...smokeArgs], {
                 env: {
                   PATH: process.env.PATH,
                   PLUGIN_ROOT: unpacked,
