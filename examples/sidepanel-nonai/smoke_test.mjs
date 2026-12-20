@@ -20,19 +20,39 @@ import { runSmokeChecks } from "@danicat/mcp-app-kit-ui/smoke";
 const APP_HTML = resolve(import.meta.dirname, "app.html");
 
 describe("sidepanel-nonai app.html smoke checks", () => {
-  it("passes Tier 1 static audit and honest Tier 2 headless browser verification", async () => {
+  it("passes Tier 1 static audit and fail-closed Tier 2 real-Chromium verification", async () => {
+    const requireBrowser = process.env.REQUIRE_BROWSER === "1";
     const report = await runSmokeChecks(APP_HTML, {
-      requireBrowser: false,
+      requireBrowser,
       requireKitTokens: true,
       requireContainerQueries: true,
       requireThemeRules: true,
       viewportWidths: [380, 720],
       themes: ["light", "dark"],
+      interactions: [
+        {
+          name: "scratchpad-save-preview",
+          click: "#scratch-save-btn",
+          expectVisible: "#scratch-status",
+          expectText: "local preview",
+        },
+      ],
     });
 
     assert.equal(report.ok, true, JSON.stringify(report, null, 2));
     assert.equal(report.audit.ok, true, JSON.stringify(report.audit.issues, null, 2));
     assert.equal(report.audit.issues.length, 0, JSON.stringify(report.audit.issues, null, 2));
+
+    if (requireBrowser) {
+      assert.equal(
+        report.browser.status,
+        "passed",
+        `Expected browser.status="passed" under REQUIRE_BROWSER=1: ${report.browser.details.join("; ")}`,
+      );
+      assert.equal(report.browser.executed, true);
+      assert.equal(report.browser.kind, "playwright");
+      return;
+    }
 
     assert.ok(
       report.browser.status === "passed" || report.browser.status === "skipped",

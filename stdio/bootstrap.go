@@ -46,8 +46,8 @@ type Config struct {
 	Version string
 
 	// Subcommand optionally names a leading CLI subcommand (such as "mcp") to
-	// skip when present as the first argument before parsing --data-dir and
-	// --version.
+	// skip when present as the first argument before parsing --data-dir /
+	// --data_dir and --version.
 	Subcommand string
 
 	// Args overrides os.Args[1:] when non-nil. Pass a non-nil empty slice
@@ -121,9 +121,9 @@ func ResolveDataDir(flagVal, envVal string) (string, error) {
 	return "", nil
 }
 
-// Parse parses standard stdio server flags (--version, --data-dir), resolves
-// PLUGIN_DATA, preserves unrecognized arguments in RemainingArgs, and builds a
-// structured logger targeting stderr exclusively.
+// Parse parses standard stdio server flags (--version, --data-dir, --data_dir),
+// resolves PLUGIN_DATA, preserves unrecognized arguments in RemainingArgs, and
+// builds a structured logger targeting stderr exclusively.
 func Parse(cfg Config) (*Runtime, error) {
 	args := cfg.Args
 	if args == nil && len(os.Args) > 1 {
@@ -168,21 +168,21 @@ func Parse(cfg Config) (*Runtime, error) {
 		switch {
 		case arg == "--version" || arg == "-version":
 			versionOnly = true
-		case arg == "--data-dir" || arg == "-data-dir":
+		case isDataDirFlag(arg):
 			if i+1 >= len(args) {
-				return nil, errors.New("stdio: --data-dir requires a path value")
+				return nil, fmt.Errorf("stdio: %s requires a path value", arg)
 			}
 			i++
 			val := strings.TrimSpace(args[i])
 			if val == "" {
-				return nil, errors.New("stdio: --data-dir value must not be empty")
+				return nil, fmt.Errorf("stdio: %s value must not be empty", arg)
 			}
 			flagDataDir = val
-		case strings.HasPrefix(arg, "--data-dir=") || strings.HasPrefix(arg, "-data-dir="):
-			_, raw, _ := strings.Cut(arg, "=")
+		case isDataDirEqualsFlag(arg):
+			flagName, raw, _ := strings.Cut(arg, "=")
 			val := strings.TrimSpace(raw)
 			if val == "" {
-				return nil, errors.New("stdio: --data-dir value must not be empty")
+				return nil, fmt.Errorf("stdio: %s value must not be empty", flagName)
 			}
 			flagDataDir = val
 		default:
@@ -221,4 +221,15 @@ func Parse(cfg Config) (*Runtime, error) {
 // receives a shutdown signal (SIGINT or SIGTERM).
 func SignalContext(parent context.Context) (context.Context, context.CancelFunc) {
 	return signal.NotifyContext(parent, os.Interrupt, syscall.SIGTERM)
+}
+
+func isDataDirFlag(arg string) bool {
+	return arg == "--data-dir" || arg == "-data-dir" || arg == "--data_dir" || arg == "-data_dir"
+}
+
+func isDataDirEqualsFlag(arg string) bool {
+	return strings.HasPrefix(arg, "--data-dir=") ||
+		strings.HasPrefix(arg, "-data-dir=") ||
+		strings.HasPrefix(arg, "--data_dir=") ||
+		strings.HasPrefix(arg, "-data_dir=")
 }

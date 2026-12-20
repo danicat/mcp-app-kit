@@ -14,9 +14,17 @@
  * limitations under the License.
  */
 
-/* Detached Global AI workspace and cancellable background job panel */
+/* Detached Global AI workspace, cancellable job runner, and slotted Settings preferences */
+.auth-setup-mount {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  min-height: 100%;
+  min-width: 0;
+}
+
 .auth-setup-mount[hidden] {
-  display: none;
+  display: none !important;
 }
 
 .workspace-shell {
@@ -30,17 +38,18 @@
 }
 
 .workspace-shell[hidden] {
-  display: none;
+  display: none !important;
 }
 
 .workspace-card {
   display: flex;
   flex-direction: column;
   gap: var(--ui-space-3);
-  padding: var(--ui-space-4);
-  border-radius: var(--ui-radius-md);
+  padding: 20px 24px;
+  border-radius: var(--ui-radius-lg);
   border: var(--ui-border-width) solid var(--ui-border);
-  background-color: var(--ui-surface-highest);
+  background-color: var(--ui-card-bg);
+  color: var(--ui-text);
   box-shadow: var(--ui-shadow-sm);
   min-width: 0;
 }
@@ -54,16 +63,25 @@
   min-width: 0;
 }
 
+.workspace-card-heading {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
 .workspace-card-title {
   margin: 0;
   font-size: 15px;
   font-weight: 600;
+  letter-spacing: -0.01em;
   color: var(--ui-text);
 }
 
 .workspace-card-subtitle {
   margin: 0;
   font-size: 13px;
+  line-height: 1.5;
   color: var(--ui-text-secondary);
   overflow-wrap: anywhere;
 }
@@ -94,7 +112,8 @@
   flex-wrap: wrap;
   gap: var(--ui-space-2);
   font-size: 12px;
-  color: var(--ui-text-muted);
+  font-weight: 500;
+  color: var(--ui-text-secondary);
   min-width: 0;
 }
 
@@ -102,12 +121,14 @@
   min-height: 180px;
   max-height: 320px;
   overflow-y: auto;
+  background-color: var(--ui-surface);
+  border-color: var(--ui-border-subtle);
 }
 
 .job-history {
   display: flex;
   flex-direction: column;
-  gap: var(--ui-space-1);
+  gap: 6px;
   min-width: 0;
 }
 
@@ -117,25 +138,35 @@
   justify-content: space-between;
   gap: var(--ui-space-2);
   width: 100%;
-  padding: 7px 10px;
+  min-height: 36px;
+  padding: 8px 12px;
   border-radius: var(--ui-radius-sm);
   border: var(--ui-border-width) solid var(--ui-border-subtle);
   background-color: var(--ui-surface);
   color: var(--ui-text);
   font-family: inherit;
   font-size: 12px;
+  font-weight: 500;
   cursor: pointer;
   text-align: left;
   min-width: 0;
+  transition: background-color 140ms ease, border-color 140ms ease;
 }
 
 .job-history-item:hover {
   border-color: var(--ui-ring);
+  background-color: var(--ui-card-bg);
+}
+
+.job-history-item:focus-visible {
+  outline: 2px solid var(--ui-ring);
+  outline-offset: 2px;
 }
 
 .job-history-item[aria-current="true"] {
   border-color: var(--ui-ring);
-  background-color: var(--ui-surface-highest);
+  background-color: var(--ui-info-bg);
+  color: var(--ui-text);
 }
 
 .job-history-label {
@@ -145,9 +176,129 @@
   min-width: 0;
 }
 
+/* Slotted Settings body preferences inside createSettingsDialog */
+.pref-list {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+
+.pref-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--ui-space-3);
+  min-width: 0;
+}
+
+.pref-label-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1 1 180px;
+  min-width: 0;
+}
+
+.pref-label {
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.35;
+  color: var(--ui-text);
+}
+
+.pref-hint {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--ui-text-secondary);
+  overflow-wrap: anywhere;
+}
+
+.pref-segmented {
+  display: inline-grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 3px;
+  padding: 3px;
+  border-radius: 10px;
+  border: var(--ui-border-width) solid var(--ui-border-subtle);
+  background-color: var(--ui-surface);
+  min-width: 0;
+}
+
+.pref-segment-btn {
+  appearance: none;
+  margin: 0;
+  min-height: 30px;
+  padding: 5px 12px;
+  border-radius: 7px;
+  border: var(--ui-border-width) solid transparent;
+  background-color: transparent;
+  color: var(--ui-text-secondary);
+  font-family: var(--ui-font-sans);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.25;
+  cursor: pointer;
+  white-space: nowrap;
+  transition:
+    background-color 140ms ease,
+    border-color 140ms ease,
+    color 140ms ease,
+    box-shadow 140ms ease;
+}
+
+.pref-segment-btn:hover:not([aria-pressed="true"]) {
+  color: var(--ui-text);
+}
+
+.pref-segment-btn[aria-pressed="true"] {
+  background-color: var(--ui-card-bg);
+  border-color: var(--ui-border);
+  color: var(--ui-text);
+  font-weight: 600;
+  box-shadow: var(--ui-shadow-sm);
+}
+
+.pref-segment-btn:focus-visible {
+  outline: 2px solid var(--ui-ring);
+  outline-offset: 1px;
+}
+
+.pref-select {
+  width: auto;
+  min-width: 168px;
+}
+
+.pref-toggle-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--ui-space-3);
+  padding-top: 10px;
+  border-top: var(--ui-border-width) solid var(--ui-border-subtle);
+  cursor: pointer;
+  min-width: 0;
+}
+
+.pref-checkbox {
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  flex: 0 0 auto;
+  accent-color: var(--ui-accent);
+  cursor: pointer;
+}
+
+.pref-checkbox:focus-visible {
+  outline: 2px solid var(--ui-ring);
+  outline-offset: 2px;
+}
+
 @container (max-width: 440px) {
   .workspace-card {
-    padding: var(--ui-space-3);
+    padding: 16px;
   }
 
   .job-control-buttons {
@@ -157,5 +308,16 @@
   .job-control-buttons .kit-btn {
     flex: 1 1 auto;
     white-space: normal;
+  }
+}
+
+@media (max-width: 440px) {
+  .pref-segmented {
+    width: 100%;
+  }
+
+  .pref-select {
+    width: 100%;
+    min-width: 0;
   }
 }

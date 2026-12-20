@@ -8,6 +8,46 @@ A modular Go and TypeScript reference toolkit for building [Model Context Protoc
 - **Zero cloud SDKs in the root module.** `github.com/danicat/mcp-app-kit` depends only on `github.com/modelcontextprotocol/go-sdk` and the Go standard library. Cloud provider integrations live in separate nested Go modules (such as `auth/gemini`) so non-AI apps stay small and fast to compile.
 - **Fail fast, stay isolated.** File access is bounded by kernel-enforced `os.Root` and explicit denylists, credentials live in a per-plugin `.env` file without mutating process environment variables, and launchers never write into read-only plugin installation directories.
 
+## Patterns: What, When, and Why
+
+### 1. Surface Selection (`global` vs. `aux_pane` vs. Inline vs. `file`)
+
+Pick one primary host surface per tool so each interaction matches how the user works:
+
+| Surface | Entrypoint Config | When to Pick It |
+| --- | --- | --- |
+| **Global** | `entrypoints: [{ type: "global" }]` | Standalone full-page workspaces, multi-view dashboards, or cross-repository control planes that do not need side-by-side chat. |
+| **Side Panel** | `entrypoints: [{ type: "aux_pane" }]` | Narrow persistent panes next to chat for iterative editing, live previews, or interactive tools paired with an active conversation. |
+| **Inline** | No `entrypoints` (standard `ui://` tool) | Compact single-turn outputs embedded directly in chat, such as read-only summaries, charts, or one-shot confirmations. |
+| **File Viewer** | `entrypoints: [{ type: "file", extensions: [...] }]` | Dedicated viewers or editors triggered when the user opens a file with a matching extension. |
+
+**Why not mix surfaces:** Overloading one tool across incompatible layouts produces cramped full-page UIs in side panels or ambiguous routing when a file opens. `mcpui.ToolMeta` explicitly rejects combining `"file"` and `"aux_pane"` entrypoints on the same tool; keep file viewers on a separate tool.
+
+### 2. Bound vs. Unbound Mode & Toolbar Bind to Workspace
+
+Do not greet users with a blocking full-screen `Connect Workspace` wall when a side-panel app opens unbound (`{}`). Upfront modals stop developers from inspecting the interface, testing features, or starting a quick draft before attaching a repository. Instead, launch directly into one of two explicit unbound postures (`UnboundMode`):
+
+- **`scratch-resource` (creative and drafting apps):** Every unbound `{}` launch creates a fresh, isolated session directory under `${PLUGIN_DATA}/scratch/<session-id>/` using Go's `scratch.Store`. Drafts and artifacts are exposed natively as MCP Resources (`<appScheme>://scratch/{session}/{name}`) and `resource_link` entries without touching any user Git repository.
+- **`readonly-preview` (repo-dependent runners and previews):** Renders immediately in preview mode with repository-mutating controls disabled while unbound. Outbound chat envelopes formatted via `formatUnboundEnvelope` automatically prepend `UNBOUND_AGENT_SAFETY_NOTICE` so the host agent never mutates workspace files during unbound exploration.
+
+In both modes, mount `createWorkspaceBindControl` in Zone 1 as a non-mandatory VS Code-style toolbar control: a compact **Bind to Workspace** button when unbound, and a workspace/worktree pill (`repoName` or `repoName · branch`) when bound. Triggering a `bind_token` handshake locks `lockTarget` with `inert = true` and `aria-busy="true"` while displaying a Shadow-DOM-isolated lock overlay with a working **Cancel** button, releasing the lock immediately on bind completion, cancel, timeout, or error.
+
+### 3. Shadow DOM Overlay Isolation & Fail-Closed Real-Browser Visual QA
+
+Unlayered application CSS resets (such as `* { margin: 0; padding: 0 }`) beat CSS cascade layers (`@layer kit`), silently collapsing button padding, docking `<dialog>` modals to the top-left corner, and breaking contrast on shared overlays.
+
+To keep shared chrome predictable inside any host app:
+
+- **Shadow DOM isolation:** `createSettingsDialog`, `createConfigureAISupportView`, and the `createWorkspaceBindControl` lock overlay mount inside open Shadow DOM roots (`attachShadow({ mode: "open" })`) with embedded unlayered kit styles and `syncHostThemeAttribute`. They inherit `--color-*` and `--ui-*` CSS custom properties across the shadow boundary while staying immune to app-level resets.
+- **Fail-closed real-browser QA:** `@danicat/mcp-app-kit-ui/smoke` and the `mcp-app-kit-smoke` CLI pair static bundle checks with Playwright Chromium verification (`requireBrowser: true` / `--require-browser` / `REQUIRE_BROWSER=1`, enabled by default in reusable CI workflows). Real-browser checks assert `[hidden]` visibility, box-model padding and minimum control sizes, `<dialog>` centering and `Escape` dismissal, WCAG AA text contrast (`>= 4.5:1`, or `>= 3.0:1` for large text), interactive `[role="tab"]` panels, and optional PNG visual sign-off artifacts via `--screenshots-dir`.
+
+### 4. Local-IDE Loopback HTTP Transfer & `fetchLoopback()`
+
+MCP tool results are JSON-encoded and capped (`1 MiB` for model-visible `mcpui.StructuredResult`). When an app transfers binary assets (images, audio, WASM, PSDs) or large local streams, serve them from a local loopback HTTP endpoint instead of stuffing base64 through MCP JSON-RPC:
+
+- **Server security model:** Bind strictly to `127.0.0.1` on an ephemeral port, validate the `Host` header against loopback, require a per-session `Authorization: Bearer <token>` header on every request, and return `Access-Control-Allow-Origin: *` **without** `Access-Control-Allow-Credentials`. Never enforce an `Origin` allowlist: sandboxed MCP App iframes execute with an opaque `'null'` origin, which an `Origin` allowlist blocks.
+- **Client transport:** Use `fetchLoopback()` from `@danicat/mcp-app-kit-ui/loopback` to attach the bearer token, enforce bounded timeouts (`15000ms` default), and translate network drops, timeouts, CORS errors, auth rejections (`401`/`403`), and HTTP errors into structured, plain-English `LoopbackFetchError` diagnostics (`causeKind`, `detail`, `recovery`) instead of bare `"Failed to fetch"`.
+
 ## Go Packages
 
 Install the core module (Go 1.26+):
@@ -21,17 +61,19 @@ go get github.com/danicat/mcp-app-kit
 | `pathguard` | Workspace path boundaries, left-to-right symlink confinement, credential/OS denylists, `PLUGIN_ROOT` write protection, and atomic writes. | `New`, `Config`, `Guard` (`ResolveRoot`, `OpenRoot`, `ValidateLocal`, `ResolveRead`, `ResolveWrite`, `AssertNotPluginRoot`), `EnsureConfined`, `ErrOutsideRoot`, `DefaultDenyPatterns`, `WriteFileAtomic`, `WriteFileAtomicInRoot` |
 | `worktree` | Primary and linked Git worktree detection via a single sanitized `git rev-parse` call, plus stable cross-worktree repository keys. | `Detect`, `RepoKey`, `Info`, `Kind` (`KindNone`, `KindPrimary`, `KindLinked`) |
 | `bind` | Zero-dependency, bounded, concurrency-safe generic rendezvous store (`24..64` char URL-safe tokens aligned with `@danicat/mcp-app-kit-ui/bind`). | `NewStore`, `Store[T]` (`Fulfill`, `Wait`), `Options`, `ValidateToken`, `MinTokenLen`, `MaxTokenLen` |
-| `mcpui` | MCP Apps metadata builders, UI capability gating, static and dynamic `ui://` HTML resource registration, and bounded/app-only tool results. | `ToolMeta`, `ResourceMeta`, `Bool`, `AddAppTool`, `AddUIResource`, `AddUIResourceFunc`, `HasUICapability`, `TextResult`, `ErrorResult`, `StructuredResult`, `AppStructuredResult` |
+| `scratch` | Isolated per-session ephemeral scratch directories under `<DataDir>/scratch/<session-id>/` with `pathguard` confinement, TTL and session-count pruning, and native MCP Resource / `resource_link` exposure. | `NewStore`, `Store` (`BaseDir`, `NewSession`, `WriteFile`, `ReadFile`, `ListFiles`, `DeleteSession`, `Prune`, `ValidateSessionID`, `URI`, `ParseURI`, `ResourceLink`, `RegisterResourceTemplate`), `Options`, `Session`, `FileMeta`, `DefaultTTL`, `DefaultMaxSessions`, `ErrInvalidSession`, `ErrInvalidScheme`, `ErrNotFound` |
+| `mcpui` | MCP Apps metadata builders (including legacy `ui/resourceUri` backwards compatibility), UI capability gating, static and dynamic `ui://` HTML resource registration, and bounded/app-only tool results. | `ToolMeta`, `ResourceMeta`, `Bool`, `AddAppTool`, `AddUIResource`, `AddUIResourceFunc`, `HasUICapability`, `TextResult`, `ErrorResult`, `StructuredResult`, `AppStructuredResult` |
 | `auth` | Isolated `<DataDir>/.env` credential store with monotonic snapshot revisions, secret-free status reporting, terminal setup CLI, and app-only settings tools. | `NewStore`, `Store`, `StoreOptions` (`EnvTemplate`, `OnReload`), `Snapshot` (`Revision`), `Provider`, `StaticProvider`, `ClassifyGemini`, `DefaultGeminiManagedKeys`, `RegisterAuthTools`, `RunSetupCLI` |
 | `jobs` | Cancellable background job runner with bounded live log ring buffers, structured stage/progress/metadata reporting, log-free `List()` summaries, full-log `Status(id)`, bounded finished-job history, and `DefaultMaxConcurrent = 8`. | `NewManager`, `Manager` (`Start`, `Status`, `Cancel`, `List`, `Close`), `Reporter` (`ID`, `Log`, `Logf`, `SetStage`, `SetProgress`, `SetMeta`), `Snapshot`, `State`, `DefaultMaxConcurrent` |
-| `stdio` | Stdio server bootstrap helpers: optional leading `Subcommand`, explicit empty `Args` handling, `--version`, `--data-dir`, `PLUGIN_DATA`, placeholder rejection, stderr-only `slog`, and shutdown signals. | `Parse`, `Config` (`Subcommand`, `Args`), `Runtime`, `ResolveDataDir`, `IsUnexpandedPlaceholder`, `SignalContext` |
+| `stdio` | Stdio server bootstrap helpers: optional leading `Subcommand`, explicit empty `Args` handling, `--version`, `--data-dir` / `--data_dir`, `PLUGIN_DATA`, placeholder rejection, stderr-only `slog`, and shutdown signals. | `Parse`, `Config` (`Subcommand`, `Args`), `Runtime`, `ResolveDataDir`, `IsUnexpandedPlaceholder`, `SignalContext` |
 
 ### Key Package Behaviors
 
 - **`pathguard`:** `ResolveRoot` canonicalizes and validates workspace directories, `OpenRoot` requires clean absolute paths without parent traversal and returns a kernel-enforced `*os.Root`, and `EnsureConfined` enforces left-to-right symlink confinement against one or more roots (`ErrOutsideRoot`). `DefaultDenyPatterns()` blocks credential directories (including `.ssh`, `.aws`, `.config/gcloud`, `AppData/Roaming/gcloud`, and `Library/Keychains`) and OS system paths (`/etc`, `/usr`, `/bin`, `/sbin`, `/Library`, `/System`, `/proc`, `/sys`, `C:/Windows`, plus conditional `/var` excluding macOS per-user temp directories `/var/folders` and `/private/var/folders`). `WriteFileAtomic` auto-creates missing parent directories (`0755`) before committing via a sibling temp file and rename.
+- **`scratch`:** Creates `0700` per-session directories with cryptographically random URL-safe IDs, writes files atomically (`0600`) via `pathguard.WriteFileAtomic`, reads files strictly through `pathguard.OpenRoot` (`*os.Root`), and prunes expired or excess sessions (`DefaultTTL = 24h`, `DefaultMaxSessions = 32`). `RegisterResourceTemplate` serves `<appScheme>://scratch/{session}/{name}` over `resources/read` as `Text` for textual MIME types and raw `Blob` bytes for binary files, while `ResourceLink` emits standard MCP `resource_link` entries.
 - **`auth`:** `Snapshot.Revision()` starts at `1` and increments monotonically whenever `.env` existence or any managed key value changes, invoking `StoreOptions.OnReload` outside the internal mutex so cached downstream clients stay consistent. `StoreOptions.EnvTemplate` writes custom initial `.env` contents verbatim in `InitEnvFile`. `auth.RegisterAuthTools` registers three app-only tools (`app_get_settings`, `app_configure_enterprise_auth`, `app_refresh_auth`), and `auth.RunSetupCLI` powers `<plugin> setup auth` (`--path`, `--check`, `--init`, `--enterprise`, with optional `--location`). API key users edit `${PLUGIN_DATA}/.env` directly rather than passing secrets through CLI flags, stdin, iframes, or chat, and `auth` never includes secrets in error messages.
 - **`jobs`:** `Reporter` provides `ID()`, `SetStage`, `SetProgress` (clamped to `[0, 1]`), and `SetMeta` alongside `Log` and `Logf`. `Manager.List()` returns log-free summary snapshots ordered newest first (call `Status(id)` for full logs), capped at `DefaultMaxConcurrent = 8` running jobs by default.
-- **`mcpui` and `stdio`:** `mcpui.Bool` builds pointers for optional boolean metadata fields (`PrefersBorder`, `Scrollable`), `mcpui.AddUIResourceFunc` loads dynamic single-file HTML on each resource read, `mcpui.StructuredResult` enforces the `1 MiB` conversation-trajectory cap for model-visible tools, and `mcpui.AppStructuredResult` builds structured results without the `1 MiB` cap for `visibility: ["app"]` UI hydration tools. `stdio.Config.Subcommand` strips an optional leading subcommand (such as `"mcp"`) before flag parsing, and passing a non-nil empty `Args` slice (`[]string{}`) parses zero arguments without falling back to `os.Args[1:]`.
+- **`mcpui` and `stdio`:** `mcpui.ToolMeta` writes both `_meta.ui.resourceUri` and legacy `_meta["ui/resourceUri"]` when `ResourceURI` is set for backwards compatibility across MCP hosts, `mcpui.Bool` builds pointers for optional boolean metadata fields (`PrefersBorder`, `Scrollable`), `mcpui.AddUIResourceFunc` loads dynamic single-file HTML on each resource read, `mcpui.StructuredResult` enforces the `1 MiB` conversation-trajectory cap for model-visible tools, and `mcpui.AppStructuredResult` builds structured results without the `1 MiB` cap for `visibility: ["app"]` UI hydration tools. `stdio.Parse` accepts both `--data-dir` and `--data_dir` (including single-dash and `=` forms), strips an optional leading `Subcommand` (such as `"mcp"`) before flag parsing, and parses zero arguments without falling back to `os.Args[1:]` when given a non-nil empty `Args` slice (`[]string{}`).
 
 ### Optional Nested Module: `auth/gemini`
 
@@ -48,41 +90,52 @@ go get github.com/danicat/mcp-app-kit/auth/gemini
 The `ui/` directory packages `@danicat/mcp-app-kit-ui`, a zero-runtime-dependency TypeScript and CSS package with tree-shakeable subpath exports and an optional peer dependency on `@modelcontextprotocol/ext-apps`. Install directly from the GitHub Release tarball with zero npm registry authentication:
 
 ```bash
-npm install https://github.com/danicat/mcp-app-kit/releases/download/v0.1.1/mcp-app-kit-ui-0.1.1.tgz
+npm install https://github.com/danicat/mcp-app-kit/releases/download/v0.2.0/mcp-app-kit-ui-0.2.0.tgz
 ```
 
 | Subpath | Purpose | Key Exports |
 | --- | --- | --- |
-| `@danicat/mcp-app-kit-ui` | Main browser barrel export (free of `smoke-audit` and Node smoke tooling). | Re-exports from `./theme`, `./bind`, `./auth-setup`, and `./settings-dialog` |
+| `@danicat/mcp-app-kit-ui` | Main browser barrel export (free of `smoke-audit` and Node smoke tooling). | Re-exports from `./theme`, `./bind`, `./auth-setup`, `./settings-dialog`, and `./loopback` |
 | `@danicat/mcp-app-kit-ui/tokens.css` | Light and Dark CSS custom properties mapped to standard MCP host variables, opaque elevated surfaces, and inverse tooltip tokens including `--ui-tooltip-kbd-bg`. | `--ui-*` tokens |
-| `@danicat/mcp-app-kit-ui/primitives.css` | `@layer kit`-wrapped four-zone layout, container-query responsive rules, buttons, inputs, status banners, and `<dialog>` styling so unlayered app styles override cleanly. | `.kit-*` classes |
-| `@danicat/mcp-app-kit-ui/auth-setup.css` | Opt-in `@layer kit`-wrapped stylesheet split out for the Configure AI support screen, keeping non-AI bundles free of auth CSS. | `.kit-auth-*` classes |
-| `@danicat/mcp-app-kit-ui/theme` | Applies host theme mode, style variables, and host font CSS; binds `hostcontextchanged`. | `applyTheme`, `applyHostContext`, `connectAndBindTheme` |
-| `@danicat/mcp-app-kit-ui/bind` | Gesture-driven Connect Workspace card (with `setCanSendMessage` to update `ui/message` capability after async `app.connect()`), `24..64` char URL-safe token generation/validation, and sequential long-poll wait loop. | `MIN_BIND_TOKEN_LEN`, `MAX_BIND_TOKEN_LEN`, `isValidBindToken`, `generateBindToken`, `formatConnectMessage`, `waitForBindToken`, `createConnectWorkspaceView` (`setCanSendMessage`) |
-| `@danicat/mcp-app-kit-ui/auth-setup` | Centered 2-tab Configure AI support controller and view (`Enterprise / ADC` and file-based `API Key`, never rendering raw API key inputs). | `AuthSetupController`, `createConfigureAISupportView`, `API_KEY_ENV_SNIPPET` |
-| `@danicat/mcp-app-kit-ui/settings-dialog` | Native `<dialog closedby="any">` Settings modal with `Cmd/Ctrl+,` shortcut, `onOpen` / `onClose` callbacks, light-dismiss fallback, and AI Auth status card. | `createSettingsDialog` (`onOpen`, `onClose`), `renderAIAuthCard`, `attachDialogLightDismissFallback` |
-| `@danicat/mcp-app-kit-ui/smoke` | Two-tier single-file HTML bundle verification for local tests and CI. | `auditHtmlBundle`, `runSmokeChecks`, `runHeadlessSmoke`, `detectHeadlessBrowser` |
+| `@danicat/mcp-app-kit-ui/primitives.css` | Unlayered four-zone layout, container-query responsive rules, `[hidden] { display: none !important; }`, buttons, inputs, status banners, toolbar bind controls, and `<dialog>` styling. | `.kit-*` classes |
+| `@danicat/mcp-app-kit-ui/auth-setup.css` | Opt-in unlayered stylesheet for the Configure AI support screen (also embedded automatically inside the Shadow DOM view), keeping non-AI bundles free of auth CSS. | `.kit-auth-*` classes |
+| `@danicat/mcp-app-kit-ui/theme` | Applies host theme mode, style variables, and host font CSS; binds `hostcontextchanged`; mirrors `data-theme` onto Shadow DOM hosts. | `applyTheme`, `applyHostContext`, `connectAndBindTheme`, `syncHostThemeAttribute` |
+| `@danicat/mcp-app-kit-ui/bind` | Non-mandatory Zone 1 `Bind to Workspace` toolbar control with Shadow-DOM lock overlay (`inert` + Cancel), unbound modes (`scratch-resource` / `readonly-preview`), `formatUnboundEnvelope` (`UNBOUND_AGENT_SAFETY_NOTICE`), legacy `createConnectWorkspaceView`, `24..64` char URL-safe bind tokens, and sequential long-poll wait loop. | `UnboundMode`, `UNBOUND_AGENT_SAFETY_NOTICE`, `formatUnboundEnvelope`, `createWorkspaceBindControl`, `createConnectWorkspaceView`, `MIN_BIND_TOKEN_LEN`, `MAX_BIND_TOKEN_LEN`, `isValidBindToken`, `generateBindToken`, `formatConnectMessage`, `waitForBindToken`, `BindAbortedError`, `BindTimeoutError` |
+| `@danicat/mcp-app-kit-ui/auth-setup` | Shadow-DOM-isolated centered 2-tab Configure AI support controller and view (`Enterprise / ADC` and file-based `API Key`, never rendering raw API key inputs). | `AuthSetupController`, `createConfigureAISupportView` (`shadowRoot`), `API_KEY_ENV_SNIPPET` |
+| `@danicat/mcp-app-kit-ui/settings-dialog` | Shadow-DOM-isolated native `<dialog closedby="any">` Settings modal with slotted `body`, `Cmd/Ctrl+,` shortcut, `onOpen` / `onClose` callbacks, light-dismiss fallback, and AI Auth status card. | `createSettingsDialog` (`shadowRoot`, `body`, `setAuthStatus`, `onOpen`, `onClose`), `renderAIAuthCard`, `attachDialogLightDismissFallback` |
+| `@danicat/mcp-app-kit-ui/loopback` | Local loopback HTTP fetch helper with bearer token injection, bounded timeouts (`15000ms` default), and actionable plain-English error classification. | `fetchLoopback`, `LoopbackFetchError`, `LoopbackFetchCauseKind` |
+| `@danicat/mcp-app-kit-ui/smoke` | Two-tier single-file HTML bundle verification for local tests and CI, plus the `mcp-app-kit-smoke` CLI binary. | `auditHtmlBundle`, `runSmokeChecks`, `runHeadlessSmoke`, `detectHeadlessBrowser`, `detectChromiumExecutable` |
 
-### Two-Tier UI Smoke Testing
+### Two-Tier UI Smoke Testing & `mcp-app-kit-smoke` CLI
 
 `@danicat/mcp-app-kit-ui/smoke` verifies built single-file `ui://` HTML bundles in two layers:
 
-1. **Tier 1 (zero browser, fast CI default):** Single-pass, minified-safe `auditHtmlBundle` validates bundle size (`<= 10 MiB`), Light/Dark `[data-theme]` and `color-scheme` rules, narrow container-query wrap rules (`<= 440px`), `<dialog closedby="any">` + accessible name + `::backdrop` semantics, opaque `--ui-surface-highest` and inverse tooltip tokens, undefined `var(--*)` tokens, duplicate SVG definition IDs, OS emojis in controls, and allowlisted external CSP domains.
-2. **Tier 2 (Playwright-only headless browser):** `runSmokeChecks(htmlPath, opts)` (and `runHeadlessSmoke({ htmlPath, ... })`) reads the HTML bundle once, runs `auditHtmlBundle`, and executes Playwright headless Chromium checks across `380px` and `720px` viewports and `light` and `dark` themes when Playwright is installed. When Playwright is absent, `runSmokeChecks` explicitly reports `browser.status === "skipped"` (never `"passed"` without a real run), or fails fast with an actionable install error when `requireBrowser: true`.
+1. **Tier 1 (zero browser, static audit):** Single-pass, minified-safe `auditHtmlBundle` validates bundle size (`<= 10 MiB`), Light/Dark `[data-theme]` and `color-scheme` rules, `[hidden] { display: none !important; }`, narrow container-query wrap rules (`<= 440px`), `<dialog closedby="any">` + accessible name + `::backdrop` semantics, opaque `--ui-surface-highest` and inverse tooltip tokens, undefined `var(--*)` tokens, `@layer kit` usage warnings (or errors with `forbidLayeredKit: true`), duplicate SVG definition IDs, OS emojis in controls, and allowlisted external CSP domains.
+2. **Tier 2 (Playwright Chromium visual & interaction QA):** `runSmokeChecks(htmlPath, opts)` (and `runHeadlessSmoke({ htmlPath, ... })`) runs `auditHtmlBundle` and executes Playwright headless Chromium checks across `380px` and `720px` viewports and `light` and `dark` themes, piercing open Shadow DOM roots to assert zero horizontal overflow, `[hidden]` rendering, box-model padding and minimum dimensions, Settings `<dialog>` horizontal/vertical centering and `Escape` dismissal, WCAG AA contrast (`>= 4.5:1` normal / `>= 3.0:1` large text), interactive `[role="tab"]` panels, optional `interactions` and `captureStates`, and deterministic PNG screenshots (`screenshotsDir`). When Playwright or Chromium is absent, `runSmokeChecks` reports `browser.status === "skipped"` (never `"passed"`), or fails closed when `requireBrowser: true` (or `REQUIRE_BROWSER=1`).
+
+Run the bundled CLI directly in local checks or CI:
+
+```bash
+npx mcp-app-kit-smoke --html dist/app.html --require-browser --screenshots-dir test-artifacts/smoke
+```
+
+Supported CLI flags: `--html <path>`, `--screenshots-dir <dir>`, `--prefix <name>`, `--require-browser`, `--no-require-browser`, `--require-settings-dialog`, `--forbid-layered-kit`, and `--json`.
 
 ## Distribution and CI
 
 ### Zero-Edit Launcher and Scripts (`distribution/`)
 
-- **`distribution/bin/launch.mjs`**: A zero-edit Node.js bootstrap launcher copied byte-for-byte into Go plugin repositories as `bin/launch.mjs`. It reads only standard `plugin.json` fields (`name`, `version`, `repository`) so `plugin.json` stays strict-schema clean, checks for local dev binaries in `bin/`, otherwise downloads version-matched release assets into a writable cache (`PLUGIN_DATA/bin` or OS cache dir), verifies SHA-256 checksums against `checksums.txt`, prunes stale cached versions, strips unexpanded `${...}` placeholders, injects `MCP_APP_KIT_NODE_BIN` (`process.execPath`) and prepends the resolved binary directory to `PATH` (plus `MCP_APP_KIT_COMPANIONS` when companions are configured), and forwards signals and exit codes. Custom primary binary names and companion binaries are configured strictly via one declarative `bin/launch.config.json` read by both `launch.mjs` and `release-go.yml`:
+- **`distribution/bin/launch.mjs`**: A zero-edit Node.js bootstrap launcher copied byte-for-byte into Go plugin repositories as `bin/launch.mjs`. It reads only standard `plugin.json` fields (`name`, `version`, `repository`) so `plugin.json` stays strict-schema clean, checks for local dev binaries in `bin/`, otherwise downloads version-matched release assets into a writable cache (`PLUGIN_DATA/bin` or OS cache dir), verifies SHA-256 checksums against `checksums.txt`, prunes stale cached versions, strips unexpanded `${...}` placeholders, injects `MCP_APP_KIT_NODE_BIN` (`process.execPath`) and prepends the resolved binary directory to `PATH` (plus `MCP_APP_KIT_COMPANIONS` when companions are configured), and forwards signals and exit codes. Custom primary binary names and optional OS-scoped companion binaries (`"os"` accepts `"darwin"`, `"linux"`, `"windows"`) are configured strictly via one declarative `bin/launch.config.json` read by both `launch.mjs` and `release-go.yml`:
   ```json
   {
     "binaryName": "my-mcp-app",
     "companions": [
-      { "name": "my-helper", "cmd": "./cmd/my-helper" }
+      { "name": "my-helper", "cmd": "./cmd/my-helper" },
+      { "name": "my-mac-helper", "cmd": "./cmd/my-mac-helper", "os": ["darwin"] }
     ]
   }
   ```
+  OS-scoped companions are cross-compiled and downloaded only on matching target operating systems.
 - **`distribution/scripts/sync-launcher.mjs`**: Copies the canonical launcher into a plugin repository or checks for byte-for-byte SHA-256 drift in CI (`--check` accepts either a plugin repository directory or a direct path to `launch.mjs`, with optional `--source <path>`):
   ```bash
   node distribution/scripts/sync-launcher.mjs /path/to/plugin-repo --with-test
@@ -97,13 +150,14 @@ npm install https://github.com/danicat/mcp-app-kit/releases/download/v0.1.1/mcp-
 
 ### Reusable GitHub Actions Workflows (`.github/workflows/`)
 
-Call these workflows directly via `uses: danicat/mcp-app-kit/.github/workflows/<name>.yml@<ref>`:
+All workflows run on Node 24-compatible `@v7` actions (`actions/checkout@v7`, `actions/setup-go@v7`, `actions/setup-node@v7`, and `actions/cache@v5` for Playwright). Call reusable workflows via `uses: danicat/mcp-app-kit/.github/workflows/<name>.yml@<ref>`:
 
 | Workflow | Purpose | Key Inputs |
 | --- | --- | --- |
-| `ci-go.yml` | Linux + Windows CI: optional UI build and HTML check, `go vet` and `go test -race -count=1` in a clean isolated `HOME` (supporting root or subdirectory Go modules via `go-dir`), launcher tests, and SHA-256 launcher drift check. | `go-version`, `go-dir`, `node-version`, `ui-dir`, `ui-build-cmd`, `html-bundle-path`, `check-launcher`, `kit-repo`, `kit-ref`, `go-test-args` |
-| `ci-node.yml` | Linux + Windows CI for Node-based MCP Apps: `npm ci`, build, optional HTML bundle check, and tests in a clean isolated `HOME`. | `node-version`, `build-cmd`, `test-cmd`, `html-bundle-path` |
-| `release-go.yml` | Verifies git tag matches `plugin.json`, builds optional UI, reads companion binaries declaratively from `bin/launch.config.json`, cross-compiles static primary and companion binaries, packages `.tar.gz` + `checksums.txt`, runs read-only unpacked launcher smoke tests (`PLUGIN_DATA` set and unset, passing `smoke-args` defaulting to `'--version'`), and publishes the GitHub Release. | `go-version`, `node-version`, `cmd-path` (required), `binary-name`, `ui-dir`, `ui-build-cmd`, `required-files`, `targets`, `smoke-args` |
+| `self-ci.yml` | Repository self-verification on `push` (`main`) and `pull_request` (`ubuntu-latest` + `windows-latest`): root Go module and `auth/gemini` tests, `ui` build/typecheck/tests, launcher tests, runnable example builds, and fail-closed Playwright Chromium example smoke tests (`REQUIRE_BROWSER=1`). | *(Triggered on push / PR)* |
+| `ci-go.yml` | Linux + Windows CI: optional UI build, fail-closed Playwright Chromium smoke verification on Linux (`smoke-cmd` or `@danicat/mcp-app-kit-ui/smoke` with `require-browser` defaulting to `true`), `go vet` and `go test -race -count=1` in a clean isolated `HOME` (`go-dir` with matching `cache-dependency-path: <go-dir>/go.sum`), launcher tests, and SHA-256 launcher drift check. | `go-version`, `go-dir`, `node-version`, `ui-dir`, `ui-build-cmd`, `html-bundle-path`, `smoke-cmd`, `require-browser`, `check-launcher`, `kit-repo`, `kit-ref`, `go-test-args` |
+| `ci-node.yml` | Linux + Windows CI for Node-based MCP Apps: `npm ci`, build, fail-closed Playwright Chromium smoke verification on Linux (`smoke-cmd` or `@danicat/mcp-app-kit-ui/smoke` with `require-browser` defaulting to `true`), and tests in a clean isolated `HOME`. | `node-version`, `build-cmd`, `test-cmd`, `html-bundle-path`, `smoke-cmd`, `require-browser` |
+| `release-go.yml` | Verifies git tag matches `plugin.json`, builds optional UI, reads primary and OS-scoped companion binaries declaratively from `bin/launch.config.json`, cross-compiles static binaries, packages `.tar.gz` + `checksums.txt`, runs read-only unpacked launcher smoke tests (`PLUGIN_DATA` set and unset, passing `smoke-args` defaulting to `'--version'`), and publishes the GitHub Release. | `go-version`, `node-version`, `cmd-path` (required), `binary-name`, `ui-dir`, `ui-build-cmd`, `required-files`, `targets`, `smoke-args` |
 | `release-node.yml` | Verifies git tag matches `plugin.json`, builds and bundles the archive + `checksums.txt`, runs a read-only clean-`HOME` startup smoke check on `smoke-entry`, and publishes the GitHub Release. | `node-version`, `build-cmd`, `required-files`, `archive-paths`, `smoke-entry` |
 
 ## Examples
@@ -115,7 +169,7 @@ Both examples build their single-file `app.html` directly from `@danicat/mcp-app
 
 ## Verification
 
-Run the Go and TypeScript test suites locally:
+Run the Go, TypeScript, and launcher test suites locally:
 
 ```bash
 go test -race -count=1 ./...

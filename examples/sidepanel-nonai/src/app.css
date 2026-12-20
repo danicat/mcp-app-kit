@@ -20,11 +20,117 @@
   align-items: stretch;
 }
 
+.sp-title-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.sp-bind-mount {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.sp-strip-row {
+  display: flex;
+  align-items: center;
+  gap: var(--ui-space-2);
+  flex-wrap: wrap;
+  width: 100%;
+  min-width: 0;
+}
+
+.sp-scratch-strip {
+  justify-content: space-between;
+}
+
 .sp-strip-input {
   flex: 1 1 180px;
   min-width: 0;
 }
 
+.sp-uri-pill {
+  font-family: var(--ui-font-mono);
+  font-size: 11px;
+  font-weight: 500;
+  max-width: 100%;
+  min-width: 0;
+  flex: 0 1 auto;
+}
+
+.sp-uri-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+/* Zone 3: Unbound Scratchpad editor */
+.sp-scratch-view {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ui-space-3);
+  min-height: 100%;
+  min-width: 0;
+}
+
+.sp-scratch-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--ui-space-2);
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.sp-scratch-heading {
+  display: flex;
+  align-items: center;
+  gap: var(--ui-space-2);
+  min-width: 0;
+}
+
+.sp-scratch-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.35;
+  color: var(--ui-text);
+}
+
+.sp-scratch-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--ui-space-2);
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.sp-scratch-editor {
+  flex: 1 1 280px;
+  min-height: 240px;
+  width: 100%;
+  padding: 12px 14px;
+  font-family: var(--ui-font-mono);
+  font-size: 13px;
+  line-height: 1.55;
+  resize: vertical;
+}
+
+.sp-scratch-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--ui-space-2);
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: var(--ui-text-secondary);
+}
+
+/* Zone 3: Bound Workspace file browser */
 .sp-path-bar {
   display: flex;
   align-items: center;
@@ -65,7 +171,7 @@
   padding: 8px 10px;
   border-radius: var(--ui-radius-sm);
   border: var(--ui-border-width) solid var(--ui-border-subtle);
-  background-color: var(--ui-surface-highest);
+  background-color: var(--ui-card-bg);
   color: var(--ui-text);
   font-family: inherit;
   font-size: 13px;
@@ -85,6 +191,7 @@
 .sp-file-row[aria-selected="true"] {
   border-color: var(--ui-accent);
   background-color: var(--ui-info-bg);
+  color: var(--ui-info-fg);
 }
 
 .sp-file-main {
@@ -106,16 +213,17 @@
   flex: 0 0 auto;
   font-family: var(--ui-font-mono);
   font-size: 11px;
-  color: var(--ui-text-muted);
+  color: var(--ui-text-secondary);
 }
 
 .sp-empty {
   margin: var(--ui-space-4) 0;
   font-size: 13px;
-  color: var(--ui-text-muted);
+  color: var(--ui-text-secondary);
   text-align: center;
 }
 
+/* Zone 4: Agent Dock */
 .sp-dock-row {
   display: flex;
   align-items: center;
@@ -153,14 +261,7 @@
   cursor: pointer;
 }
 
-.sp-title-text {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  min-width: 0;
-}
-
-/* Tooltip positioning inside header: drop below icon so it never clips above top edge */
+/* Keep header tooltips anchored below and right-aligned so they never clip */
 .kit-zone-header .kit-tooltip {
   bottom: auto;
   top: calc(100% + 6px);
@@ -176,5 +277,13 @@
 
   .sp-dock-actions .kit-btn {
     flex: 1 1 0;
+  }
+
+  .sp-scratch-actions {
+    width: 100%;
+  }
+
+  .sp-scratch-actions .kit-btn {
+    flex: 1 1 auto;
   }
 }

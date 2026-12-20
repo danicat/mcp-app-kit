@@ -13,6 +13,7 @@
 // limitations under the License.
 
 import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -20,42 +21,428 @@ import { describe, it } from "node:test";
 import * as mainBarrel from "../dist/index.js";
 import {
   auditHtmlBundle,
+  detectChromiumExecutable,
   runHeadlessSmoke,
   runSmokeChecks,
 } from "../dist/smoke.js";
+import { parseSmokeCliArgs, runSmokeCli } from "../dist/smoke-cli.js";
 
-async function buildHealthyBundleHtml(): Promise<string> {
-  const distDir = resolve(import.meta.dirname, "..", "dist");
-  const tokensCss = await readFile(join(distDir, "tokens.css"), "utf8");
-  const primitivesCss = await readFile(join(distDir, "primitives.css"), "utf8");
+/**
+ * Clean unlayered tokens + primitives stylesheet (WCAG AA compliant in both Light and Dark themes)
+ * used by real-Chromium regression fixtures.
+ */
+const CLEAN_UNLAYERED_CSS = `
+:root,
+:root[data-theme="light"] {
+  color-scheme: light;
+  --ui-bg: #ffffff;
+  --ui-surface: #f4f5f7;
+  --ui-surface-highest: color-mix(in srgb, var(--ui-surface) 92%, #ffffff);
+  --ui-surface-subtle: color-mix(in srgb, var(--ui-surface) 96%, #0f172a);
+  --ui-text: #111827;
+  --ui-text-secondary: #374151;
+  --ui-border: #d1d5db;
+  --ui-border-subtle: #e5e7eb;
+  --ui-accent: #1d4ed8;
+  --ui-accent-fg: #ffffff;
+  --ui-tooltip-bg: #18181b;
+  --ui-tooltip-fg: #f8fafc;
+  --ui-backdrop: rgba(15, 23, 42, 0.52);
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --ui-bg: #111318;
+  --ui-surface: #1a1d24;
+  --ui-surface-highest: color-mix(in srgb, var(--ui-surface) 90%, #ffffff);
+  --ui-surface-subtle: color-mix(in srgb, var(--ui-surface) 94%, #000000);
+  --ui-text: #f3f4f6;
+  --ui-text-secondary: #cbd5e1;
+  --ui-border: #334155;
+  --ui-border-subtle: #27303f;
+  --ui-accent: #2563eb;
+  --ui-accent-fg: #ffffff;
+  --ui-tooltip-bg: #f8fafc;
+  --ui-tooltip-fg: #18181b;
+  --ui-backdrop: rgba(0, 0, 0, 0.68);
+}
+*, *::before, *::after { box-sizing: border-box; }
+[hidden] { display: none !important; }
+html, body {
+  margin: 0;
+  padding: 0;
+  background: var(--ui-bg);
+  color: var(--ui-text);
+  font-family: system-ui, -apple-system, sans-serif;
+  font-size: 14px;
+}
+.kit-app {
+  container-type: inline-size;
+  display: flex;
+  flex-direction: column;
+  min-height: 100vh;
+  width: 100%;
+  background: var(--ui-bg);
+  color: var(--ui-text);
+}
+.kit-zone-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  background: var(--ui-surface);
+  border-bottom: 1px solid var(--ui-border-subtle);
+}
+.kit-zone-stage {
+  flex: 1 1 auto;
+  padding: 16px;
+}
+.kit-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 7px 12px;
+  border-radius: 6px;
+  border: 1px solid var(--ui-border);
+  background: var(--ui-surface-highest);
+  color: var(--ui-text);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.kit-btn-primary {
+  background: var(--ui-accent);
+  border-color: var(--ui-accent);
+  color: var(--ui-accent-fg);
+}
+.kit-auth-card, .kit-settings-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 16px;
+  border-radius: 10px;
+  border: 1px solid var(--ui-border);
+  background: var(--ui-surface-highest);
+}
+.kit-input {
+  width: 100%;
+  padding: 8px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--ui-border);
+  background: var(--ui-bg);
+  color: var(--ui-text);
+  font-size: 13px;
+}
+.kit-auth-tabs {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px;
+  padding: 3px;
+  background: var(--ui-surface-subtle);
+  border-radius: 6px;
+}
+.kit-auth-tab {
+  padding: 7px 10px;
+  border-radius: 4px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ui-text-secondary);
+  font-size: 13px;
+  cursor: pointer;
+}
+.kit-auth-tab[aria-selected="true"] {
+  background: var(--ui-surface-highest);
+  border-color: var(--ui-border);
+  color: var(--ui-text);
+}
+dialog.kit-settings-dialog {
+  width: min(460px, calc(100vw - 24px));
+  margin: auto;
+  padding: 16px;
+  border-radius: 12px;
+  border: 1px solid var(--ui-border);
+  background: var(--ui-surface-highest);
+  color: var(--ui-text);
+}
+dialog.kit-settings-dialog::backdrop {
+  background: var(--ui-backdrop);
+}
+@container (max-width: 440px) {
+  .kit-zone-stage { padding: 12px; }
+}
+`;
 
+function buildHealthyCleanHtml(extraCss = "", extraBody = "", extraDialogBody = ""): string {
   return `<!doctype html>
 <html lang="en" data-theme="light">
 <head>
   <meta charset="utf-8" />
   <meta name="color-scheme" content="light dark" />
-  <title>Smoke Test App</title>
-  <style>${tokensCss}\n${primitivesCss}</style>
+  <title>Clean MCP App</title>
+  <style>${CLEAN_UNLAYERED_CSS}\n${extraCss}</style>
 </head>
 <body>
   <div class="kit-app">
     <header class="kit-zone-header">
-      <div class="kit-zone-header-title">workspace.md</div>
-      <div class="kit-zone-header-actions">
-        <button type="button" class="kit-btn" id="open-settings">Settings</button>
-      </div>
+      <h2>Workspace</h2>
+      <button type="button" class="kit-btn" id="open-settings" data-kit-settings-trigger>Settings</button>
     </header>
     <main class="kit-zone-stage">
-      <section class="kit-connect-card">
-        <h2 class="kit-connect-title">Connect Workspace</h2>
-        <button type="button" class="kit-btn kit-btn-primary">Connect Workspace</button>
+      <section class="kit-auth-card">
+        <h3>Configure AI Support</h3>
+        <input class="kit-input" type="text" placeholder="API Key" aria-label="API Key" />
+        <button type="button" class="kit-btn kit-btn-primary" id="primary-cta">Connect Workspace</button>
       </section>
+      ${extraBody}
     </main>
   </div>
   <dialog class="kit-settings-dialog" closedby="any" aria-labelledby="settings-title">
     <h2 id="settings-title">Settings</h2>
+    ${
+      extraDialogBody ||
+      `<div class="kit-settings-card">
+        <button type="button" class="kit-btn" id="reconnect-btn">Reconnect</button>
+      </div>`
+    }
   </dialog>
-  <script>(()=>{const d=document.querySelector("dialog");document.getElementById("open-settings").onclick=()=>d.showModal()})();</script>
+  <script>
+    (() => {
+      const dialog = document.querySelector("dialog");
+      const openBtn = document.getElementById("open-settings");
+      if (openBtn && dialog) {
+        openBtn.addEventListener("click", () => dialog.showModal());
+      }
+      document.querySelectorAll('[role="tab"]').forEach((tab) => {
+        tab.addEventListener("click", () => {
+          const list = tab.closest('[role="tablist"]');
+          if (!list) return;
+          list.querySelectorAll('[role="tab"]').forEach((t) => {
+            const active = t === tab;
+            t.setAttribute("aria-selected", active ? "true" : "false");
+            const panelId = t.getAttribute("aria-controls");
+            if (panelId) {
+              const panel = document.getElementById(panelId);
+              if (panel) panel.hidden = !active;
+            }
+          });
+        });
+      });
+    })();
+  </script>
+</body>
+</html>`;
+}
+
+/**
+ * Shadow-DOM-isolated page under a brutally hostile light-DOM CSS reset
+ * (`* { margin: 0 !important; padding: 0 !important; } button { color: #000; background: none; border: 0; }`).
+ */
+function buildShadowIsolatedHostileResetHtml(): string {
+  return `<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="utf-8" />
+  <meta name="color-scheme" content="light dark" />
+  <title>Shadow Isolated Under Hostile Reset</title>
+  <style>
+    :root, :root[data-theme="light"] {
+      color-scheme: light;
+      --ui-bg: #ffffff;
+      --ui-surface: #f4f5f7;
+      --ui-surface-highest: color-mix(in srgb, var(--ui-surface) 92%, #ffffff);
+      --ui-surface-subtle: color-mix(in srgb, var(--ui-surface) 96%, #0f172a);
+      --ui-text: #111827;
+      --ui-text-secondary: #374151;
+      --ui-border: #d1d5db;
+      --ui-border-subtle: #e5e7eb;
+      --ui-accent: #1d4ed8;
+      --ui-accent-fg: #ffffff;
+      --ui-tooltip-bg: #18181b;
+      --ui-tooltip-fg: #f8fafc;
+      --ui-backdrop: rgba(15, 23, 42, 0.52);
+    }
+    :root[data-theme="dark"] {
+      color-scheme: dark;
+      --ui-bg: #111318;
+      --ui-surface: #1a1d24;
+      --ui-surface-highest: color-mix(in srgb, var(--ui-surface) 90%, #ffffff);
+      --ui-surface-subtle: color-mix(in srgb, var(--ui-surface) 94%, #000000);
+      --ui-text: #f3f4f6;
+      --ui-text-secondary: #cbd5e1;
+      --ui-border: #334155;
+      --ui-border-subtle: #27303f;
+      --ui-accent: #2563eb;
+      --ui-accent-fg: #ffffff;
+      --ui-tooltip-bg: #f8fafc;
+      --ui-tooltip-fg: #18181b;
+      --ui-backdrop: rgba(0, 0, 0, 0.68);
+    }
+    /* Hostile app-wide light-DOM reset that would destroy un-isolated widgets */
+    * { margin: 0 !important; padding: 0 !important; box-sizing: border-box; }
+    button { color: #000; background: none; border: 0; }
+    [hidden] { display: none !important; }
+    body { background: var(--ui-bg); color: var(--ui-text); font-family: system-ui, sans-serif; }
+    .app-shell { container-type: inline-size; width: 100%; min-height: 100vh; }
+    @container (max-width: 440px) { .app-shell { font-size: 13px; } }
+  </style>
+</head>
+<body>
+  <div class="app-shell">
+    <div id="kit-shadow-host"></div>
+    <div id="kit-settings-host"></div>
+  </div>
+  <script>
+    (() => {
+      const shadowCss = \`
+        *, *::before, *::after { box-sizing: border-box; }
+        [hidden] { display: none !important; }
+        .kit-wrap {
+          display: flex;
+          flex-direction: column;
+          gap: 12px;
+          padding: 16px;
+          background: var(--ui-bg);
+          color: var(--ui-text);
+          font-family: system-ui, sans-serif;
+        }
+        .kit-header {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          padding: 10px 12px;
+          border-radius: 8px;
+          border: 1px solid var(--ui-border-subtle);
+          background: var(--ui-surface);
+        }
+        .kit-auth-card, .kit-settings-card {
+          display: flex;
+          flex-direction: column;
+          gap: 10px;
+          padding: 16px;
+          border-radius: 10px;
+          border: 1px solid var(--ui-border);
+          background: var(--ui-surface-highest);
+          color: var(--ui-text);
+        }
+        .kit-btn {
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+          padding: 8px 14px;
+          border-radius: 6px;
+          border: 1px solid var(--ui-border);
+          background: var(--ui-surface-highest);
+          color: var(--ui-text);
+          font-size: 13px;
+          font-weight: 500;
+          cursor: pointer;
+        }
+        .kit-btn-primary {
+          background: var(--ui-accent);
+          border-color: var(--ui-accent);
+          color: var(--ui-accent-fg);
+        }
+        .kit-auth-tabs {
+          display: grid;
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+          gap: 4px;
+          padding: 4px;
+          border-radius: 6px;
+          background: var(--ui-surface-subtle);
+        }
+        .kit-auth-tab {
+          padding: 7px 10px;
+          border-radius: 4px;
+          border: 1px solid transparent;
+          background: transparent;
+          color: var(--ui-text-secondary);
+          font-size: 13px;
+          cursor: pointer;
+        }
+        .kit-auth-tab[aria-selected="true"] {
+          background: var(--ui-surface-highest);
+          border-color: var(--ui-border);
+          color: var(--ui-text);
+        }
+        .kit-input {
+          width: 100%;
+          padding: 8px 10px;
+          border-radius: 6px;
+          border: 1px solid var(--ui-border);
+          background: var(--ui-bg);
+          color: var(--ui-text);
+          font-size: 13px;
+        }
+        dialog.kit-settings-dialog {
+          width: min(440px, calc(100vw - 24px));
+          margin: auto;
+          padding: 16px;
+          border-radius: 12px;
+          border: 1px solid var(--ui-border);
+          background: var(--ui-surface-highest);
+          color: var(--ui-text);
+        }
+        dialog.kit-settings-dialog::backdrop {
+          background: var(--ui-backdrop);
+        }
+      \`;
+
+      const mainHost = document.getElementById("kit-shadow-host");
+      const mainShadow = mainHost.attachShadow({ mode: "open" });
+      mainShadow.innerHTML = \`
+        <style>\${shadowCss}</style>
+        <div class="kit-wrap">
+          <div class="kit-header">
+            <h2>Shadow Isolated Studio</h2>
+            <button type="button" class="kit-btn" data-kit-settings-trigger>Settings</button>
+          </div>
+          <section class="kit-auth-card">
+            <h3>Workspace Actions</h3>
+            <button type="button" class="kit-btn kit-btn-primary" id="shadow-action-btn">Run Probe</button>
+            <div id="probe-result" hidden>Probe Succeeded</div>
+          </section>
+        </div>
+      \`;
+
+      const settingsHost = document.getElementById("kit-settings-host");
+      const settingsShadow = settingsHost.attachShadow({ mode: "open" });
+      settingsShadow.innerHTML = \`
+        <style>\${shadowCss}</style>
+        <dialog class="kit-settings-dialog" closedby="any" aria-labelledby="sd-title">
+          <h2 id="sd-title">Settings</h2>
+          <div class="kit-auth-tabs" role="tablist">
+            <button type="button" class="kit-auth-tab" role="tab" aria-selected="true" aria-controls="sd-panel-general">General</button>
+            <button type="button" class="kit-auth-tab" role="tab" aria-selected="false" aria-controls="sd-panel-ai">AI Provider</button>
+          </div>
+          <div id="sd-panel-general" role="tabpanel" class="kit-settings-card">
+            <button type="button" class="kit-btn">Reset Layout</button>
+          </div>
+          <div id="sd-panel-ai" role="tabpanel" class="kit-settings-card" hidden>
+            <input class="kit-input" type="password" aria-label="Gemini API Key" placeholder="Paste API key" />
+            <button type="button" class="kit-btn kit-btn-primary">Save Key</button>
+          </div>
+        </dialog>
+      \`;
+
+      const dialog = settingsShadow.querySelector("dialog");
+      mainShadow.querySelector("[data-kit-settings-trigger]").addEventListener("click", () => {
+        dialog.showModal();
+      });
+      mainShadow.getElementById("shadow-action-btn").addEventListener("click", () => {
+        mainShadow.getElementById("probe-result").hidden = false;
+      });
+      settingsShadow.querySelectorAll('[role="tab"]').forEach((tab) => {
+        tab.addEventListener("click", () => {
+          settingsShadow.querySelectorAll('[role="tab"]').forEach((t) => {
+            const active = t === tab;
+            t.setAttribute("aria-selected", active ? "true" : "false");
+            const panel = settingsShadow.getElementById(t.getAttribute("aria-controls"));
+            if (panel) panel.hidden = !active;
+          });
+        });
+      });
+    })();
+  </script>
 </body>
 </html>`;
 }
@@ -66,130 +453,134 @@ describe("smoke", () => {
     assert.equal(exportedKeys.includes("auditHtmlBundle"), false);
     assert.equal(exportedKeys.includes("STANDARD_MCP_HOST_TOKENS"), false);
     assert.equal(exportedKeys.includes("MAX_BUNDLE_BYTES"), false);
-    assert.equal(exportedKeys.includes("verifyProgrammaticChecks"), false);
+    assert.equal(exportedKeys.includes("detectChromiumExecutable"), false);
   });
 
-  it("passes single-pass static audit on dist tokens.css + primitives.css and minified bundles", async () => {
-    const html = await buildHealthyBundleHtml();
-    const report = auditHtmlBundle(html, { requireSettingsDialog: true });
-
+  it("passes single-pass static audit on unlayered bundles and flags @layer kit", async () => {
+    const cleanHtml = buildHealthyCleanHtml();
+    const report = auditHtmlBundle(cleanHtml, {
+      requireSettingsDialog: true,
+      forbidLayeredKit: true,
+    });
     assert.equal(report.ok, true, JSON.stringify(report.issues, null, 2));
     assert.equal(report.issues.length, 0);
 
-    // Minified-safe check: unquoted attributes, stripped whitespace, and minified JS without literal fallback names
-    const minified = `<!doctype html><html><head><style>:root,:root[data-theme=light]{color-scheme:light;--ui-surface:#f4f5f7;--ui-surface-highest:color-mix(in srgb,var(--ui-surface) 92%,#fff);--ui-tooltip-bg:#18181b;--ui-tooltip-fg:#f8fafc}:root[data-theme=dark]{color-scheme:dark}.app{container-type:inline-size}@container(max-width:440px){.app{padding:8px}}dialog::backdrop{background:rgba(0,0,0,.5)}</style></head><body><div class=app><dialog closedby=any aria-labelledby=t><h2 id=t>Settings</h2></dialog></div><script>const x="style='color:var(--not-real)'";</script></body></html>`;
+    // Flag @layer kit as a warning by default and as an error when forbidLayeredKit is true
+    const layeredHtml = cleanHtml.replace(
+      "<style>",
+      "<style>@layer kit { .kit-legacy { padding: 4px; } }\n",
+    );
+    const warnReport = auditHtmlBundle(layeredHtml);
+    assert.equal(warnReport.ok, true);
+    assert.ok(
+      warnReport.issues.some(
+        (i) => i.code === "LAYERED_KIT_CSS" && i.severity === "warning",
+      ),
+    );
+    const errReport = auditHtmlBundle(layeredHtml, { forbidLayeredKit: true });
+    assert.equal(errReport.ok, false);
+    assert.ok(
+      errReport.issues.some(
+        (i) => i.code === "LAYERED_KIT_CSS" && i.severity === "error",
+      ),
+    );
+
+    // Missing [hidden] { display: none !important; } rule is caught
+    const noHiddenHtml = cleanHtml.replace(
+      "[hidden] { display: none !important; }",
+      "",
+    );
+    const hiddenReport = auditHtmlBundle(noHiddenHtml);
+    assert.equal(hiddenReport.ok, false);
+    assert.ok(hiddenReport.issues.some((i) => i.code === "MISSING_HIDDEN_RULE"));
+
+    // Minified-safe check
+    const minified = `<!doctype html><html><head><style>:root,:root[data-theme=light]{color-scheme:light;--ui-surface:#f4f5f7;--ui-surface-highest:color-mix(in srgb,var(--ui-surface) 92%,#fff);--ui-tooltip-bg:#18181b;--ui-tooltip-fg:#f8fafc}:root[data-theme=dark]{color-scheme:dark}[hidden]{display:none!important}.app{container-type:inline-size}@container(max-width:440px){.app{padding:8px}}dialog::backdrop{background:rgba(0,0,0,.5)}</style></head><body><div class=app><dialog closedby=any aria-labelledby=t><h2 id=t>Settings</h2></dialog></div><script>const x="style='color:var(--not-real)'";</script></body></html>`;
     const minReport = auditHtmlBundle(minified, { requireSettingsDialog: true });
     assert.equal(minReport.ok, true, JSON.stringify(minReport.issues, null, 2));
   });
 
-  it("honestly reports browser.status === 'skipped' when Playwright is absent and requireBrowser is false", async () => {
-    const html = await buildHealthyBundleHtml();
-    const tmpDir = await mkdtemp(join(tmpdir(), "mcp-app-kit-ui-smoke-"));
+  it("enforces fail-closed semantics when Chromium is missing and reports honest skipped when requireBrowser is false", async () => {
+    const html = buildHealthyCleanHtml();
+    const tmpDir = await mkdtemp(join(tmpdir(), "mcp-app-kit-ui-failclosed-"));
     try {
       const htmlPath = join(tmpDir, "bundle.html");
       await writeFile(htmlPath, html, "utf8");
 
-      const smoke = await runSmokeChecks(htmlPath, { requireSettingsDialog: true });
-      assert.equal(smoke.audit.ok, true, JSON.stringify(smoke.audit.issues, null, 2));
-      assert.equal(smoke.ok, true);
-      assert.equal(smoke.browser.executed, false);
-      assert.equal(smoke.browser.status, "skipped");
-      assert.equal(smoke.browser.reason, "playwright is not installed");
+      // requireBrowser: false + missing browser -> honest skipped
+      const skipped = await runSmokeChecks(htmlPath, {
+        requireSettingsDialog: true,
+        requireBrowser: false,
+        executablePath: null,
+      });
+      assert.equal(skipped.audit.ok, true);
+      assert.equal(skipped.ok, true);
+      assert.equal(skipped.browser.executed, false);
+      assert.equal(skipped.browser.status, "skipped");
+      assert.deepStrictEqual(skipped.browser.screenshots, []);
+
+      // requireBrowser: true + missing browser -> FAIL CLOSED (throws actionable error)
+      await assert.rejects(
+        runSmokeChecks(htmlPath, {
+          requireBrowser: true,
+          executablePath: null,
+        }),
+        /Fail-closed browser QA gate failed/i,
+      );
+
+      await assert.rejects(
+        runHeadlessSmoke({
+          htmlPath,
+          requireBrowser: true,
+          executablePath: "/nonexistent/path/to/chromium",
+        }),
+        /Fail-closed browser QA gate failed/i,
+      );
     } finally {
       await rm(tmpDir, { recursive: true, force: true });
     }
   });
 
-  it("fails fast in runSmokeChecks and runHeadlessSmoke when requireBrowser is true and Playwright is absent", async () => {
-    const html = await buildHealthyBundleHtml();
-    const tmpDir = await mkdtemp(join(tmpdir(), "mcp-app-kit-ui-nobrowser-"));
-    try {
-      const htmlPath = join(tmpDir, "bundle.html");
-      await writeFile(htmlPath, html, "utf8");
+  it("catches undefined CSS vars, external CDN URLs, duplicate SVG IDs, OS emojis, 10 MiB cap, and translucent surface tokens", () => {
+    const base = buildHealthyCleanHtml();
 
-      await assert.rejects(
-        runSmokeChecks(htmlPath, { requireBrowser: true }),
-        /Playwright is not installed/i,
-      );
-
-      await assert.rejects(
-        runHeadlessSmoke({ htmlPath, requireBrowser: true }),
-        /Playwright is not installed/i,
-      );
-    } finally {
-      await rm(tmpDir, { recursive: true, force: true });
-    }
-  });
-
-  it("catches undefined CSS var(--nope) and nested undefined fallbacks", async () => {
-    const base = await buildHealthyBundleHtml();
-    const broken = base.replace(
+    const varBroken = base.replace(
       "</style>",
       `.bad { color: var(--nope); background: var(--missing-a, var(--missing-b)); }</style>`,
     );
+    const varReport = auditHtmlBundle(varBroken);
+    assert.equal(varReport.ok, false);
+    assert.ok(varReport.issues.some((i) => i.code === "UNDEFINED_CSS_VAR" && i.message.includes("--nope")));
+    assert.ok(varReport.issues.some((i) => i.code === "UNDEFINED_CSS_VAR" && i.message.includes("--missing-b")));
 
-    const report = auditHtmlBundle(broken);
-    assert.equal(report.ok, false);
-    const varIssues = report.issues.filter((i) => i.code === "UNDEFINED_CSS_VAR");
-    assert.ok(varIssues.some((i) => i.message.includes("--nope")));
-    assert.ok(varIssues.some((i) => i.message.includes("--missing-b")));
-  });
-
-  it("catches unapproved external CDN scripts and CSS URLs", async () => {
-    const base = await buildHealthyBundleHtml();
-    const broken = base
+    const cdnBroken = base
       .replace("</head>", `<script src="https://cdn.example.com/lib.js"></script></head>`)
       .replace("</style>", `.hero { background: url("https://cdn.example.com/bg.png"); }</style>`);
+    const cdnReport = auditHtmlBundle(cdnBroken);
+    assert.equal(cdnReport.ok, false);
+    assert.equal(cdnReport.issues.filter((i) => i.code === "EXTERNAL_CDN_URL").length, 2);
 
-    const report = auditHtmlBundle(broken);
-    assert.equal(report.ok, false);
-    const cdnIssues = report.issues.filter((i) => i.code === "EXTERNAL_CDN_URL");
-    assert.equal(cdnIssues.length, 2);
-  });
-
-  it("catches duplicate SVG filter and linearGradient IDs", async () => {
-    const base = await buildHealthyBundleHtml();
-    const broken = base.replace(
+    const svgBroken = base.replace(
       "</main>",
       `<svg viewBox="0 0 24 24"><defs><filter id="dup-glow"></filter><linearGradient id="dup-grad"></linearGradient></defs></svg>
        <svg viewBox="0 0 24 24"><defs><filter id="dup-glow"></filter><linearGradient id="dup-grad"></linearGradient></defs></svg></main>`,
     );
+    const svgReport = auditHtmlBundle(svgBroken);
+    assert.equal(svgReport.ok, false);
+    assert.ok(svgReport.issues.some((i) => i.code === "DUPLICATE_SVG_ID" && i.detail === "dup-glow"));
+    assert.ok(svgReport.issues.some((i) => i.code === "DUPLICATE_SVG_ID" && i.detail === "dup-grad"));
 
-    const report = auditHtmlBundle(broken);
-    assert.equal(report.ok, false);
-    assert.ok(
-      report.issues.some(
-        (i) => i.code === "DUPLICATE_SVG_ID" && i.detail === "dup-glow",
-      ),
-    );
-    assert.ok(
-      report.issues.some(
-        (i) => i.code === "DUPLICATE_SVG_ID" && i.detail === "dup-grad",
-      ),
-    );
-  });
+    const emojiBroken = base.replace(">Settings</button>", ">🚀 Settings</button>");
+    const emojiReport = auditHtmlBundle(emojiBroken);
+    assert.equal(emojiReport.ok, false);
+    assert.ok(emojiReport.issues.some((i) => i.code === "OS_EMOJI_IN_UI"));
 
-  it("catches OS emojis inside buttons/toolbars", async () => {
-    const base = await buildHealthyBundleHtml();
-    const broken = base.replace(">Settings</button>", ">🚀 Settings</button>");
-
-    const report = auditHtmlBundle(broken);
-    assert.equal(report.ok, false);
-    assert.ok(report.issues.some((i) => i.code === "OS_EMOJI_IN_UI"));
-  });
-
-  it("catches HTML bundles exceeding 10 MiB", async () => {
-    const base = await buildHealthyBundleHtml();
     const oversized = base + "<!--" + "a".repeat(10 * 1024 * 1024 + 64) + "-->";
+    const sizeReport = auditHtmlBundle(oversized);
+    assert.equal(sizeReport.ok, false);
+    assert.ok(sizeReport.issues.some((i) => i.code === "BUNDLE_TOO_LARGE"));
 
-    const report = auditHtmlBundle(oversized);
-    assert.equal(report.ok, false);
-    assert.ok(report.issues.some((i) => i.code === "BUNDLE_TOO_LARGE"));
-  });
-
-  it("catches translucent --ui-surface-highest and invalid <dialog> markup", async () => {
-    const base = await buildHealthyBundleHtml();
-    const broken = base
+    const surfaceBroken = base
       .replace(
         "--ui-surface-highest: color-mix(in srgb, var(--ui-surface) 92%, #ffffff);",
         "--ui-surface-highest: var(--color-background-tertiary);",
@@ -198,77 +589,21 @@ describe("smoke", () => {
         `<dialog class="kit-settings-dialog" closedby="any" aria-labelledby="settings-title">`,
         `<dialog class="kit-settings-dialog">`,
       );
-
-    const report = auditHtmlBundle(broken);
-    assert.equal(report.ok, false);
-    assert.ok(report.issues.some((i) => i.code === "TRANSLUCENT_SURFACE_HIGHEST"));
-    assert.ok(report.issues.some((i) => i.code === "INVALID_SETTINGS_DIALOG"));
+    const surfaceReport = auditHtmlBundle(surfaceBroken);
+    assert.equal(surfaceReport.ok, false);
+    assert.ok(surfaceReport.issues.some((i) => i.code === "TRANSLUCENT_SURFACE_HIGHEST"));
+    assert.ok(surfaceReport.issues.some((i) => i.code === "INVALID_SETTINGS_DIALOG"));
   });
 
-  it("ships [hidden] !important, @layer kit, --ui-tooltip-kbd-bg, and split auth-setup.css", async () => {
-    const distDir = resolve(import.meta.dirname, "..", "dist");
-    const tokensCss = await readFile(join(distDir, "tokens.css"), "utf8");
-    const primitivesCss = await readFile(join(distDir, "primitives.css"), "utf8");
-    const authSetupCss = await readFile(join(distDir, "auth-setup.css"), "utf8");
-
-    // [hidden] guard in primitives.css
-    assert.match(primitivesCss, /\[hidden\]\s*\{\s*display\s*:\s*none\s*!important\s*;/);
-
-    // @layer kit wraps primitives.css and auth-setup.css
-    assert.match(primitivesCss, /@layer\s+kit\s*\{/);
-    assert.match(authSetupCss, /@layer\s+kit\s*\{/);
-
-    // AI-auth styles moved out of primitives.css into auth-setup.css
-    assert.doesNotMatch(primitivesCss, /\.kit-auth-setup\b/);
-    assert.match(authSetupCss, /\.kit-auth-setup\b/);
-    assert.match(authSetupCss, /\.kit-auth-card\b/);
-    assert.match(authSetupCss, /\.kit-auth-tabs\b/);
-
-    // --ui-tooltip-kbd-bg defined in both Light and Dark blocks of tokens.css
-    const kbdMatches = tokensCss.match(/--ui-tooltip-kbd-bg\s*:/g) ?? [];
-    assert.ok(kbdMatches.length >= 2, `Expected >=2 --ui-tooltip-kbd-bg definitions, got ${kbdMatches.length}`);
-
-    // Combined tokens + primitives + auth-setup bundle audits cleanly
-    const combinedHtml = `<!doctype html>
-<html lang="en" data-theme="light">
-<head>
-  <meta charset="utf-8" />
-  <style>${tokensCss}\n${primitivesCss}\n${authSetupCss}</style>
-</head>
-<body>
-  <div class="kit-app"><main class="kit-zone-stage"></main></div>
-  <dialog class="kit-settings-dialog" closedby="any" aria-labelledby="t"><h2 id="t">Settings</h2></dialog>
-</body>
-</html>`;
-    const report = auditHtmlBundle(combinedHtml, { requireSettingsDialog: true });
-    assert.equal(report.ok, true, JSON.stringify(report.issues, null, 2));
-    assert.ok(report.definedTokens.includes("--ui-tooltip-kbd-bg"));
-  });
-
-  it("accepts runtime-mounted createSettingsDialog bundles when requireSettingsDialog is true", async () => {
-    const distDir = resolve(import.meta.dirname, "..", "dist");
-    const tokensCss = await readFile(join(distDir, "tokens.css"), "utf8");
-    const primitivesCss = await readFile(join(distDir, "primitives.css"), "utf8");
-
-    // No static <dialog> tag; dialog is mounted at runtime by bundled createSettingsDialog JS
-    const runtimeDialogHtml = `<!doctype html>
-<html lang="en" data-theme="light">
-<head>
-  <meta charset="utf-8" />
-  <style>${tokensCss}\n${primitivesCss}</style>
-</head>
-<body>
-  <div class="kit-app"><main class="kit-zone-stage"></main></div>
-  <script>(()=>{const d=document.createElement("dialog");d.className="kit-settings-dialog";d.setAttribute("closedby","any");d.setAttribute("aria-labelledby","t");document.body.appendChild(d)})();</script>
-</body>
-</html>`;
-    const okReport = auditHtmlBundle(runtimeDialogHtml, {
+  it("accepts Shadow-DOM and runtime-mounted createSettingsDialog bundles when requireSettingsDialog is true", () => {
+    const shadowHtml = buildShadowIsolatedHostileResetHtml();
+    const okReport = auditHtmlBundle(shadowHtml, {
       requireSettingsDialog: true,
+      forbidLayeredKit: true,
     });
     assert.equal(okReport.ok, true, JSON.stringify(okReport.issues, null, 2));
 
-    // Bundle with NO static <dialog> and NO runtime settings dialog MUST still fail when requireSettingsDialog is true
-    const noDialogHtml = runtimeDialogHtml.replace(
+    const noDialogHtml = shadowHtml.replace(
       /<script>[\s\S]*?<\/script>/,
       `<script>console.log("no dialog");</script>`,
     );
@@ -277,16 +612,310 @@ describe("smoke", () => {
     });
     assert.equal(missingReport.ok, false);
     assert.ok(missingReport.issues.some((i) => i.code === "MISSING_SETTINGS_DIALOG"));
+  });
 
-    // Static <dialog> missing closedby="any" MUST still fail even if a script exists
-    const badStaticDialogHtml = runtimeDialogHtml.replace(
-      "</body>",
-      `<dialog class="extra"></dialog></body>`,
+  it("real Chromium (requireBrowser: true) catches 0px padded buttons/cards (Game Studio #1 & #3)", async () => {
+    const execPath = await detectChromiumExecutable();
+    assert.ok(execPath, "Expected a Chromium executable to be discoverable on this host");
+
+    const brokenHtml = buildHealthyCleanHtml(
+      `/* Simulate unlayered host reset clobbering kit padding */
+       .kit-btn, .kit-auth-card { padding: 0 !important; }`,
     );
-    const badStaticReport = auditHtmlBundle(badStaticDialogHtml, {
-      requireSettingsDialog: true,
-    });
-    assert.equal(badStaticReport.ok, false);
-    assert.ok(badStaticReport.issues.some((i) => i.code === "INVALID_SETTINGS_DIALOG"));
+    const tmpDir = await mkdtemp(join(tmpdir(), "mcp-app-kit-smoke-pad-"));
+    try {
+      const htmlPath = join(tmpDir, "collapsed-padding.html");
+      await writeFile(htmlPath, brokenHtml, "utf8");
+
+      const report = await runSmokeChecks(htmlPath, {
+        requireBrowser: true,
+        viewportWidths: [380],
+        themes: ["light"],
+      });
+      assert.equal(report.browser.executed, true);
+      assert.equal(report.browser.status, "failed");
+      assert.equal(report.ok, false);
+      assert.ok(
+        report.browser.details.some((d) => /collapsed 0px padding/i.test(d)),
+        `Expected collapsed 0px padding failure, got:\n${report.browser.details.join("\n")}`,
+      );
+    } finally {
+      await rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("real Chromium (requireBrowser: true) catches <dialog> docked at top: 0; left: 0 (Game Studio #2)", async () => {
+    const brokenHtml = buildHealthyCleanHtml(
+      `dialog.kit-settings-dialog {
+        position: fixed;
+        top: 0;
+        left: 0;
+        margin: 0 !important;
+        width: 300px;
+      }`,
+    );
+    const tmpDir = await mkdtemp(join(tmpdir(), "mcp-app-kit-smoke-dialog-"));
+    try {
+      const htmlPath = join(tmpDir, "docked-dialog.html");
+      await writeFile(htmlPath, brokenHtml, "utf8");
+
+      const report = await runSmokeChecks(htmlPath, {
+        requireBrowser: true,
+        viewportWidths: [720],
+        themes: ["light"],
+      });
+      assert.equal(report.browser.executed, true);
+      assert.equal(report.browser.status, "failed");
+      assert.equal(report.ok, false);
+      assert.ok(
+        report.browser.details.some(
+          (d) =>
+            /not horizontally centered/i.test(d) || /docked at top-left/i.test(d),
+        ),
+        `Expected dialog centering/docking failure, got:\n${report.browser.details.join("\n")}`,
+      );
+    } finally {
+      await rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("real Chromium (requireBrowser: true) catches dark-text-on-dark-purple button (#111111 on #4c3563, Purrcast #4)", async () => {
+    const brokenHtml = buildHealthyCleanHtml(
+      `#primary-cta {
+        background-color: #4c3563 !important;
+        border-color: #4c3563 !important;
+        color: #111111 !important;
+      }`,
+    );
+    const tmpDir = await mkdtemp(join(tmpdir(), "mcp-app-kit-smoke-contrast-"));
+    try {
+      const htmlPath = join(tmpDir, "low-contrast.html");
+      await writeFile(htmlPath, brokenHtml, "utf8");
+
+      const report = await runSmokeChecks(htmlPath, {
+        requireBrowser: true,
+        viewportWidths: [380],
+        themes: ["dark"],
+      });
+      assert.equal(report.browser.executed, true);
+      assert.equal(report.browser.status, "failed");
+      assert.equal(report.ok, false);
+      assert.ok(
+        report.browser.details.some(
+          (d) =>
+            /WCAG AA contrast failure/i.test(d) &&
+            /#primary-cta/i.test(d) &&
+            /ratio=1\.80:1/i.test(d),
+        ),
+        `Expected WCAG AA contrast failure (1.80:1) on #primary-cta, got:\n${report.browser.details.join("\n")}`,
+      );
+    } finally {
+      await rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("real Chromium (requireBrowser: true) catches a dead/empty Settings tab with zero interactive controls", async () => {
+    const brokenDialogBody = `
+      <div class="kit-auth-tabs" role="tablist">
+        <button type="button" class="kit-auth-tab" role="tab" aria-selected="true" aria-controls="tab-alive">Alive</button>
+        <button type="button" class="kit-auth-tab" role="tab" aria-selected="false" aria-controls="tab-dead">Dead Tab</button>
+      </div>
+      <div id="tab-alive" role="tabpanel" class="kit-settings-card">
+        <button type="button" class="kit-btn">Working Action</button>
+      </div>
+      <div id="tab-dead" role="tabpanel" class="kit-settings-card" hidden>
+        <p>Nothing wired up here yet.</p>
+      </div>
+    `;
+    const brokenHtml = buildHealthyCleanHtml("", "", brokenDialogBody);
+    const tmpDir = await mkdtemp(join(tmpdir(), "mcp-app-kit-smoke-deadtab-"));
+    try {
+      const htmlPath = join(tmpDir, "dead-tab.html");
+      await writeFile(htmlPath, brokenHtml, "utf8");
+
+      const report = await runSmokeChecks(htmlPath, {
+        requireBrowser: true,
+        viewportWidths: [720],
+        themes: ["light"],
+      });
+      assert.equal(report.browser.executed, true);
+      assert.equal(report.browser.status, "failed");
+      assert.equal(report.ok, false);
+      assert.ok(
+        report.browser.details.some(
+          (d) => /zero interactive controls/i.test(d) && /Dead Tab/i.test(d),
+        ),
+        `Expected dead/empty tab failure, got:\n${report.browser.details.join("\n")}`,
+      );
+    } finally {
+      await rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("real Chromium (requireBrowser: true) passes on Shadow-DOM-isolated HTML under a hostile reset and writes Light/Dark PNGs", async () => {
+    const html = buildShadowIsolatedHostileResetHtml();
+    const tmpDir = await mkdtemp(join(tmpdir(), "mcp-app-kit-smoke-shadow-"));
+    const shotsDir = join(tmpDir, "screenshots");
+
+    try {
+      const htmlPath = join(tmpDir, "shadow-app.html");
+      await writeFile(htmlPath, html, "utf8");
+
+      const report = await runSmokeChecks(htmlPath, {
+        requireBrowser: true,
+        requireSettingsDialog: true,
+        forbidLayeredKit: true,
+        screenshotsDir: shotsDir,
+        screenshotPrefix: "shadow",
+        interactions: [
+          {
+            name: "shadow-probe-button",
+            click: "#shadow-action-btn",
+            expectVisible: "#probe-result",
+            expectText: "Probe Succeeded",
+          },
+        ],
+      });
+
+      assert.equal(report.audit.ok, true, JSON.stringify(report.audit.issues, null, 2));
+      assert.equal(report.browser.executed, true);
+      assert.equal(
+        report.browser.status,
+        "passed",
+        `Unexpected browser failures:\n${report.browser.details.join("\n")}`,
+      );
+      assert.equal(report.ok, true);
+
+      // Verify deterministic Light/Dark + Settings PNGs were saved
+      const expectedFilenames = [
+        "shadow-light-380.png",
+        "shadow-dark-380.png",
+        "shadow-light-720.png",
+        "shadow-dark-720.png",
+        "shadow-light-settings.png",
+        "shadow-dark-settings.png",
+      ];
+      for (const name of expectedFilenames) {
+        const expectedPath = resolve(shotsDir, name);
+        assert.ok(
+          report.browser.screenshots.includes(expectedPath),
+          `Expected screenshot ${expectedPath} in ${JSON.stringify(report.browser.screenshots)}`,
+        );
+        assert.equal(existsSync(expectedPath), true, `Missing screenshot file ${expectedPath}`);
+        const bytes = await readFile(expectedPath);
+        // Verify PNG magic signature
+        assert.equal(bytes[0], 0x89);
+        assert.equal(bytes[1], 0x50);
+        assert.equal(bytes[2], 0x4e);
+        assert.equal(bytes[3], 0x47);
+      }
+
+      // Also verify CLI argument parsing and execution
+      const parsed = parseSmokeCliArgs([
+        "--html",
+        htmlPath,
+        "--screenshots-dir",
+        shotsDir,
+        "--prefix",
+        "cli",
+        "--require-browser",
+        "--json",
+      ]);
+      assert.equal(parsed.htmlPath, htmlPath);
+      assert.equal(parsed.requireBrowser, true);
+      assert.equal(parsed.json, true);
+
+      const exitCode = await runSmokeCli([
+        "--html",
+        htmlPath,
+        "--screenshots-dir",
+        shotsDir,
+        "--prefix",
+        "cli",
+        "--require-browser",
+        "--json",
+      ]);
+      assert.equal(exitCode, 0);
+    } finally {
+      await rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("real Chromium (requireBrowser: true) passes on shipped dist tokens.css + primitives.css + auth-setup.css", async () => {
+    const distDir = resolve(import.meta.dirname, "..", "dist");
+    const tokensCss = await readFile(join(distDir, "tokens.css"), "utf8");
+    const primitivesCss = await readFile(join(distDir, "primitives.css"), "utf8");
+    const authSetupCss = await readFile(join(distDir, "auth-setup.css"), "utf8");
+
+    const distHtml = `<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="utf-8" />
+  <meta name="color-scheme" content="light dark" />
+  <title>Shipped Dist Primitives Smoke</title>
+  <style>${tokensCss}\n${primitivesCss}\n${authSetupCss}</style>
+</head>
+<body>
+  <div class="kit-app">
+    <header class="kit-zone-header">
+      <div class="kit-zone-header-title">workspace.md</div>
+      <div class="kit-zone-header-actions">
+        <span class="kit-pill kit-pill-success">Connected</span>
+        <button type="button" class="kit-btn" id="open-settings" data-kit-settings-trigger>Settings</button>
+      </div>
+    </header>
+    <main class="kit-zone-stage">
+      <section class="kit-auth-card">
+        <h2 class="kit-auth-title">Configure AI Support</h2>
+        <input class="kit-input" type="text" placeholder="Paste API key" aria-label="API Key" />
+        <div class="kit-auth-actions">
+          <button type="button" class="kit-btn">Cancel</button>
+          <button type="button" class="kit-btn kit-btn-primary">Save</button>
+        </div>
+      </section>
+    </main>
+  </div>
+  <dialog class="kit-settings-dialog" closedby="any" aria-labelledby="dist-settings-title">
+    <div class="kit-settings-shell">
+      <div class="kit-settings-header">
+        <h2 class="kit-settings-title" id="dist-settings-title">Settings</h2>
+      </div>
+      <div class="kit-settings-body">
+        <div class="kit-settings-card">
+          <h3 class="kit-settings-card-title">Workspace</h3>
+          <button type="button" class="kit-btn kit-btn-primary">Reconnect</button>
+        </div>
+      </div>
+    </div>
+  </dialog>
+  <script>
+    (() => {
+      const dialog = document.querySelector("dialog");
+      document.getElementById("open-settings").addEventListener("click", () => dialog.showModal());
+    })();
+  </script>
+</body>
+</html>`;
+
+    const tmpDir = await mkdtemp(join(tmpdir(), "mcp-app-kit-smoke-dist-"));
+    try {
+      const htmlPath = join(tmpDir, "dist-smoke.html");
+      await writeFile(htmlPath, distHtml, "utf8");
+
+      const report = await runSmokeChecks(htmlPath, {
+        requireBrowser: true,
+        requireSettingsDialog: true,
+        forbidLayeredKit: true,
+      });
+      assert.equal(report.audit.ok, true, JSON.stringify(report.audit.issues, null, 2));
+      assert.equal(
+        report.browser.status,
+        "passed",
+        `Shipped dist CSS failed real-Chromium check:\n${report.browser.details.join("\n")}`,
+      );
+      assert.equal(report.ok, true);
+    } finally {
+      await rm(tmpDir, { recursive: true, force: true });
+    }
   });
 });

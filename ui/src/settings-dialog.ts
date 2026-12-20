@@ -13,6 +13,8 @@
 // limitations under the License.
 
 import type { AuthStatusSnapshot } from "./auth-setup.js";
+import { KIT_PRIMITIVES_CSS, KIT_SHADOW_BASE_CSS } from "./embedded-styles.js";
+import { syncHostThemeAttribute } from "./theme.js";
 
 export interface DialogLightDismissFallbackOptions {
   /** Force-attach the fallback even when `closedBy` exists on `HTMLDialogElement.prototype` (useful for tests). */
@@ -32,6 +34,8 @@ export interface SettingsDialogOptions {
   shortcutTarget?: EventTarget | null;
   /** Optional document override for tests. */
   document?: Document;
+  /** Optional default callback fired when the user clicks "Configure AI support". */
+  onConfigureAuth?: () => void;
   /** Optional callback fired whenever the dialog opens (including via `⌘,` / `Ctrl+,`). */
   onOpen?: () => void;
   /** Optional callback fired when the dialog closes. */
@@ -39,11 +43,18 @@ export interface SettingsDialogOptions {
 }
 
 export interface SettingsDialogHandle {
+  /** Host wrapper element (`<div class="kit-settings-host">`) mounted in the document. */
+  readonly element: HTMLElement;
+  /** Native `<dialog closedby="any">` element inside the Shadow Root (or fallback host). */
   readonly dialog: HTMLDialogElement;
+  /** Container for app-provided custom Settings body content (slotted into the Shadow DOM dialog). */
   readonly body: HTMLElement;
+  /** Open Shadow Root isolating modal shell & AI auth card styles, or `null` in non-Shadow-DOM mocks. */
+  readonly shadowRoot: ShadowRoot | null;
   open: () => void;
   close: () => void;
   renderAIAuthCard: (status: AuthStatusSnapshot, onConfigure: () => void) => HTMLElement;
+  setAuthStatus: (status: AuthStatusSnapshot, onConfigure?: () => void) => HTMLElement;
   destroy: () => void;
 }
 
@@ -207,13 +218,28 @@ export function renderAIAuthCard(
 
 /**
  * Creates a native `<dialog closedby="any" aria-labelledby="...">` Settings modal
- * with light-dismiss fallback, visible close button, and `⌘,` / `Ctrl+,` shortcut binding.
+ * mounted inside an open Shadow Root (with automatic Light/Dark theme sync,
+ * `<slot>` projection for custom app body content, light-dismiss fallback,
+ * visible close button, and `⌘,` / `Ctrl+,` shortcut binding).
  */
 export function createSettingsDialog(
   opts: SettingsDialogOptions = {},
 ): SettingsDialogHandle {
   const doc = opts.document ?? document;
   const titleId = opts.titleId ?? `kit-settings-title-${++dialogIdCounter}`;
+
+  const host = doc.createElement("div");
+  host.className = "kit-settings-host";
+
+  let shadowRoot: ShadowRoot | null = null;
+  if (typeof host.attachShadow === "function") {
+    shadowRoot = host.attachShadow({ mode: "open" });
+    const styleEl = doc.createElement("style");
+    styleEl.textContent = `${KIT_SHADOW_BASE_CSS}\n${KIT_PRIMITIVES_CSS}`;
+    shadowRoot.appendChild(styleEl);
+  }
+
+  const detachThemeSync = syncHostThemeAttribute(host, doc);
 
   const dialog = doc.createElement("dialog");
   dialog.className = "kit-settings-dialog";
@@ -246,10 +272,33 @@ export function createSettingsDialog(
   header.appendChild(closeBtn);
   shell.appendChild(header);
 
-  const body = doc.createElement("div");
-  body.className = "kit-settings-body";
-  shell.appendChild(body);
-  dialog.appendChild(shell);
+  const dialogBody = doc.createElement("div");
+  dialogBody.className = "kit-settings-body";
+
+  const authCardContainer = doc.createElement("div");
+  authCardContainer.className = "kit-settings-auth-slot";
+  dialogBody.appendChild(authCardContainer);
+
+  let customBody: HTMLElement;
+  if (shadowRoot) {
+    const slotEl = doc.createElement("slot");
+    dialogBody.appendChild(slotEl);
+
+    shell.appendChild(dialogBody);
+    dialog.appendChild(shell);
+    shadowRoot.appendChild(dialog);
+
+    // Light-DOM container projected into `<slot>` so app-provided custom body content
+    // retains access to the app's own stylesheets while the modal shell & AI card stay isolated.
+    customBody = doc.createElement("div");
+    customBody.className = "kit-settings-custom-body";
+    host.appendChild(customBody);
+  } else {
+    shell.appendChild(dialogBody);
+    dialog.appendChild(shell);
+    host.appendChild(dialog);
+    customBody = dialogBody;
+  }
 
   const parent =
     opts.mountParent !== undefined
@@ -257,7 +306,7 @@ export function createSettingsDialog(
       : typeof doc.body !== "undefined"
         ? doc.body
         : null;
-  parent?.appendChild(dialog);
+  parent?.appendChild(host);
 
   const detachFallback = attachDialogLightDismissFallback(dialog);
 
@@ -308,45 +357,55 @@ export function createSettingsDialog(
     shortcutTarget.addEventListener("keydown", onKeyDown);
   }
 
-  let authCardSlot: HTMLElement | null = null;
+  let authCardEl: HTMLElement | null = null;
+  let lastOnConfigure: (() => void) | undefined = opts.onConfigureAuth;
 
   const mountAIAuthCard = (
     status: AuthStatusSnapshot,
-    onConfigure: () => void,
+    onConfigure?: () => void,
   ): HTMLElement => {
+    if (onConfigure) {
+      lastOnConfigure = onConfigure;
+    }
+    const handler = lastOnConfigure;
     const nextCard = renderAIAuthCard(
       status,
       () => {
         close();
-        onConfigure();
+        handler?.();
       },
       doc,
     );
-    if (authCardSlot && authCardSlot.parentNode === body) {
-      body.replaceChild(nextCard, authCardSlot);
+    if (authCardEl && authCardEl.parentNode === authCardContainer) {
+      authCardContainer.replaceChild(nextCard, authCardEl);
     } else {
-      body.prepend(nextCard);
+      authCardContainer.appendChild(nextCard);
     }
-    authCardSlot = nextCard;
+    authCardEl = nextCard;
     return nextCard;
   };
 
   return {
+    element: host,
     dialog,
-    body,
+    body: customBody,
+    shadowRoot,
     open,
     close,
-    renderAIAuthCard: mountAIAuthCard,
+    renderAIAuthCard: (status, onConfigure) => mountAIAuthCard(status, onConfigure),
+    setAuthStatus: (status, onConfigure) => mountAIAuthCard(status, onConfigure),
     destroy: () => {
       if (shouldBindShortcut && shortcutTarget) {
         shortcutTarget.removeEventListener("keydown", onKeyDown);
       }
       dialog.removeEventListener("close", onDialogClose);
       detachFallback();
+      detachThemeSync();
       if (dialog.open) {
         dialog.close();
       }
-      dialog.remove();
+      dialog.remove?.();
+      host.remove?.();
     },
   };
 }

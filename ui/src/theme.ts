@@ -65,6 +65,53 @@ function resolveRoot(root?: HTMLElement | null): HTMLElement | null {
 }
 
 /**
+ * Mirrors `data-theme` from `doc.documentElement` onto a Shadow DOM host element
+ * immediately and whenever `documentElement` changes via `MutationObserver`.
+ * Returns a cleanup callback that disconnects the observer.
+ */
+export function syncHostThemeAttribute(
+  host: HTMLElement,
+  doc?: Document,
+): () => void {
+  const targetDoc = doc ?? (typeof document !== "undefined" ? document : undefined);
+  const rootEl = targetDoc?.documentElement ?? null;
+  if (!rootEl || typeof rootEl.getAttribute !== "function") {
+    return () => {};
+  }
+
+  const sync = (): void => {
+    const mode = rootEl.getAttribute("data-theme");
+    if (mode === "light" || mode === "dark") {
+      host.setAttribute("data-theme", mode);
+    } else if (typeof host.removeAttribute === "function") {
+      host.removeAttribute("data-theme");
+    }
+  };
+
+  sync();
+
+  if (typeof MutationObserver !== "function") {
+    return () => {};
+  }
+
+  try {
+    const observer = new MutationObserver(() => {
+      sync();
+    });
+    observer.observe(rootEl, {
+      attributes: true,
+      attributeFilter: ["data-theme"],
+    });
+    return () => {
+      observer.disconnect();
+    };
+  } catch {
+    // Non-DOM mock element in unit tests cannot be observed by native MutationObserver.
+    return () => {};
+  }
+}
+
+/**
  * Apply explicit Light or Dark theme mode (`data-theme` + `color-scheme`) and
  * host-provided CSS custom properties to the target root element.
  */

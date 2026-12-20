@@ -15,12 +15,13 @@
 import { App } from "@modelcontextprotocol/ext-apps";
 import {
   AuthSetupController,
+  applyTheme,
   connectAndBindTheme,
   createConfigureAISupportView,
   createSettingsDialog,
-  renderAIAuthCard,
   type AuthBackend,
   type AuthStatusSnapshot,
+  type ThemeMode,
 } from "@danicat/mcp-app-kit-ui";
 
 interface ServerAuthStatus {
@@ -61,7 +62,10 @@ interface ToolResultLike {
   structuredContent?: Record<string, unknown>;
 }
 
+type ThemePreference = "host" | ThemeMode;
+
 const POLL_INTERVAL_MS = 400;
+const DEFAULT_JOB_STEPS = 8;
 
 function isAuthBackend(value: unknown): value is AuthBackend {
   return value === "gemini_enterprise" || value === "gemini_api" || value === "none";
@@ -149,6 +153,17 @@ function formatLogLines(logs: JobLogEntry[] | undefined): string {
     .join("\n");
 }
 
+function detectSystemTheme(): ThemeMode {
+  if (
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(prefers-color-scheme: dark)").matches
+  ) {
+    return "dark";
+  }
+  return "light";
+}
+
 function requireElement<T extends HTMLElement>(id: string): T {
   const el = document.getElementById(id);
   if (!el) {
@@ -175,11 +190,8 @@ function bootstrap(): void {
   const recentJobsSection = requireElement<HTMLDivElement>("recent-jobs-section");
   const recentJobsList = requireElement<HTMLDivElement>("recent-jobs-list");
 
-  // Replace the static shell dialog with the kit's native <dialog closedby="any"> controller.
-  document.getElementById("settings-dialog")?.remove();
-
   const app = new App(
-    { name: "global-ai-example", version: "0.1.0" },
+    { name: "global-ai-example", version: "0.2.0" },
     {},
     { autoResize: false },
   );
@@ -196,6 +208,12 @@ function bootstrap(): void {
   };
   let pollTimer: number | null = null;
   let pollInFlight = false;
+
+  // Interactive workspace preferences managed inside Settings
+  let themePreference: ThemePreference = "host";
+  let lastHostTheme: ThemeMode | undefined;
+  let defaultJobSteps = DEFAULT_JOB_STEPS;
+  let autoScrollLogs = true;
 
   const initialStatus: AuthStatusSnapshot = {
     configured: false,
@@ -289,16 +307,172 @@ function bootstrap(): void {
     },
   });
 
-  const authSetupView = createConfigureAISupportView({
+  // Mount Shadow-DOM-isolated Configure AI support view
+  const authView = createConfigureAISupportView({
     controller: authController,
   });
-  authSetupMount.appendChild(authSetupView.element);
+  authSetupMount.appendChild(authView.element);
 
-  const settingsDialog = createSettingsDialog({
+  function openConfigureAISupport(): void {
+    const current = authController.getSnapshot().status;
+    authController.open({
+      allowDismiss: current.configured,
+      tab: current.backend === "gemini_api" ? "api_key" : "enterprise",
+    });
+  }
+
+  // Mount Shadow-DOM-isolated Settings <dialog closedby="any"> host
+  const settings = createSettingsDialog({
     title: "Settings",
-    mountParent: document.body,
+    mountParent: null,
+    onConfigureAuth: openConfigureAISupport,
+  });
+  document.body.appendChild(settings.element);
+
+  // Build interactive Workspace Preferences card inside settings.body (slotted into Shadow DOM)
+  const prefsCard = document.createElement("section");
+  prefsCard.className = "kit-settings-card";
+  prefsCard.setAttribute("aria-label", "Workspace Preferences");
+
+  const prefsHeader = document.createElement("div");
+  prefsHeader.className = "kit-settings-card-header";
+  const prefsTitle = document.createElement("h3");
+  prefsTitle.className = "kit-settings-card-title";
+  prefsTitle.textContent = "Workspace Preferences";
+  prefsHeader.appendChild(prefsTitle);
+  prefsCard.appendChild(prefsHeader);
+
+  const prefsList = document.createElement("div");
+  prefsList.className = "pref-list";
+
+  // 1. Theme override segmented control
+  const themeRow = document.createElement("div");
+  themeRow.className = "pref-row";
+  const themeLabelStack = document.createElement("div");
+  themeLabelStack.className = "pref-label-stack";
+  const themeLabel = document.createElement("span");
+  themeLabel.id = "pref-theme-label";
+  themeLabel.className = "pref-label";
+  themeLabel.textContent = "Appearance";
+  const themeHint = document.createElement("p");
+  themeHint.className = "pref-hint";
+  themeHint.textContent = "Follow the host theme or force Light or Dark mode.";
+  themeLabelStack.appendChild(themeLabel);
+  themeLabelStack.appendChild(themeHint);
+
+  const themeSegmented = document.createElement("div");
+  themeSegmented.className = "pref-segmented";
+  themeSegmented.setAttribute("role", "group");
+  themeSegmented.setAttribute("aria-labelledby", "pref-theme-label");
+
+  const themeButtons = new Map<ThemePreference, HTMLButtonElement>();
+  const themeOptions: ReadonlyArray<{ value: ThemePreference; label: string; id: string }> = [
+    { value: "host", label: "Host", id: "pref-theme-host" },
+    { value: "light", label: "Light", id: "pref-theme-light" },
+    { value: "dark", label: "Dark", id: "pref-theme-dark" },
+  ];
+
+  function updateThemePreference(next: ThemePreference): void {
+    themePreference = next;
+    for (const [val, btn] of themeButtons) {
+      btn.setAttribute("aria-pressed", String(val === next));
+    }
+    if (next === "light" || next === "dark") {
+      applyTheme(next);
+    } else {
+      applyTheme(lastHostTheme ?? detectSystemTheme());
+    }
+  }
+
+  for (const option of themeOptions) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.id = option.id;
+    btn.className = "pref-segment-btn";
+    btn.textContent = option.label;
+    btn.setAttribute("aria-pressed", String(option.value === themePreference));
+    btn.addEventListener("click", () => {
+      updateThemePreference(option.value);
+    });
+    themeButtons.set(option.value, btn);
+    themeSegmented.appendChild(btn);
+  }
+
+  themeRow.appendChild(themeLabelStack);
+  themeRow.appendChild(themeSegmented);
+  prefsList.appendChild(themeRow);
+
+  // 2. Default background job steps selector
+  const stepsRow = document.createElement("div");
+  stepsRow.className = "pref-row";
+  const stepsLabelStack = document.createElement("div");
+  stepsLabelStack.className = "pref-label-stack";
+  const stepsLabel = document.createElement("label");
+  stepsLabel.className = "pref-label";
+  stepsLabel.htmlFor = "pref-job-steps";
+  stepsLabel.textContent = "Default job steps";
+  const stepsHint = document.createElement("p");
+  stepsHint.className = "pref-hint";
+  stepsHint.textContent = "Number of progress steps executed by Start Job.";
+  stepsLabelStack.appendChild(stepsLabel);
+  stepsLabelStack.appendChild(stepsHint);
+
+  const stepsSelect = document.createElement("select");
+  stepsSelect.id = "pref-job-steps";
+  stepsSelect.className = "kit-input pref-select";
+  for (const item of [
+    { value: 4, label: "Quick (4 steps)" },
+    { value: 8, label: "Standard (8 steps)" },
+    { value: 16, label: "Thorough (16 steps)" },
+  ]) {
+    const opt = document.createElement("option");
+    opt.value = String(item.value);
+    opt.textContent = item.label;
+    opt.selected = item.value === defaultJobSteps;
+    stepsSelect.appendChild(opt);
+  }
+  stepsSelect.addEventListener("change", () => {
+    const parsed = Number(stepsSelect.value);
+    if (Number.isInteger(parsed) && parsed >= 1 && parsed <= 50) {
+      defaultJobSteps = parsed;
+    }
   });
 
+  stepsRow.appendChild(stepsLabelStack);
+  stepsRow.appendChild(stepsSelect);
+  prefsList.appendChild(stepsRow);
+
+  // 3. Auto-scroll job logs toggle
+  const autoScrollRow = document.createElement("label");
+  autoScrollRow.className = "pref-toggle-row";
+  autoScrollRow.htmlFor = "pref-autoscroll";
+  const autoScrollStack = document.createElement("div");
+  autoScrollStack.className = "pref-label-stack";
+  const autoScrollTitle = document.createElement("span");
+  autoScrollTitle.className = "pref-label";
+  autoScrollTitle.textContent = "Auto-scroll job logs";
+  const autoScrollHint = document.createElement("p");
+  autoScrollHint.className = "pref-hint";
+  autoScrollHint.textContent = "Keep the latest log line visible while jobs stream.";
+  autoScrollStack.appendChild(autoScrollTitle);
+  autoScrollStack.appendChild(autoScrollHint);
+
+  const autoScrollInput = document.createElement("input");
+  autoScrollInput.id = "pref-autoscroll";
+  autoScrollInput.type = "checkbox";
+  autoScrollInput.className = "pref-checkbox";
+  autoScrollInput.checked = autoScrollLogs;
+  autoScrollInput.addEventListener("change", () => {
+    autoScrollLogs = autoScrollInput.checked;
+  });
+
+  autoScrollRow.appendChild(autoScrollStack);
+  autoScrollRow.appendChild(autoScrollInput);
+  prefsList.appendChild(autoScrollRow);
+
+  prefsCard.appendChild(prefsList);
+
+  // Credentials File info card inside settings.body
   const envPathCard = document.createElement("section");
   envPathCard.className = "kit-settings-card";
   envPathCard.setAttribute("aria-label", "Credentials File");
@@ -314,28 +488,11 @@ function bootstrap(): void {
   envPathCard.appendChild(envPathHeader);
   envPathCard.appendChild(envPathCode);
 
-  let authCardNode: HTMLElement | null = null;
-  settingsDialog.body.appendChild(envPathCard);
-
-  function openConfigureAISupport(): void {
-    const current = authController.getSnapshot().status;
-    authController.open({
-      allowDismiss: current.configured,
-      tab: current.backend === "gemini_api" ? "api_key" : "enterprise",
-    });
-  }
+  settings.body.appendChild(prefsCard);
+  settings.body.appendChild(envPathCard);
 
   function renderSettingsModal(status: AuthStatusSnapshot): void {
-    const nextCard = renderAIAuthCard(status, () => {
-      settingsDialog.close();
-      openConfigureAISupport();
-    });
-    if (authCardNode && authCardNode.parentNode === settingsDialog.body) {
-      settingsDialog.body.replaceChild(nextCard, authCardNode);
-    } else {
-      settingsDialog.body.prepend(nextCard);
-    }
-    authCardNode = nextCard;
+    settings.setAuthStatus(status, openConfigureAISupport);
     envPathCode.textContent = status.envPath || "Pending host connection...";
   }
 
@@ -380,7 +537,9 @@ function bootstrap(): void {
       jobIdLabel.textContent = `${activeJob.kind || "Background job"} (${activeJob.id})`;
       jobLogCount.textContent = `${logCount} line${logCount === 1 ? "" : "s"}${droppedSuffix}`;
       jobLogViewer.textContent = formatLogLines(activeJob.logs);
-      jobLogViewer.scrollTop = jobLogViewer.scrollHeight;
+      if (autoScrollLogs) {
+        jobLogViewer.scrollTop = jobLogViewer.scrollHeight;
+      }
     } else {
       jobIdLabel.textContent = "No job selected";
       jobLogCount.textContent = "0 lines";
@@ -514,7 +673,7 @@ function bootstrap(): void {
     try {
       const res = await callAppTool("app_start_job", {
         task,
-        steps: 8,
+        steps: defaultJobSteps,
         step_delay_ms: 450,
       });
       if (res.isError) {
@@ -571,10 +730,10 @@ function bootstrap(): void {
   });
 
   openSettingsBtn.addEventListener("click", () => {
-    settingsDialog.open();
+    settings.open();
   });
   btnWorkspaceSettings.addEventListener("click", () => {
-    settingsDialog.open();
+    settings.open();
   });
   btnStartJob.addEventListener("click", () => {
     void startJob();
@@ -614,7 +773,17 @@ function bootstrap(): void {
   syncShell();
   renderJobs();
 
-  void connectAndBindTheme(app, { skipConnect: !isHosted })
+  void connectAndBindTheme(app, {
+    skipConnect: !isHosted,
+    onChange: (ctx) => {
+      if (ctx.theme === "light" || ctx.theme === "dark") {
+        lastHostTheme = ctx.theme;
+      }
+      if (themePreference !== "host") {
+        applyTheme(themePreference);
+      }
+    },
+  })
     .then(async () => {
       if (!isHosted) {
         return;

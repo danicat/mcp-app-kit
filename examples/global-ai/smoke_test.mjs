@@ -20,9 +20,47 @@ import { MAX_BUNDLE_BYTES, runSmokeChecks } from "@danicat/mcp-app-kit-ui/smoke"
 const APP_HTML_PATH = resolve(import.meta.dirname, "app.html");
 
 describe("global-ai example app.html smoke checks", () => {
-  it("passes Tier 1 static audit with zero errors and Tier 2 browser check without false-green", async () => {
+  it("passes Tier 1 static audit and Tier 2 real-Chromium Light/Dark Shadow-DOM checks", async () => {
+    const requireBrowser = process.env.REQUIRE_BROWSER === "1";
     const result = await runSmokeChecks(APP_HTML_PATH, {
       requireSettingsDialog: true,
+      forbidLayeredKit: true,
+      requireBrowser,
+      viewports: [
+        { width: 380, height: 760 },
+        { width: 720, height: 800 },
+      ],
+      themes: ["light", "dark"],
+      interactions: [
+        {
+          name: "switch to API Key tab inside Shadow DOM",
+          click: "#kit-auth-tab-apikey",
+          expectVisible: "#kit-auth-panel-apikey",
+          expectText: "GEMINI_API_KEY=<your-api-key>",
+        },
+        {
+          name: "switch back to Enterprise / ADC tab inside Shadow DOM",
+          click: "#kit-auth-tab-enterprise",
+          expectVisible: "#kit-auth-panel-enterprise",
+          expectText: "Project ID",
+        },
+        {
+          name: "open Shadow-DOM Settings dialog and verify AI Authentication card",
+          click: "#open-settings-btn",
+          expectVisible: "dialog.kit-settings-dialog",
+          expectText: "AI Authentication",
+        },
+        {
+          name: "toggle Dark theme preference control inside Settings body",
+          click: "#pref-theme-dark",
+          expectVisible: '#pref-theme-dark[aria-pressed="true"]',
+        },
+        {
+          name: "close Settings dialog via visible Close button",
+          click: 'button[aria-label="Close settings"]',
+          expectHidden: "dialog.kit-settings-dialog",
+        },
+      ],
     });
 
     assert.equal(
@@ -30,21 +68,40 @@ describe("global-ai example app.html smoke checks", () => {
       true,
       `Static audit failed:\n${JSON.stringify(result.audit.issues, null, 2)}`,
     );
-    assert.equal(result.audit.issues.length, 0);
-    assert.ok(result.audit.byteSize > 0 && result.audit.byteSize <= MAX_BUNDLE_BYTES);
-    assert.equal(result.ok, true);
-
-    assert.ok(
-      result.browser.status === "passed" || result.browser.status === "skipped",
-      `Expected browser status "passed" or "skipped", got "${result.browser.status}": ${result.browser.details.join("; ")}`,
+    assert.equal(
+      result.audit.issues.length,
+      0,
+      `Expected zero audit issues, got:\n${JSON.stringify(result.audit.issues, null, 2)}`,
     );
-    if (result.browser.status === "passed") {
+    assert.ok(result.audit.byteSize > 0 && result.audit.byteSize <= MAX_BUNDLE_BYTES);
+    assert.equal(
+      result.ok,
+      true,
+      `Smoke check failed:\n${result.browser.details.join("\n")}`,
+    );
+
+    if (requireBrowser) {
+      assert.equal(
+        result.browser.status,
+        "passed",
+        `Browser check did not pass: ${result.browser.details.join("; ")}`,
+      );
       assert.equal(result.browser.executed, true);
       assert.equal(result.browser.kind, "playwright");
+      assert.equal(result.browser.details.length, 0);
     } else {
-      assert.equal(result.browser.executed, false);
-      assert.equal(result.browser.kind, "none");
-      assert.ok(result.browser.reason && result.browser.reason.length > 0);
+      assert.ok(
+        result.browser.status === "passed" || result.browser.status === "skipped",
+        `Expected browser status "passed" or "skipped", got "${result.browser.status}": ${result.browser.details.join("; ")}`,
+      );
+      if (result.browser.status === "passed") {
+        assert.equal(result.browser.executed, true);
+        assert.equal(result.browser.kind, "playwright");
+      } else {
+        assert.equal(result.browser.executed, false);
+        assert.equal(result.browser.kind, "none");
+        assert.ok(result.browser.reason && result.browser.reason.length > 0);
+      }
     }
   });
 });

@@ -78,15 +78,15 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v7
         with:
           go-version: ${{ inputs.go-version }}
 
       - name: Set up Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: ${{ inputs.node-version }}
 
@@ -133,18 +133,35 @@ jobs:
                   console.error("bin/launch.config.json companions must be an array.");
                   process.exit(1);
                 }
+                const VALID_OS = new Set(["darwin", "linux", "windows"]);
                 const seen = new Set();
                 for (const entry of cfg.companions) {
                   let name;
                   let cmd;
+                  let osList;
                   if (typeof entry === "string") {
                     name = entry.trim();
                     cmd = `./cmd/${name}`;
                   } else if (entry && typeof entry === "object" && !Array.isArray(entry) && typeof entry.name === "string") {
                     name = entry.name.trim();
                     cmd = typeof entry.cmd === "string" && entry.cmd.trim() ? entry.cmd.trim() : `./cmd/${name}`;
+                    if (entry.os !== undefined) {
+                      if (!Array.isArray(entry.os) || entry.os.length === 0) {
+                        console.error(`Invalid bin/launch.config.json companion "${name}" os: expected a non-empty array of ("darwin", "linux", "windows").`);
+                        process.exit(1);
+                      }
+                      const normalizedOs = [];
+                      for (const osEntry of entry.os) {
+                        if (typeof osEntry !== "string" || !VALID_OS.has(osEntry)) {
+                          console.error(`Invalid bin/launch.config.json companion "${name}" os value "${String(osEntry)}": must be one of "darwin", "linux", "windows".`);
+                          process.exit(1);
+                        }
+                        normalizedOs.push(osEntry);
+                      }
+                      osList = [...new Set(normalizedOs)];
+                    }
                   } else {
-                    console.error("Each bin/launch.config.json companion entry must be a binary name string or {\"name\",\"cmd\"} object.");
+                    console.error("Each bin/launch.config.json companion entry must be a binary name string or {\"name\",\"cmd\",\"os\"?} object.");
                     process.exit(1);
                   }
                   if (!SAFE_NAME.test(name) || name.includes("..")) {
@@ -153,7 +170,7 @@ jobs:
                   }
                   if (!seen.has(name)) {
                     seen.add(name);
-                    companions.push({ name, cmd });
+                    companions.push(osList ? { name, cmd, os: osList } : { name, cmd });
                   }
                 }
               }
@@ -166,7 +183,8 @@ jobs:
             fs.appendFileSync(out, `tag=${expectedTag}\n`);
             fs.appendFileSync(out, `binary-name=${binaryName}\n`);
             fs.appendFileSync(out, `companions=${JSON.stringify(companions)}\n`);
-            console.log(`Verified tag ${expectedTag} for ${manifest.name} (binary: ${binaryName}, companions: ${companions.map((c) => c.name).join(",") || "none"})`);
+            const compSummary = companions.map((c) => (c.os ? `${c.name}[${c.os.join("|")}]` : c.name)).join(",") || "none";
+            console.log(`Verified tag ${expectedTag} for ${manifest.name} (binary: ${binaryName}, companions: ${compSummary})`);
           '
 
       - name: Build UI bundle
@@ -201,7 +219,7 @@ jobs:
 
             const binaries = [{ name: process.env.BINARY_NAME, cmd: process.env.CMD_PATH }];
             for (const comp of companions) {
-              binaries.push({ name: comp.name, cmd: comp.cmd });
+              binaries.push({ name: comp.name, cmd: comp.cmd, os: comp.os });
             }
 
             for (const pair of targets) {
@@ -212,6 +230,10 @@ jobs:
               }
               const ext = goos === "windows" ? ".exe" : "";
               for (const bin of binaries) {
+                if (bin.os && !bin.os.includes(goos)) {
+                  console.log(`Skipping OS-scoped companion ${bin.name} for ${goos}/${goarch} (os: ${bin.os.join(",")})`);
+                  continue;
+                }
                 const asset = `${bin.name}-v${version}-${goos}-${goarch}${ext}`;
                 const outPath = path.join("dist", "release", asset);
                 console.log(`Building ${asset} from ${bin.cmd}...`);
@@ -396,6 +418,12 @@ jobs:
               for (const comp of companions) {
                 const compAsset = `${comp.name}-v${version}-linux-amd64`;
                 const cachedComp = path.join(expectedCacheDir, compAsset);
+                if (comp.os && !comp.os.includes("linux")) {
+                  if (fs.existsSync(cachedComp)) {
+                    throw new Error(`[${label}] Non-linux OS-scoped companion should not be cached on linux: ${compAsset}`);
+                  }
+                  continue;
+                }
                 if (!fs.existsSync(cachedComp)) {
                   throw new Error(`[${label}] Expected companion binary missing from cache: ${compAsset}`);
                 }

@@ -68,7 +68,7 @@ const html = `<!--
   limitations under the License.
 -->
 <!doctype html>
-<html lang="en" data-theme="light">
+<html lang="en">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
@@ -79,7 +79,7 @@ ${combinedCss}
   </style>
 </head>
 <body>
-  <div class="kit-app">
+  <div id="app-shell" class="kit-app">
     <!-- Zone 1: Header -->
     <header class="kit-zone-header">
       <div class="kit-zone-header-title">
@@ -89,29 +89,13 @@ ${combinedCss}
         <span id="workspace-title" class="sp-title-text">Sidepanel Example</span>
       </div>
       <div class="kit-zone-header-actions">
-        <div id="worktree-indicator" class="kit-tooltip-anchor" hidden>
-          <button
-            id="worktree-btn"
-            type="button"
-            class="kit-btn kit-btn-ghost kit-btn-icon"
-            aria-label="Linked worktree details"
-            aria-describedby="worktree-tooltip"
-          >
-            <svg class="kit-icon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <line x1="6" y1="3" x2="6" y2="15" />
-              <circle cx="18" cy="6" r="3" />
-              <circle cx="6" cy="18" r="3" />
-              <path d="M18 9a9 9 0 0 1-9 9" />
-            </svg>
-          </button>
-          <div id="worktree-tooltip" class="kit-tooltip" role="tooltip" hidden>Linked worktree</div>
-        </div>
+        <div id="bind-control-mount" class="sp-bind-mount"></div>
         <button
           id="refresh-btn"
           type="button"
           class="kit-btn kit-btn-ghost kit-btn-icon"
           aria-label="Refresh files"
-          disabled
+          hidden
         >
           <svg class="kit-icon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M21 12a9 9 0 1 1-2.64-6.36" />
@@ -123,6 +107,7 @@ ${combinedCss}
           type="button"
           class="kit-btn kit-btn-ghost kit-btn-icon"
           aria-label="Settings"
+          data-kit-settings-trigger="true"
         >
           <svg class="kit-icon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <circle cx="12" cy="12" r="3" />
@@ -132,22 +117,66 @@ ${combinedCss}
       </div>
     </header>
 
-    <!-- Zone 2: Local filter strip -->
-    <div class="kit-zone-strip" role="search">
-      <input
-        id="filter-input"
-        type="search"
-        class="kit-input sp-strip-input"
-        placeholder="Filter files..."
-        aria-label="Filter files"
-        disabled
-      />
-      <span id="file-count-pill" class="kit-pill kit-pill-neutral">Unbound</span>
+    <!-- Zone 2: Context strip (Scratchpad resource pill when unbound; Filter strip when bound) -->
+    <div class="kit-zone-strip">
+      <div id="scratch-strip" class="sp-strip-row sp-scratch-strip">
+        <span id="scratch-uri-pill" class="kit-pill kit-pill-neutral sp-uri-pill" title="Scratchpad MCP resource URI">
+          <span id="scratch-uri-text" class="sp-uri-text">sidepanel://scratch/local/notes.md</span>
+        </span>
+        <span id="scratch-state-pill" class="kit-pill kit-pill-success">Scratchpad</span>
+      </div>
+      <div id="bound-strip" class="sp-strip-row" role="search" hidden>
+        <input
+          id="filter-input"
+          type="search"
+          class="kit-input sp-strip-input"
+          placeholder="Filter files..."
+          aria-label="Filter files"
+        />
+        <span id="file-count-pill" class="kit-pill kit-pill-success">0 items</span>
+      </div>
     </div>
 
     <!-- Zone 3: Stage -->
     <main class="kit-zone-stage">
-      <div id="unbound-mount"></div>
+      <!-- Unbound mode: Immediately usable isolated Scratchpad editor -->
+      <section id="scratch-view" class="sp-scratch-view" aria-label="Scratchpad editor">
+        <div class="sp-scratch-header">
+          <div class="sp-scratch-heading">
+            <svg class="kit-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+              <polyline points="14 2 14 8 20 8" />
+              <line x1="8" y1="13" x2="16" y2="13" />
+              <line x1="8" y1="17" x2="13" y2="17" />
+            </svg>
+            <h2 id="scratch-file-title" class="sp-scratch-title">notes.md</h2>
+          </div>
+          <div class="sp-scratch-actions">
+            <button id="scratch-save-btn" type="button" class="kit-btn kit-btn-primary">
+              <svg class="kit-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z" />
+                <polyline points="17 21 17 13 7 13 7 21" />
+                <polyline points="7 3 7 8 15 8" />
+              </svg>
+              Save
+            </button>
+          </div>
+        </div>
+        <div id="scratch-status" class="kit-status kit-status-info" role="status" hidden></div>
+        <textarea
+          id="scratch-editor"
+          class="kit-input sp-scratch-editor"
+          aria-label="Scratchpad notes"
+          placeholder="Write Markdown notes here..."
+          spellcheck="true"
+        ></textarea>
+        <div class="sp-scratch-footer">
+          <span id="scratch-stats">0 words · 0 chars</span>
+          <span>Isolated session scratchpad</span>
+        </div>
+      </section>
+
+      <!-- Bound mode: Workspace file browser -->
       <section id="bound-view" hidden>
         <div class="sp-path-bar">
           <span id="current-path" class="sp-breadcrumb">/</span>
@@ -167,7 +196,7 @@ ${combinedCss}
     <!-- Zone 4: Agent Dock -->
     <footer class="kit-zone-dock" aria-label="Agent Dock">
       <div class="sp-dock-row">
-        <span id="dock-target" class="sp-dock-target">No file selected</span>
+        <span id="dock-target" class="sp-dock-target">sidepanel://scratch/local/notes.md</span>
         <div class="sp-dock-actions">
           <button id="dock-attach-btn" type="button" class="kit-btn" disabled>
             <svg class="kit-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -190,7 +219,6 @@ ${combinedCss}
         class="kit-input"
         placeholder="Add an optional note for your assistant..."
         aria-label="Note for assistant"
-        disabled
       />
       <div id="dock-feedback" class="kit-status kit-status-info" role="status" hidden></div>
     </footer>

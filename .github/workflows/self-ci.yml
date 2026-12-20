@@ -1,0 +1,211 @@
+# Copyright 2026 Daniela Petruzalek
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+name: Self CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  verify:
+    name: Verify (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version: '1.26'
+          cache-dependency-path: |
+            go.sum
+            auth/gemini/go.sum
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+
+      - name: Test root Go module in clean isolated HOME
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Preserve Go module and build caches strictly outside CLEAN_HOME.
+          export GOPATH="${GOPATH:-$(go env GOPATH)}"
+          export GOMODCACHE="${GOMODCACHE:-$(go env GOMODCACHE)}"
+          export GOCACHE="${GOCACHE:-$(go env GOCACHE)}"
+          export GOPATH="${GOPATH:-${RUNNER_TEMP}/gopath}"
+          export GOMODCACHE="${GOMODCACHE:-${RUNNER_TEMP}/go-modcache}"
+          export GOCACHE="${GOCACHE:-${RUNNER_TEMP}/go-buildcache}"
+          mkdir -p "$GOMODCACHE" "$GOCACHE"
+          unset CGO_ENABLED || true
+
+          CLEAN_HOME="${RUNNER_TEMP}/clean-home-go-root"
+          rm -rf "$CLEAN_HOME"
+          mkdir -p "$CLEAN_HOME/.config" "$CLEAN_HOME/.cache" "$CLEAN_HOME/AppData/Local" "$CLEAN_HOME/AppData/Roaming"
+
+          export HOME="$CLEAN_HOME"
+          export USERPROFILE="$CLEAN_HOME"
+          export XDG_CONFIG_HOME="$CLEAN_HOME/.config"
+          export XDG_CACHE_HOME="$CLEAN_HOME/.cache"
+          export LOCALAPPDATA="$CLEAN_HOME/AppData/Local"
+          export APPDATA="$CLEAN_HOME/AppData/Roaming"
+
+          go vet ./...
+          go test -race -count=1 ./...
+
+      - name: Test auth/gemini submodule in clean isolated HOME
+        shell: bash
+        working-directory: auth/gemini
+        run: |
+          set -euo pipefail
+          export GOPATH="${GOPATH:-$(go env GOPATH)}"
+          export GOMODCACHE="${GOMODCACHE:-$(go env GOMODCACHE)}"
+          export GOCACHE="${GOCACHE:-$(go env GOCACHE)}"
+          export GOPATH="${GOPATH:-${RUNNER_TEMP}/gopath}"
+          export GOMODCACHE="${GOMODCACHE:-${RUNNER_TEMP}/go-modcache}"
+          export GOCACHE="${GOCACHE:-${RUNNER_TEMP}/go-buildcache}"
+          mkdir -p "$GOMODCACHE" "$GOCACHE"
+          unset CGO_ENABLED || true
+
+          CLEAN_HOME="${RUNNER_TEMP}/clean-home-go-gemini"
+          rm -rf "$CLEAN_HOME"
+          mkdir -p "$CLEAN_HOME/.config" "$CLEAN_HOME/.cache" "$CLEAN_HOME/AppData/Local" "$CLEAN_HOME/AppData/Roaming"
+
+          export HOME="$CLEAN_HOME"
+          export USERPROFILE="$CLEAN_HOME"
+          export XDG_CONFIG_HOME="$CLEAN_HOME/.config"
+          export XDG_CACHE_HOME="$CLEAN_HOME/.cache"
+          export LOCALAPPDATA="$CLEAN_HOME/AppData/Local"
+          export APPDATA="$CLEAN_HOME/AppData/Roaming"
+
+          go vet ./...
+          go test -race -count=1 ./...
+
+      - name: Build, typecheck, and test UI package in clean isolated HOME
+        shell: bash
+        working-directory: ui
+        run: |
+          set -euo pipefail
+          # Preserve Go caches outside CLEAN_HOME for cross-SDK wire-parity tests.
+          export GOPATH="${GOPATH:-$(go env GOPATH)}"
+          export GOMODCACHE="${GOMODCACHE:-$(go env GOMODCACHE)}"
+          export GOCACHE="${GOCACHE:-$(go env GOCACHE)}"
+          export GOPATH="${GOPATH:-${RUNNER_TEMP}/gopath}"
+          export GOMODCACHE="${GOMODCACHE:-${RUNNER_TEMP}/go-modcache}"
+          export GOCACHE="${GOCACHE:-${RUNNER_TEMP}/go-buildcache}"
+          mkdir -p "$GOMODCACHE" "$GOCACHE"
+          export npm_config_cache="${RUNNER_TEMP}/npm-cache"
+
+          npm ci
+          npm run build
+          npx --no-install tsc --noEmit
+          npx --no-install tsc -p tsconfig.test.json --noEmit
+
+          CLEAN_HOME="${RUNNER_TEMP}/clean-home-ui"
+          rm -rf "$CLEAN_HOME"
+          mkdir -p "$CLEAN_HOME/.config" "$CLEAN_HOME/.cache" "$CLEAN_HOME/AppData/Local" "$CLEAN_HOME/AppData/Roaming"
+
+          export HOME="$CLEAN_HOME"
+          export USERPROFILE="$CLEAN_HOME"
+          export XDG_CONFIG_HOME="$CLEAN_HOME/.config"
+          export XDG_CACHE_HOME="$CLEAN_HOME/.cache"
+          export LOCALAPPDATA="$CLEAN_HOME/AppData/Local"
+          export APPDATA="$CLEAN_HOME/AppData/Roaming"
+
+          node --test test/*.test.ts
+
+      - name: Run launcher test suite in clean isolated HOME
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Preserve Go caches outside CLEAN_HOME (launch.test.mjs compiles a Go fixture on Windows).
+          export GOPATH="${GOPATH:-$(go env GOPATH)}"
+          export GOMODCACHE="${GOMODCACHE:-$(go env GOMODCACHE)}"
+          export GOCACHE="${GOCACHE:-$(go env GOCACHE)}"
+          export GOPATH="${GOPATH:-${RUNNER_TEMP}/gopath}"
+          export GOMODCACHE="${GOMODCACHE:-${RUNNER_TEMP}/go-modcache}"
+          export GOCACHE="${GOCACHE:-${RUNNER_TEMP}/go-buildcache}"
+          mkdir -p "$GOMODCACHE" "$GOCACHE"
+
+          CLEAN_HOME="${RUNNER_TEMP}/clean-home-launcher"
+          rm -rf "$CLEAN_HOME"
+          mkdir -p "$CLEAN_HOME/.config" "$CLEAN_HOME/.cache" "$CLEAN_HOME/AppData/Local" "$CLEAN_HOME/AppData/Roaming"
+
+          export HOME="$CLEAN_HOME"
+          export USERPROFILE="$CLEAN_HOME"
+          export XDG_CONFIG_HOME="$CLEAN_HOME/.config"
+          export XDG_CACHE_HOME="$CLEAN_HOME/.cache"
+          export LOCALAPPDATA="$CLEAN_HOME/AppData/Local"
+          export APPDATA="$CLEAN_HOME/AppData/Roaming"
+
+          node --test distribution/bin/launch.test.mjs
+
+      - name: Build runnable examples
+        shell: bash
+        run: |
+          set -euo pipefail
+          export npm_config_cache="${RUNNER_TEMP}/npm-cache"
+          for example_dir in examples/sidepanel-nonai examples/global-ai; do
+            echo "Building ${example_dir}..."
+            (
+              cd "$example_dir"
+              npm ci
+              npm run build
+            )
+          done
+
+      - name: Cache Playwright Chromium
+        if: runner.os == 'Linux'
+        uses: actions/cache@v5
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('ui/package-lock.json') }}
+          restore-keys: |
+            playwright-${{ runner.os }}-
+
+      - name: Install Playwright Chromium
+        if: runner.os == 'Linux'
+        shell: bash
+        working-directory: ui
+        run: |
+          set -euo pipefail
+          npx --no-install playwright-core install chromium --with-deps
+
+      - name: Run fail-closed real-Chromium example smoke tests
+        if: runner.os == 'Linux'
+        shell: bash
+        env:
+          REQUIRE_BROWSER: '1'
+        run: |
+          set -euo pipefail
+          export PLAYWRIGHT_BROWSERS_PATH="${HOME}/.cache/ms-playwright"
+
+          CLEAN_HOME="${RUNNER_TEMP}/clean-home-smoke"
+          rm -rf "$CLEAN_HOME"
+          mkdir -p "$CLEAN_HOME/.config" "$CLEAN_HOME/.cache"
+
+          export HOME="$CLEAN_HOME"
+          export XDG_CONFIG_HOME="$CLEAN_HOME/.config"
+          export XDG_CACHE_HOME="$CLEAN_HOME/.cache"
+
+          node --test examples/sidepanel-nonai/smoke_test.mjs examples/global-ai/smoke_test.mjs

@@ -38,33 +38,48 @@
     monospace
   );
 
-  /* Radii & Shadows */
+  /* Radii & Elevation Shadows */
   --ui-radius-xs: var(--border-radius-xs, 4px);
-  --ui-radius-sm: var(--border-radius-sm, 6px);
-  --ui-radius-md: var(--border-radius-md, 10px);
-  --ui-radius-lg: var(--border-radius-lg, 14px);
+  --ui-radius-sm: var(--border-radius-sm, 8px);
+  --ui-radius-md: var(--border-radius-md, 12px);
+  --ui-radius-lg: var(--border-radius-lg, 16px);
   --ui-radius-full: var(--border-radius-full, 9999px);
   --ui-border-width: var(--border-width-regular, 1px);
-  --ui-shadow-sm: var(--shadow-sm, 0 1px 2px rgba(15, 23, 42, 0.08));
-  --ui-shadow-md: var(--shadow-md, 0 8px 24px rgba(15, 23, 42, 0.14));
-  --ui-shadow-lg: var(--shadow-lg, 0 16px 40px rgba(15, 23, 42, 0.2));
+  --ui-shadow-sm: var(
+    --shadow-sm,
+    0 1px 2px rgba(15, 23, 42, 0.06),
+    0 1px 3px rgba(15, 23, 42, 0.04)
+  );
+  --ui-shadow-md: var(
+    --shadow-md,
+    0 4px 12px rgba(15, 23, 42, 0.08),
+    0 12px 28px rgba(15, 23, 42, 0.06)
+  );
+  --ui-shadow-lg: var(
+    --shadow-lg,
+    0 10px 24px rgba(15, 23, 42, 0.12),
+    0 24px 48px rgba(15, 23, 42, 0.14)
+  );
 
   /* Light defaults (shared by :root and explicit :root[data-theme="light"]) */
-  --ui-bg: var(--color-background-primary, #ffffff);
-  --ui-surface: var(--color-background-secondary, #f4f5f7);
+  --ui-bg: var(--color-background-primary, #f8fafc);
+  --ui-card-bg: #ffffff;
+  --ui-surface: var(--color-background-secondary, #f1f5f9);
   /* Elevated surfaces derive strictly from opaque --ui-surface, never translucent tertiary tokens */
-  --ui-surface-highest: color-mix(in srgb, var(--ui-surface) 92%, #ffffff);
-  --ui-surface-subtle: color-mix(in srgb, var(--ui-surface) 96%, #0f172a);
+  --ui-surface-highest: color-mix(in srgb, var(--ui-surface) 8%, #ffffff);
+  --ui-surface-subtle: color-mix(in srgb, var(--ui-surface) 95%, #0f172a);
 
-  --ui-text: var(--color-text-primary, #111827);
-  --ui-text-secondary: var(--color-text-secondary, #4b5563);
-  --ui-text-muted: var(--color-text-tertiary, #6b7280);
+  --ui-text: var(--color-text-primary, #0f172a);
+  --ui-text-secondary: var(--color-text-secondary, #475569);
+  --ui-text-muted: var(--color-text-tertiary, #64748b);
   --ui-text-inverse: var(--color-text-inverse, #f8fafc);
 
-  --ui-border: var(--color-border-primary, #d1d5db);
-  --ui-border-subtle: var(--color-border-secondary, #e5e7eb);
+  /* Delicate hairline borders */
+  --ui-border: var(--color-border-primary, rgba(15, 23, 42, 0.12));
+  --ui-border-subtle: var(--color-border-secondary, rgba(15, 23, 42, 0.08));
   --ui-ring: var(--color-ring-primary, #2563eb);
 
+  /* Guaranteed >= 4.5:1 WCAG AA primary button contrast (#2563eb on #ffffff = 5.17:1) */
   --ui-accent: var(--color-ring-primary, #2563eb);
   --ui-accent-hover: color-mix(in srgb, var(--ui-accent) 88%, #000000);
   --ui-accent-fg: #ffffff;
@@ -85,8 +100,8 @@
   --ui-danger-fg: var(--color-text-danger, #b91c1c);
   --ui-danger-border: var(--color-border-danger, #fecaca);
 
-  --ui-disabled-bg: var(--color-background-disabled, #e5e7eb);
-  --ui-disabled-fg: var(--color-text-disabled, #9ca3af);
+  --ui-disabled-bg: var(--color-background-disabled, #e2e8f0);
+  --ui-disabled-fg: var(--color-text-disabled, #64748b);
 
   /* 100% opaque inverse tooltip tokens (Light Mode) */
   --ui-tooltip-bg: #18181b;
@@ -94,36 +109,55 @@
   --ui-tooltip-kbd-bg: #2e2e36;
 
   /* Modal backdrop */
-  --ui-backdrop: rgba(15, 23, 42, 0.52);
+  --ui-backdrop: rgba(15, 23, 42, 0.48);
 
   /* Spacing scale */
   --ui-space-1: 4px;
   --ui-space-2: 8px;
   --ui-space-3: 12px;
   --ui-space-4: 16px;
-  --ui-space-5: 20px;
-  --ui-space-6: 24px;
+  --ui-space-5: 24px;
+  --ui-space-6: 28px;
 }
 
 :root[data-theme="dark"] {
   color-scheme: dark;
 
+  --ui-shadow-sm: var(
+    --shadow-sm,
+    0 1px 2px rgba(0, 0, 0, 0.28),
+    0 1px 3px rgba(0, 0, 0, 0.2)
+  );
+  --ui-shadow-md: var(
+    --shadow-md,
+    0 6px 16px rgba(0, 0, 0, 0.36),
+    0 14px 32px rgba(0, 0, 0, 0.28)
+  );
+  --ui-shadow-lg: var(
+    --shadow-lg,
+    0 12px 28px rgba(0, 0, 0, 0.48),
+    0 28px 56px rgba(0, 0, 0, 0.42)
+  );
+
   --ui-bg: var(--color-background-primary, #111318);
-  --ui-surface: var(--color-background-secondary, #1a1d24);
-  --ui-surface-highest: color-mix(in srgb, var(--ui-surface) 90%, #ffffff);
-  --ui-surface-subtle: color-mix(in srgb, var(--ui-surface) 94%, #000000);
+  --ui-card-bg: #1c2029;
+  --ui-surface: var(--color-background-secondary, #161a22);
+  --ui-surface-highest: color-mix(in srgb, var(--ui-surface) 88%, #ffffff);
+  --ui-surface-subtle: color-mix(in srgb, var(--ui-surface) 92%, #000000);
 
   --ui-text: var(--color-text-primary, #f3f4f6);
   --ui-text-secondary: var(--color-text-secondary, #cbd5e1);
   --ui-text-muted: var(--color-text-tertiary, #94a3b8);
   --ui-text-inverse: var(--color-text-inverse, #18181b);
 
-  --ui-border: var(--color-border-primary, #334155);
-  --ui-border-subtle: var(--color-border-secondary, #27303f);
+  /* Delicate dark hairline borders */
+  --ui-border: var(--color-border-primary, rgba(255, 255, 255, 0.14));
+  --ui-border-subtle: var(--color-border-secondary, rgba(255, 255, 255, 0.09));
   --ui-ring: var(--color-ring-primary, #60a5fa);
 
-  --ui-accent: var(--color-ring-primary, #3b82f6);
-  --ui-accent-hover: color-mix(in srgb, var(--ui-accent) 88%, #ffffff);
+  /* Guaranteed >= 4.5:1 WCAG AA primary button contrast with #ffffff */
+  --ui-accent: var(--color-ring-primary, #2563eb);
+  --ui-accent-hover: color-mix(in srgb, var(--ui-accent) 88%, #000000);
   --ui-accent-fg: #ffffff;
 
   --ui-info-bg: var(--color-background-info, #172554);
@@ -143,35 +177,52 @@
   --ui-danger-border: var(--color-border-danger, #991b1b);
 
   --ui-disabled-bg: var(--color-background-disabled, #27272a);
-  --ui-disabled-fg: var(--color-text-disabled, #71717a);
+  --ui-disabled-fg: var(--color-text-disabled, #94a3b8);
 
   /* 100% opaque inverse tooltip tokens (Dark Mode) */
   --ui-tooltip-bg: #f8fafc;
   --ui-tooltip-fg: #18181b;
   --ui-tooltip-kbd-bg: #e2e8f0;
-  --ui-backdrop: rgba(0, 0, 0, 0.68);
+  --ui-backdrop: rgba(0, 0, 0, 0.66);
 }
 
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme]) {
     color-scheme: dark;
 
+    --ui-shadow-sm: var(
+      --shadow-sm,
+      0 1px 2px rgba(0, 0, 0, 0.28),
+      0 1px 3px rgba(0, 0, 0, 0.2)
+    );
+    --ui-shadow-md: var(
+      --shadow-md,
+      0 6px 16px rgba(0, 0, 0, 0.36),
+      0 14px 32px rgba(0, 0, 0, 0.28)
+    );
+    --ui-shadow-lg: var(
+      --shadow-lg,
+      0 12px 28px rgba(0, 0, 0, 0.48),
+      0 28px 56px rgba(0, 0, 0, 0.42)
+    );
+
     --ui-bg: var(--color-background-primary, #111318);
-    --ui-surface: var(--color-background-secondary, #1a1d24);
-    --ui-surface-highest: color-mix(in srgb, var(--ui-surface) 90%, #ffffff);
-    --ui-surface-subtle: color-mix(in srgb, var(--ui-surface) 94%, #000000);
+    --ui-card-bg: #1c2029;
+    --ui-surface: var(--color-background-secondary, #161a22);
+    --ui-surface-highest: color-mix(in srgb, var(--ui-surface) 88%, #ffffff);
+    --ui-surface-subtle: color-mix(in srgb, var(--ui-surface) 92%, #000000);
 
     --ui-text: var(--color-text-primary, #f3f4f6);
     --ui-text-secondary: var(--color-text-secondary, #cbd5e1);
     --ui-text-muted: var(--color-text-tertiary, #94a3b8);
     --ui-text-inverse: var(--color-text-inverse, #18181b);
 
-    --ui-border: var(--color-border-primary, #334155);
-    --ui-border-subtle: var(--color-border-secondary, #27303f);
+    --ui-border: var(--color-border-primary, rgba(255, 255, 255, 0.14));
+    --ui-border-subtle: var(--color-border-secondary, rgba(255, 255, 255, 0.09));
     --ui-ring: var(--color-ring-primary, #60a5fa);
 
-    --ui-accent: var(--color-ring-primary, #3b82f6);
-    --ui-accent-hover: color-mix(in srgb, var(--ui-accent) 88%, #ffffff);
+    --ui-accent: var(--color-ring-primary, #2563eb);
+    --ui-accent-hover: color-mix(in srgb, var(--ui-accent) 88%, #000000);
     --ui-accent-fg: #ffffff;
 
     --ui-info-bg: var(--color-background-info, #172554);
@@ -191,11 +242,11 @@
     --ui-danger-border: var(--color-border-danger, #991b1b);
 
     --ui-disabled-bg: var(--color-background-disabled, #27272a);
-    --ui-disabled-fg: var(--color-text-disabled, #71717a);
+    --ui-disabled-fg: var(--color-text-disabled, #94a3b8);
 
     --ui-tooltip-bg: #f8fafc;
     --ui-tooltip-fg: #18181b;
     --ui-tooltip-kbd-bg: #e2e8f0;
-    --ui-backdrop: rgba(0, 0, 0, 0.68);
+    --ui-backdrop: rgba(0, 0, 0, 0.66);
   }
 }

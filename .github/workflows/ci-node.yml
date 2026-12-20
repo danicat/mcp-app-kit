@@ -33,6 +33,14 @@ on:
         description: 'Optional built HTML bundle path to smoke-check'
         type: string
         default: ''
+      smoke-cmd:
+        description: 'Optional browser smoke test command run on ubuntu-latest with Playwright Chromium and REQUIRE_BROWSER=1'
+        type: string
+        default: ''
+      require-browser:
+        description: 'Fail closed when Playwright Chromium smoke verification is unavailable for html-bundle-path'
+        type: boolean
+        default: true
 
 jobs:
   test:
@@ -45,10 +53,10 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: ${{ inputs.node-version }}
 
@@ -90,6 +98,76 @@ jobs:
               process.exit(1);
             }
             console.log(`HTML bundle OK: ${p} (${Buffer.byteLength(html, "utf8")} bytes)`);
+          '
+
+      - name: Cache Playwright Chromium
+        if: runner.os == 'Linux' && (inputs.smoke-cmd != '' || (inputs.html-bundle-path != '' && inputs.require-browser))
+        uses: actions/cache@v5
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('**/package-lock.json') }}
+          restore-keys: |
+            playwright-${{ runner.os }}-
+
+      - name: Install Playwright Chromium
+        if: runner.os == 'Linux' && (inputs.smoke-cmd != '' || (inputs.html-bundle-path != '' && inputs.require-browser))
+        shell: bash
+        run: |
+          set -euo pipefail
+          PW_BIN=""
+          if [ -x "./node_modules/.bin/playwright-core" ]; then
+            PW_BIN="playwright-core"
+          elif [ -x "./node_modules/.bin/playwright" ]; then
+            PW_BIN="playwright"
+          fi
+          if [ -z "$PW_BIN" ]; then
+            echo "Playwright browser smoke requires playwright-core or playwright installed in repository root. Install with: npm install -D playwright-core" >&2
+            exit 1
+          fi
+          npx --no-install "$PW_BIN" install chromium --with-deps
+
+      - name: Run browser smoke command (fail-closed)
+        if: runner.os == 'Linux' && inputs.smoke-cmd != ''
+        shell: bash
+        env:
+          SMOKE_CMD: ${{ inputs.smoke-cmd }}
+          REQUIRE_BROWSER: '1'
+        run: |
+          set -euo pipefail
+          bash -lc "$SMOKE_CMD"
+
+      - name: Run fail-closed HTML bundle smoke checks
+        if: runner.os == 'Linux' && inputs.smoke-cmd == '' && inputs.html-bundle-path != ''
+        shell: bash
+        env:
+          HTML_BUNDLE_PATH: ${{ inputs.html-bundle-path }}
+          REQUIRE_BROWSER: ${{ inputs.require-browser && '1' || '0' }}
+        run: |
+          set -euo pipefail
+          ABS_HTML="$(node -e 'console.log(require("node:path").resolve(process.argv[1]))' "$HTML_BUNDLE_PATH")"
+          if [ ! -d "./node_modules/@danicat/mcp-app-kit-ui" ]; then
+            MSG="Cannot resolve @danicat/mcp-app-kit-ui/smoke from repository root. Install @danicat/mcp-app-kit-ui (and playwright-core) or provide smoke-cmd."
+            if [ "$REQUIRE_BROWSER" = "1" ]; then
+              echo "$MSG" >&2
+              exit 1
+            fi
+            echo "Skipping @danicat/mcp-app-kit-ui/smoke check (require-browser=false): $MSG"
+            exit 0
+          fi
+          HTML_BUNDLE_ABS="$ABS_HTML" REQUIRE_BROWSER="$REQUIRE_BROWSER" node --input-type=module -e '
+            import { runSmokeChecks } from "@danicat/mcp-app-kit-ui/smoke";
+            const htmlPath = process.env.HTML_BUNDLE_ABS;
+            const requireBrowser = process.env.REQUIRE_BROWSER === "1";
+            const report = await runSmokeChecks(htmlPath, { requireBrowser });
+            if (!report.ok) {
+              console.error(JSON.stringify(report, null, 2));
+              process.exit(1);
+            }
+            if (requireBrowser && report.browser.status !== "passed") {
+              console.error(`Browser smoke check did not pass (status=${report.browser.status}): ${report.browser.details.join("; ")}`);
+              process.exit(1);
+            }
+            console.log(`HTML bundle smoke PASS: ${htmlPath} (audit=${report.audit.ok}, browser=${report.browser.status})`);
           '
 
       - name: Run tests in clean isolated HOME

@@ -16,6 +16,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"log/slog"
 	"os"
@@ -27,23 +28,32 @@ import (
 	"github.com/danicat/mcp-app-kit/bind"
 	"github.com/danicat/mcp-app-kit/mcpui"
 	"github.com/danicat/mcp-app-kit/pathguard"
+	"github.com/danicat/mcp-app-kit/scratch"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-func connectTestServer(t *testing.T, caps *mcp.ClientCapabilities) (*mcp.ClientSession, *bind.Store[workspaceBinding]) {
+func connectTestServer(t *testing.T, caps *mcp.ClientCapabilities) (*mcp.ClientSession, *bind.Store[workspaceBinding], *scratch.Store) {
 	t.Helper()
 
 	guard, err := pathguard.New(pathguard.Config{})
 	if err != nil {
 		t.Fatalf("pathguard.New() error = %v", err)
 	}
-	store := bind.NewStore[workspaceBinding](bind.Options{
+	bindStore := bind.NewStore[workspaceBinding](bind.Options{
 		TTL:     5 * time.Second,
 		MaxWait: 2 * time.Second,
 	})
+	scratchStore, err := scratch.NewStore(scratch.Options{
+		DataDir:   t.TempDir(),
+		AppScheme: scratchScheme,
+		Guard:     guard,
+	})
+	if err != nil {
+		t.Fatalf("scratch.NewStore() error = %v", err)
+	}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 
-	server, err := newServer(guard, store, logger)
+	server, err := newServer(guard, bindStore, scratchStore, logger)
 	if err != nil {
 		t.Fatalf("newServer() error = %v", err)
 	}
@@ -58,7 +68,7 @@ func connectTestServer(t *testing.T, caps *mcp.ClientCapabilities) (*mcp.ClientS
 
 	client := mcp.NewClient(&mcp.Implementation{
 		Name:    "sidepanel-test-client",
-		Version: "0.1.0",
+		Version: "0.2.0",
 	}, &mcp.ClientOptions{
 		Capabilities: caps,
 	})
@@ -68,7 +78,7 @@ func connectTestServer(t *testing.T, caps *mcp.ClientCapabilities) (*mcp.ClientS
 	}
 	t.Cleanup(func() { _ = clientSession.Close() })
 
-	return clientSession, store
+	return clientSession, bindStore, scratchStore
 }
 
 func makeSampleWorkspace(t *testing.T) string {
@@ -110,36 +120,91 @@ func uiExperimentalCaps() *mcp.ClientCapabilities {
 	}
 }
 
-func TestOpenSidepanelUnboundAndStateless(t *testing.T) {
+func TestOpenSidepanelScratchIsolationAndResources(t *testing.T) {
 	t.Parallel()
 
 	ctx := context.Background()
-	cs, _ := connectTestServer(t, uiExtensionsCaps())
+	cs, _, _ := connectTestServer(t, uiExtensionsCaps())
 	ws := makeSampleWorkspace(t)
 
-	// 1. Empty {} launch returns unbound payload.
-	res, err := cs.CallTool(ctx, &mcp.CallToolParams{
+	// 1. Empty {} launch opens directly in an isolated scratchpad session.
+	res1, err := cs.CallTool(ctx, &mcp.CallToolParams{
 		Name:      "open_sidepanel",
 		Arguments: map[string]any{},
 	})
 	if err != nil {
 		t.Fatalf("CallTool(open_sidepanel {}) error = %v", err)
 	}
-	if res.IsError {
-		t.Fatalf("CallTool(open_sidepanel {}) IsError = true, content = %#v", res.Content)
+	if res1.IsError {
+		t.Fatalf("CallTool(open_sidepanel {}) IsError = true, content = %#v", res1.Content)
 	}
-	sc, ok := res.StructuredContent.(map[string]any)
+	sc1, ok := res1.StructuredContent.(map[string]any)
 	if !ok {
-		t.Fatalf("StructuredContent = %T, want map[string]any", res.StructuredContent)
+		t.Fatalf("StructuredContent = %T, want map[string]any", res1.StructuredContent)
 	}
-	if sc["workspace"] != "" {
-		t.Fatalf("workspace = %#v, want empty string", sc["workspace"])
+	if sc1["workspace"] != "" {
+		t.Fatalf("workspace = %#v, want empty string", sc1["workspace"])
 	}
-	if sc["needs_workspace"] != true {
-		t.Fatalf("needs_workspace = %#v, want true", sc["needs_workspace"])
+	sess1, _ := sc1["scratch_session_id"].(string)
+	uri1, _ := sc1["scratch_uri"].(string)
+	content1, _ := sc1["scratch_content"].(string)
+	if sess1 == "" {
+		t.Fatalf("scratch_session_id is empty: %#v", sc1)
+	}
+	wantURI1 := fmt.Sprintf("sidepanel://scratch/%s/notes.md", sess1)
+	if uri1 != wantURI1 {
+		t.Fatalf("scratch_uri = %q, want %q", uri1, wantURI1)
+	}
+	if content1 != initialScratchNote {
+		t.Fatalf("scratch_content = %q, want initial note", content1)
 	}
 
-	// 2. Bind with an explicit workspace.
+	// Verify initial scratch note is readable via resources/read.
+	readInit, err := cs.ReadResource(ctx, &mcp.ReadResourceParams{URI: uri1})
+	if err != nil {
+		t.Fatalf("ReadResource(%s) error = %v", uri1, err)
+	}
+	if len(readInit.Contents) != 1 || readInit.Contents[0].Text != initialScratchNote {
+		t.Fatalf("ReadResource(%s) contents = %#v, want initial note", uri1, readInit.Contents)
+	}
+	if readInit.Contents[0].MIMEType != "text/markdown" {
+		t.Fatalf("MIMEType = %q, want text/markdown", readInit.Contents[0].MIMEType)
+	}
+
+	// 2. Save updated content via UI-gated app_save_scratch and verify via resources/read.
+	updatedContent := "# Draft\n\nUpdated scratchpad content for session 1.\n"
+	saveRes, err := cs.CallTool(ctx, &mcp.CallToolParams{
+		Name: "app_save_scratch",
+		Arguments: map[string]any{
+			"session_id": sess1,
+			"name":       "notes.md",
+			"content":    updatedContent,
+		},
+	})
+	if err != nil {
+		t.Fatalf("CallTool(app_save_scratch) error = %v", err)
+	}
+	if saveRes.IsError {
+		t.Fatalf("app_save_scratch IsError = true, content = %#v", saveRes.Content)
+	}
+	saveSC := saveRes.StructuredContent.(map[string]any)
+	if saveSC["uri"] != uri1 {
+		t.Fatalf("save uri = %#v, want %q", saveSC["uri"], uri1)
+	}
+	fileMeta, ok := saveSC["file"].(map[string]any)
+	if !ok || fileMeta["uri"] != uri1 || fileMeta["session_id"] != sess1 || fileMeta["name"] != "notes.md" {
+		t.Fatalf("save file meta = %#v, want session %q / notes.md", saveSC["file"], sess1)
+	}
+
+	readUpdated, err := cs.ReadResource(ctx, &mcp.ReadResourceParams{URI: uri1})
+	if err != nil {
+		t.Fatalf("ReadResource(%s) after save error = %v", uri1, err)
+	}
+	if len(readUpdated.Contents) != 1 || readUpdated.Contents[0].Text != updatedContent {
+		t.Fatalf("ReadResource(%s) after save = %#v, want %q", uri1, readUpdated.Contents, updatedContent)
+	}
+
+	// 3. Bind with an explicit workspace.
 	boundRes, err := cs.CallTool(ctx, &mcp.CallToolParams{
 		Name:      "open_sidepanel",
 		Arguments: map[string]any{"workspace": ws},
@@ -151,11 +216,12 @@ func TestOpenSidepanelUnboundAndStateless(t *testing.T) {
 		t.Fatalf("CallTool(open_sidepanel bound) IsError = true, content = %#v", boundRes.Content)
 	}
 	boundSC := boundRes.StructuredContent.(map[string]any)
-	if boundSC["needs_workspace"] != false {
-		t.Fatalf("needs_workspace = %#v, want false", boundSC["needs_workspace"])
+	if boundSC["workspace"] == "" {
+		t.Fatalf("bound workspace is empty: %#v", boundSC)
 	}
 
-	// 3. Subsequent empty {} call must STILL be unbound (zero process-global workspace state).
+	// 4. Subsequent empty {} call must still be unbound (zero process-global workspace state)
+	// AND must create a brand-new isolated scratch session unaffected by session 1.
 	res2, err := cs.CallTool(ctx, &mcp.CallToolParams{
 		Name:      "open_sidepanel",
 		Arguments: map[string]any{},
@@ -164,16 +230,118 @@ func TestOpenSidepanelUnboundAndStateless(t *testing.T) {
 		t.Fatalf("second CallTool(open_sidepanel {}) error = %v", err)
 	}
 	sc2 := res2.StructuredContent.(map[string]any)
-	if sc2["workspace"] != "" || sc2["needs_workspace"] != true {
+	if sc2["workspace"] != "" {
 		t.Fatalf("second empty open_sidepanel leaked workspace state: %#v", sc2)
 	}
+	sess2, _ := sc2["scratch_session_id"].(string)
+	uri2, _ := sc2["scratch_uri"].(string)
+	if sess2 == "" || sess2 == sess1 {
+		t.Fatalf("second scratch session ID = %q, want distinct non-empty session from %q", sess2, sess1)
+	}
+	if uri2 == uri1 {
+		t.Fatalf("second scratch URI = %q, want distinct URI from %q", uri2, uri1)
+	}
+
+	read2, err := cs.ReadResource(ctx, &mcp.ReadResourceParams{URI: uri2})
+	if err != nil {
+		t.Fatalf("ReadResource(%s) error = %v", uri2, err)
+	}
+	if len(read2.Contents) != 1 || read2.Contents[0].Text != initialScratchNote {
+		t.Fatalf("session 2 content = %#v, want untouched initial note", read2.Contents)
+	}
+}
+
+func TestAppSaveScratchCapabilitiesAndValidation(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+
+	t.Run("non_ui_client_rejected", func(t *testing.T) {
+		t.Parallel()
+		cs, _, _ := connectTestServer(t, &mcp.ClientCapabilities{})
+
+		openRes, err := cs.CallTool(ctx, &mcp.CallToolParams{
+			Name:      "open_sidepanel",
+			Arguments: map[string]any{},
+		})
+		if err != nil || openRes.IsError {
+			t.Fatalf("open_sidepanel {} failed: err=%v res=%#v", err, openRes)
+		}
+		sc := openRes.StructuredContent.(map[string]any)
+
+		res, err := cs.CallTool(ctx, &mcp.CallToolParams{
+			Name: "app_save_scratch",
+			Arguments: map[string]any{
+				"session_id": sc["scratch_session_id"],
+				"name":       "notes.md",
+				"content":    "blocked",
+			},
+		})
+		if err != nil {
+			t.Fatalf("CallTool(app_save_scratch) protocol error = %v", err)
+		}
+		if !res.IsError {
+			t.Fatalf("app_save_scratch IsError = false for non-UI client, want true")
+		}
+		tc, ok := res.Content[0].(*mcp.TextContent)
+		if !ok || !strings.Contains(tc.Text, mcpui.UIExtensionID) {
+			t.Fatalf("error content = %#v, want message mentioning %s", res.Content[0], mcpui.UIExtensionID)
+		}
+	})
+
+	t.Run("rejects_traversal_and_unknown_session", func(t *testing.T) {
+		t.Parallel()
+		cs, _, _ := connectTestServer(t, uiExtensionsCaps())
+
+		openRes, err := cs.CallTool(ctx, &mcp.CallToolParams{
+			Name:      "open_sidepanel",
+			Arguments: map[string]any{},
+		})
+		if err != nil || openRes.IsError {
+			t.Fatalf("open_sidepanel {} failed: err=%v res=%#v", err, openRes)
+		}
+		sessID := openRes.StructuredContent.(map[string]any)["scratch_session_id"].(string)
+
+		badCases := []struct {
+			name string
+			args map[string]any
+		}{
+			{
+				name: "missing_session",
+				args: map[string]any{"session_id": "", "name": "notes.md", "content": "x"},
+			},
+			{
+				name: "unknown_session",
+				args: map[string]any{"session_id": "nonexistent_session_1234", "name": "notes.md", "content": "x"},
+			},
+			{
+				name: "traversal_filename",
+				args: map[string]any{"session_id": sessID, "name": "../escape.md", "content": "x"},
+			},
+		}
+
+		for _, tc := range badCases {
+			t.Run(tc.name, func(t *testing.T) {
+				res, err := cs.CallTool(ctx, &mcp.CallToolParams{
+					Name:      "app_save_scratch",
+					Arguments: tc.args,
+				})
+				if err != nil {
+					t.Fatalf("CallTool() protocol error = %v", err)
+				}
+				if !res.IsError {
+					t.Fatalf("app_save_scratch(%+v) IsError = false, want true", tc.args)
+				}
+			})
+		}
+	})
 }
 
 func TestConnectWorkspaceBindTokenRendezvous(t *testing.T) {
 	t.Parallel()
 
 	ctx := context.Background()
-	cs, _ := connectTestServer(t, uiExtensionsCaps())
+	cs, _, _ := connectTestServer(t, uiExtensionsCaps())
 	ws := makeSampleWorkspace(t)
 	resolvedWS, err := canonicalWorkspace(ws)
 	if err != nil {
@@ -334,7 +502,7 @@ func TestAppListFilesCapabilitiesAndPathGuard(t *testing.T) {
 	// 1. UI-capable client via Extensions succeeds.
 	t.Run("extensions_capability_succeeds", func(t *testing.T) {
 		t.Parallel()
-		cs, _ := connectTestServer(t, uiExtensionsCaps())
+		cs, _, _ := connectTestServer(t, uiExtensionsCaps())
 
 		res, err := cs.CallTool(ctx, &mcp.CallToolParams{
 			Name: "app_list_files",
@@ -366,7 +534,7 @@ func TestAppListFilesCapabilitiesAndPathGuard(t *testing.T) {
 	// 2. UI-capable client via Experimental succeeds.
 	t.Run("experimental_capability_succeeds", func(t *testing.T) {
 		t.Parallel()
-		cs, _ := connectTestServer(t, uiExperimentalCaps())
+		cs, _, _ := connectTestServer(t, uiExperimentalCaps())
 
 		res, err := cs.CallTool(ctx, &mcp.CallToolParams{
 			Name: "app_list_files",
@@ -390,7 +558,7 @@ func TestAppListFilesCapabilitiesAndPathGuard(t *testing.T) {
 	// 3. Non-UI CLI client is rejected.
 	t.Run("non_ui_client_rejected", func(t *testing.T) {
 		t.Parallel()
-		cs, _ := connectTestServer(t, &mcp.ClientCapabilities{})
+		cs, _, _ := connectTestServer(t, &mcp.ClientCapabilities{})
 
 		res, err := cs.CallTool(ctx, &mcp.CallToolParams{
 			Name: "app_list_files",
@@ -413,7 +581,7 @@ func TestAppListFilesCapabilitiesAndPathGuard(t *testing.T) {
 	// 4. Path traversal and denylist paths are blocked.
 	t.Run("blocks_traversal_and_denylist", func(t *testing.T) {
 		t.Parallel()
-		cs, _ := connectTestServer(t, uiExtensionsCaps())
+		cs, _, _ := connectTestServer(t, uiExtensionsCaps())
 
 		blocked := []struct {
 			name string
@@ -458,7 +626,7 @@ func TestEmptyHomeExecutionAndUIResource(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 
 	ctx := context.Background()
-	cs, _ := connectTestServer(t, uiExtensionsCaps())
+	cs, _, _ := connectTestServer(t, uiExtensionsCaps())
 	ws := makeSampleWorkspace(t)
 
 	// Verify UI resource serves embedded app.html with MCP Apps MIME type.

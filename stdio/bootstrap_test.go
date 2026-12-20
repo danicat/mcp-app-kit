@@ -469,3 +469,90 @@ func TestParse_Subcommand(t *testing.T) {
 		}
 	})
 }
+
+func TestParse_UnderscoreDataDirFlags(t *testing.T) {
+	t.Parallel()
+
+	flagPath := filepath.Join("tmp", "underscore-flag")
+	envPath := filepath.Join("tmp", "from-env")
+
+	t.Run("accepts all --data_dir and -data_dir forms with precedence over PLUGIN_DATA", func(t *testing.T) {
+		t.Parallel()
+
+		cases := []struct {
+			name string
+			args []string
+			env  string
+		}{
+			{name: "--data_dir space", args: []string{"--data_dir", flagPath}, env: envPath},
+			{name: "--data_dir equals", args: []string{"--data_dir=" + flagPath}, env: "${PLUGIN_DATA}"},
+			{name: "-data_dir space", args: []string{"-data_dir", flagPath}, env: envPath},
+			{name: "-data_dir equals", args: []string{"-data_dir=" + flagPath}, env: "${PLUGIN_DATA}"},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+
+				var stdout, stderr bytes.Buffer
+				rt, err := Parse(Config{
+					Args:   tc.args,
+					Getenv: fakeEnv(map[string]string{"PLUGIN_DATA": tc.env}),
+					Stdout: &stdout,
+					Stderr: &stderr,
+				})
+				if err != nil {
+					t.Fatalf("Parse(%v) failed: %v", tc.args, err)
+				}
+				if rt.DataDir != filepath.Clean(flagPath) {
+					t.Fatalf("DataDir = %q, want %q", rt.DataDir, filepath.Clean(flagPath))
+				}
+			})
+		}
+	})
+
+	t.Run("rejects missing or empty --data_dir and -data_dir values", func(t *testing.T) {
+		t.Parallel()
+
+		for _, args := range [][]string{
+			{"--data_dir"},
+			{"--data_dir="},
+			{"--data_dir", "   "},
+			{"-data_dir"},
+			{"-data_dir="},
+			{"-data_dir", "   "},
+		} {
+			var stdout, stderr bytes.Buffer
+			if _, err := Parse(Config{
+				Args:   args,
+				Getenv: fakeEnv(nil),
+				Stdout: &stdout,
+				Stderr: &stderr,
+			}); err == nil {
+				t.Errorf("Parse(%v) succeeded, want error", args)
+			}
+		}
+	})
+
+	t.Run("rejects unexpanded placeholders in --data_dir and -data_dir", func(t *testing.T) {
+		t.Parallel()
+
+		for _, args := range [][]string{
+			{"--data_dir", "${PLUGIN_DATA}"},
+			{"--data_dir=${PLUGIN_DATA}/state"},
+			{"-data_dir", "${PLUGIN_DATA}"},
+			{"-data_dir=${PLUGIN_DATA}/state"},
+		} {
+			var stdout, stderr bytes.Buffer
+			_, err := Parse(Config{
+				Args:   args,
+				Getenv: fakeEnv(nil),
+				Stdout: &stdout,
+				Stderr: &stderr,
+			})
+			if !errors.Is(err, ErrUnexpandedPlaceholder) {
+				t.Errorf("Parse(%v) err = %v, want ErrUnexpandedPlaceholder", args, err)
+			}
+		}
+	})
+}

@@ -244,6 +244,8 @@ describe("settings-dialog", () => {
       },
     });
 
+    assert.equal(handle.element.className, "kit-settings-host");
+    assert.equal(handle.shadowRoot, null);
     assert.equal(dialog.getAttribute("closedby"), "any");
     assert.equal(dialog.getAttribute("aria-labelledby"), "settings-heading");
     assert.equal(openCalls, 0);
@@ -298,6 +300,15 @@ describe("settings-dialog", () => {
       /Layer 1|Read-Only|mode 0600|never stored through this UI/i,
     );
 
+    // setAuthStatus updates the card while preserving onConfigure callback
+    const updatedCard = handle.setAuthStatus({
+      configured: true,
+      backend: "gemini_api",
+      envPath: "/tmp/example/.env",
+    });
+    assert.ok(updatedCard);
+    assert.match(textNodes.join(" "), /API Key/);
+
     // Standalone renderAIAuthCard smoke check
     const standalone = renderAIAuthCard(
       { configured: false, backend: "none", envPath: "/tmp/example/.env" },
@@ -311,5 +322,93 @@ describe("settings-dialog", () => {
 
     handle.destroy();
     assert.equal(keyListeners.length, 0);
+  });
+
+  it("mounts modal shell and AI card inside open Shadow DOM with <slot> for custom body and theme sync", () => {
+    const dialog = createFakeDialog();
+
+    const makeEl = (tag: string): Record<string, unknown> => {
+      if (tag === "dialog") {
+        return dialog as unknown as Record<string, unknown>;
+      }
+      const attrs = new Map<string, string>();
+      const children: unknown[] = [];
+      const el: Record<string, unknown> = {
+        tagName: tag,
+        id: "",
+        className: "",
+        type: "",
+        textContent: "",
+        parentNode: null,
+        children,
+        shadowRoot: null,
+        setAttribute(k: string, v: string) {
+          attrs.set(k, v);
+        },
+        getAttribute(k: string) {
+          return attrs.get(k) ?? null;
+        },
+        removeAttribute(k: string) {
+          attrs.delete(k);
+        },
+        appendChild(child: Record<string, unknown>) {
+          child.parentNode = el;
+          children.push(child);
+          return child;
+        },
+        replaceChild(next: Record<string, unknown>, prev: Record<string, unknown>) {
+          const idx = children.indexOf(prev);
+          if (idx >= 0) {
+            next.parentNode = el;
+            children[idx] = next;
+          }
+        },
+        addEventListener() {},
+        remove() {},
+        attachShadow(init: { mode: string }) {
+          assert.equal(init.mode, "open");
+          const sr = makeEl("#shadow-root");
+          el.shadowRoot = sr;
+          return sr;
+        },
+      };
+      return el;
+    };
+
+    const docEl = makeEl("html");
+    (docEl.setAttribute as (k: string, v: string) => void)("data-theme", "dark");
+
+    const fakeDoc = {
+      documentElement: docEl,
+      body: makeEl("body"),
+      createElement: (tag: string) => makeEl(tag),
+      createElementNS: (_ns: string, tag: string) => makeEl(tag),
+    } as unknown as Document;
+
+    const handle = createSettingsDialog({
+      title: "Preferences",
+      document: fakeDoc,
+      bindShortcut: false,
+    });
+
+    assert.ok(handle.shadowRoot, "settings dialog should attach open Shadow Root");
+    assert.equal(handle.element.getAttribute("data-theme"), "dark");
+
+    const shadowChildren = (handle.shadowRoot as unknown as { children: Record<string, unknown>[] }).children;
+    const styleEl = shadowChildren.find((c) => c.tagName === "style");
+    assert.ok(styleEl);
+    const css = String(styleEl.textContent);
+    assert.match(css, /position:\s*fixed;/);
+    assert.match(css, /inset:\s*0;/);
+    assert.match(css, /margin:\s*auto;/);
+    assert.doesNotMatch(css, /@layer\s+kit/);
+    assert.ok(shadowChildren.includes(dialog as unknown as Record<string, unknown>));
+
+    // Custom body container lives in light DOM on host so it projects into <slot>
+    const hostChildren = (handle.element as unknown as { children: unknown[] }).children;
+    assert.ok(hostChildren.includes(handle.body));
+    assert.equal(handle.body.className, "kit-settings-custom-body");
+
+    handle.destroy();
   });
 });

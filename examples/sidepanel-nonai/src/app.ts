@@ -15,23 +15,25 @@
 import { App } from "@modelcontextprotocol/ext-apps";
 import {
   applyTheme,
-  BindAbortedError,
   connectAndBindTheme,
-  createConnectWorkspaceView,
   createSettingsDialog,
-  formatConnectMessage,
+  createWorkspaceBindControl,
+  formatUnboundEnvelope,
   generateBindToken,
-  waitForBindToken,
   type BindWaitBurstResult,
   type BoundWorkspacePayload,
-  type ConnectWorkspaceViewHandle,
   type ThemeMode,
+  type WorkspaceBindControlHandle,
 } from "@danicat/mcp-app-kit-ui";
 
 const APP_NAME = "Sidepanel Example";
-const APP_VERSION = "0.1.0";
+const APP_VERSION = "0.2.0";
 const ENTRYPOINT_TOOL = "open_sidepanel";
 const RESOURCE_URI = "ui://sidepanel-nonai-example/app.html";
+const DEFAULT_SCRATCH_FILE = "notes.md";
+const DEFAULT_SCRATCH_URI = "sidepanel://scratch/local/notes.md";
+const DEFAULT_SCRATCH_CONTENT =
+  "# Scratchpad\n\nStart drafting notes here — no workspace binding required.\n\nClick **Bind to Workspace** in the header whenever you want to browse files in a repository.\n";
 
 interface FileEntry {
   name: string;
@@ -50,11 +52,25 @@ interface WorktreeInfo {
 
 interface WorkspacePayload extends BoundWorkspacePayload {
   workspace: string;
-  needs_workspace?: boolean;
   target?: string;
   worktree?: WorktreeInfo;
   files?: FileEntry[];
   status?: string;
+  scratch_session_id?: string;
+  scratch_file?: string;
+  scratch_uri?: string;
+  scratch_content?: string;
+}
+
+interface SaveScratchPayload {
+  uri?: string;
+  file?: {
+    session_id?: string;
+    name?: string;
+    uri?: string;
+    mime_type?: string;
+    size?: number;
+  };
 }
 
 interface ListFilesPayload {
@@ -72,6 +88,11 @@ interface AppState {
   selectedPath: string;
   filterQuery: string;
   includeHidden: boolean;
+  scratchSessionId: string;
+  scratchFile: string;
+  scratchUri: string;
+  scratchDirty: boolean;
+  scratchSaving: boolean;
   hostTheme: ThemeMode;
   themeOverride: "host" | ThemeMode;
   canSendMessage: boolean;
@@ -86,6 +107,11 @@ const state: AppState = {
   selectedPath: "",
   filterQuery: "",
   includeHidden: false,
+  scratchSessionId: "",
+  scratchFile: DEFAULT_SCRATCH_FILE,
+  scratchUri: DEFAULT_SCRATCH_URI,
+  scratchDirty: false,
+  scratchSaving: false,
   hostTheme: "light",
   themeOverride: "host",
   canSendMessage: false,
@@ -100,18 +126,29 @@ function requireEl<T extends HTMLElement>(id: string): T {
   return el as T;
 }
 
-// Zone 1, 2, 3, 4 DOM refs
+// Shell & Zone 1, 2, 3, 4 DOM refs
+const appShellEl = requireEl<HTMLDivElement>("app-shell");
 const workspaceTitleEl = requireEl<HTMLSpanElement>("workspace-title");
-const worktreeIndicatorEl = requireEl<HTMLDivElement>("worktree-indicator");
-const worktreeBtnEl = requireEl<HTMLButtonElement>("worktree-btn");
-const worktreeTooltipEl = requireEl<HTMLDivElement>("worktree-tooltip");
+const bindControlMountEl = requireEl<HTMLDivElement>("bind-control-mount");
 const refreshBtnEl = requireEl<HTMLButtonElement>("refresh-btn");
 const settingsBtnEl = requireEl<HTMLButtonElement>("settings-btn");
 
+const scratchStripEl = requireEl<HTMLDivElement>("scratch-strip");
+const scratchUriPillEl = requireEl<HTMLSpanElement>("scratch-uri-pill");
+const scratchUriTextEl = requireEl<HTMLSpanElement>("scratch-uri-text");
+const scratchStatePillEl = requireEl<HTMLSpanElement>("scratch-state-pill");
+
+const boundStripEl = requireEl<HTMLDivElement>("bound-strip");
 const filterInputEl = requireEl<HTMLInputElement>("filter-input");
 const fileCountPillEl = requireEl<HTMLSpanElement>("file-count-pill");
 
-const unboundMountEl = requireEl<HTMLDivElement>("unbound-mount");
+const scratchViewEl = requireEl<HTMLElement>("scratch-view");
+const scratchFileTitleEl = requireEl<HTMLHeadingElement>("scratch-file-title");
+const scratchSaveBtnEl = requireEl<HTMLButtonElement>("scratch-save-btn");
+const scratchStatusEl = requireEl<HTMLDivElement>("scratch-status");
+const scratchEditorEl = requireEl<HTMLTextAreaElement>("scratch-editor");
+const scratchStatsEl = requireEl<HTMLSpanElement>("scratch-stats");
+
 const boundViewEl = requireEl<HTMLElement>("bound-view");
 const currentPathEl = requireEl<HTMLSpanElement>("current-path");
 const upBtnEl = requireEl<HTMLButtonElement>("up-btn");
@@ -125,6 +162,9 @@ const dockSendBtnEl = requireEl<HTMLButtonElement>("dock-send-btn");
 const dockNoteEl = requireEl<HTMLInputElement>("dock-note");
 const dockFeedbackEl = requireEl<HTMLDivElement>("dock-feedback");
 
+// Pre-populate scratchpad immediately so {} and standalone renders are usable on frame 1
+scratchEditorEl.value = DEFAULT_SCRATCH_CONTENT;
+
 // MCP Apps SDK client
 const app = new App({ name: APP_NAME, version: APP_VERSION }, {});
 const inHostIframe =
@@ -132,8 +172,207 @@ const inHostIframe =
   window.parent !== undefined &&
   window.parent !== window;
 
-// Native Settings <dialog closedby="any"> from @danicat/mcp-app-kit-ui
-const settingsDialog = createSettingsDialog({ title: "Settings" });
+// Helpers
+function extractToolText(content: unknown): string {
+  if (!Array.isArray(content)) {
+    return "";
+  }
+  for (const item of content) {
+    if (
+      item &&
+      typeof item === "object" &&
+      "type" in item &&
+      item.type === "text" &&
+      "text" in item &&
+      typeof item.text === "string"
+    ) {
+      return item.text;
+    }
+  }
+  return "";
+}
+
+function basenameOfPath(workspacePath: string): string {
+  const trimmed = workspacePath.replace(/[\\/]+$/, "");
+  if (!trimmed) return APP_NAME;
+  const parts = trimmed.split(/[\\/]/);
+  return parts[parts.length - 1] || trimmed;
+}
+
+function formatBytes(bytes: number): string {
+  if (typeof bytes !== "number" || bytes < 0) return "";
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function updateScratchStats(): void {
+  const text = scratchEditorEl.value;
+  const words = text.trim() ? text.trim().split(/\s+/).length : 0;
+  const chars = text.length;
+  scratchStatsEl.textContent = `${words} word${words === 1 ? "" : "s"} · ${chars} char${chars === 1 ? "" : "s"}`;
+}
+
+function formatDockEnvelope(contextType: string): string {
+  const note = dockNoteEl.value.trim();
+  if (!state.workspace) {
+    return formatUnboundEnvelope(
+      note || `Review scratchpad notes (${state.scratchFile}).`,
+      {
+        appName: APP_NAME,
+        contextType,
+        mode: "scratch-resource",
+        resourceUri: state.scratchUri,
+        context: state.scratchSessionId
+          ? `scratch_session=${state.scratchSessionId}`
+          : undefined,
+      },
+    );
+  }
+
+  const lines: string[] = [`[${APP_NAME} · ${contextType}]`];
+  if (note) {
+    lines.push(note);
+  }
+  if (state.selectedPath) {
+    lines.push(`File: ${state.selectedPath}`);
+  } else if (state.relPath && state.relPath !== ".") {
+    lines.push(`File: ${state.relPath}`);
+  }
+  if (state.worktree.kind === "linked" && state.worktree.branch) {
+    lines.push(`Worktree: ${state.worktree.branch} (linked)`);
+  }
+  lines.push(`Resource: ${RESOURCE_URI}`);
+  lines.push(`Context: workspace=${state.workspace}`);
+  return lines.join("\n");
+}
+
+function setScratchStatus(tone: "info" | "success" | "error" | "", text: string): void {
+  if (!text) {
+    scratchStatusEl.hidden = true;
+    scratchStatusEl.textContent = "";
+    return;
+  }
+  scratchStatusEl.className = `kit-status kit-status-${tone || "info"}`;
+  scratchStatusEl.textContent = text;
+  scratchStatusEl.hidden = false;
+}
+
+function setDockFeedback(tone: "info" | "success" | "error" | "", text: string): void {
+  if (!text) {
+    dockFeedbackEl.hidden = true;
+    dockFeedbackEl.textContent = "";
+    return;
+  }
+  dockFeedbackEl.className = `kit-status kit-status-${tone || "info"}`;
+  dockFeedbackEl.textContent = text;
+  dockFeedbackEl.hidden = false;
+}
+
+function setStageError(text: string): void {
+  if (!text) {
+    stageStatusEl.hidden = true;
+    stageStatusEl.textContent = "";
+    return;
+  }
+  stageStatusEl.textContent = text;
+  stageStatusEl.hidden = false;
+}
+
+function createEntryIcon(isDir: boolean): SVGSVGElement {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("width", "18");
+  svg.setAttribute("height", "18");
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("stroke", "currentColor");
+  svg.setAttribute("stroke-width", "1.75");
+  svg.setAttribute("stroke-linecap", "round");
+  svg.setAttribute("stroke-linejoin", "round");
+  svg.setAttribute("aria-hidden", "true");
+  svg.setAttribute("class", "kit-icon");
+
+  if (isDir) {
+    const p = document.createElementNS(ns, "path");
+    p.setAttribute(
+      "d",
+      "M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z",
+    );
+    svg.appendChild(p);
+  } else {
+    const p = document.createElementNS(ns, "path");
+    p.setAttribute("d", "M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z");
+    const poly = document.createElementNS(ns, "polyline");
+    poly.setAttribute("points", "14 2 14 8 20 8");
+    svg.appendChild(p);
+    svg.appendChild(poly);
+  }
+  return svg;
+}
+
+// App-only wait tool bridge for Zone 1 Bind to Workspace handshake
+async function callWaitBindTool(
+  params: { bind_token: string; timeout_ms: number },
+  signal: AbortSignal,
+): Promise<BindWaitBurstResult<WorkspacePayload>> {
+  const res = await app.callServerTool(
+    {
+      name: "app_wait_bind",
+      arguments: {
+        bind_token: params.bind_token,
+        timeout_ms: params.timeout_ms,
+      },
+    },
+    { signal },
+  );
+  if (res.isError) {
+    return {
+      status: "error",
+      message: extractToolText(res.content) || "Workspace connection failed.",
+    };
+  }
+  const sc = res.structuredContent as WorkspacePayload | undefined;
+  if (sc && sc.status === "bound" && sc.workspace) {
+    return { status: "bound", payload: sc };
+  }
+  return { status: "pending" };
+}
+
+// Zone 1 VS Code-style non-mandatory Workspace Bind Control (v0.2.0)
+const bindControl: WorkspaceBindControlHandle<WorkspacePayload> =
+  createWorkspaceBindControl<WorkspacePayload>({
+    appName: APP_NAME,
+    entrypointTool: ENTRYPOINT_TOOL,
+    canSendMessage: state.canSendMessage,
+    unboundMode: "scratch-resource",
+    lockTarget: appShellEl,
+    overlayParent: document.body,
+    allowRebind: true,
+    generateToken: () => generateBindToken(),
+    sendMessage: async (text) =>
+      app.sendMessage({
+        role: "user",
+        content: [{ type: "text", text }],
+      }),
+    callWaitTool: callWaitBindTool,
+    onBound: (payload) => {
+      applyBoundPayload(payload);
+    },
+  });
+bindControlMountEl.appendChild(bindControl.element);
+if (bindControl.overlay.parentNode !== document.body) {
+  document.body.appendChild(bindControl.overlay);
+}
+
+// Shadow-DOM Native Settings <dialog closedby="any"> from @danicat/mcp-app-kit-ui
+const settingsDialog = createSettingsDialog({
+  title: "Settings",
+  mountParent: document.body,
+});
+if (settingsDialog.element.parentNode !== document.body) {
+  document.body.appendChild(settingsDialog.element);
+}
 settingsBtnEl.addEventListener("click", () => {
   settingsDialog.open();
 });
@@ -147,11 +386,11 @@ wsCardHeader.className = "kit-settings-card-header";
 
 const wsCardTitle = document.createElement("h3");
 wsCardTitle.className = "kit-settings-card-title";
-wsCardTitle.textContent = "Workspace Connection";
+wsCardTitle.textContent = "Workspace & Scratchpad";
 
 const settingsWsPillEl = document.createElement("span");
-settingsWsPillEl.className = "kit-pill kit-pill-warning";
-settingsWsPillEl.textContent = "Unbound";
+settingsWsPillEl.className = "kit-pill kit-pill-success";
+settingsWsPillEl.textContent = "Scratchpad";
 
 wsCardHeader.appendChild(wsCardTitle);
 wsCardHeader.appendChild(settingsWsPillEl);
@@ -159,36 +398,30 @@ wsCard.appendChild(wsCardHeader);
 
 const settingsWsDetailEl = document.createElement("p");
 settingsWsDetailEl.className = "kit-settings-card-detail";
-settingsWsDetailEl.textContent = "Not connected to a workspace yet.";
+settingsWsDetailEl.textContent =
+  "Working in an isolated scratchpad session. Bind to a workspace anytime to browse repository files.";
 wsCard.appendChild(settingsWsDetailEl);
 
 const settingsWsPathEl = document.createElement("code");
 settingsWsPathEl.className = "kit-code";
-settingsWsPathEl.hidden = true;
+settingsWsPathEl.textContent = state.scratchUri;
 wsCard.appendChild(settingsWsPathEl);
-
-const settingsWsStatusEl = document.createElement("div");
-settingsWsStatusEl.className = "kit-status kit-status-error";
-settingsWsStatusEl.setAttribute("role", "status");
-settingsWsStatusEl.hidden = true;
-wsCard.appendChild(settingsWsStatusEl);
 
 const wsCardActions = document.createElement("div");
 wsCardActions.className = "kit-settings-card-actions";
 
-const settingsReconnectBtnEl = document.createElement("button");
-settingsReconnectBtnEl.type = "button";
-settingsReconnectBtnEl.className = "kit-btn";
-settingsReconnectBtnEl.textContent = "Reconnect Workspace";
-settingsReconnectBtnEl.hidden = true;
+const settingsBindBtnEl = document.createElement("button");
+settingsBindBtnEl.type = "button";
+settingsBindBtnEl.className = "kit-btn kit-btn-primary";
+settingsBindBtnEl.textContent = "Bind to Workspace";
 
 const settingsDisconnectBtnEl = document.createElement("button");
 settingsDisconnectBtnEl.type = "button";
 settingsDisconnectBtnEl.className = "kit-btn";
-settingsDisconnectBtnEl.textContent = "Disconnect Workspace";
+settingsDisconnectBtnEl.textContent = "Return to Scratchpad";
 settingsDisconnectBtnEl.hidden = true;
 
-wsCardActions.appendChild(settingsReconnectBtnEl);
+wsCardActions.appendChild(settingsBindBtnEl);
 wsCardActions.appendChild(settingsDisconnectBtnEl);
 wsCard.appendChild(wsCardActions);
 settingsDialog.body.appendChild(wsCard);
@@ -240,222 +473,55 @@ themeField.appendChild(settingsThemeSelectEl);
 displayCard.appendChild(themeField);
 settingsDialog.body.appendChild(displayCard);
 
-// Tooltip hover & focus visibility
-function showWorktreeTooltip(): void {
-  worktreeTooltipEl.hidden = false;
-}
-
-function hideWorktreeTooltip(): void {
-  worktreeTooltipEl.hidden = true;
-}
-
-worktreeBtnEl.addEventListener("mouseenter", showWorktreeTooltip);
-worktreeBtnEl.addEventListener("mouseleave", hideWorktreeTooltip);
-worktreeBtnEl.addEventListener("focus", showWorktreeTooltip);
-worktreeBtnEl.addEventListener("blur", hideWorktreeTooltip);
-
-// Helpers
-function extractToolText(content: unknown): string {
-  if (!Array.isArray(content)) {
-    return "";
-  }
-  for (const item of content) {
-    if (
-      item &&
-      typeof item === "object" &&
-      "type" in item &&
-      item.type === "text" &&
-      "text" in item &&
-      typeof item.text === "string"
-    ) {
-      return item.text;
-    }
-  }
-  return "";
-}
-
-function formatBytes(bytes: number): string {
-  if (typeof bytes !== "number" || bytes < 0) return "";
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
-
-function formatDockEnvelope(contextType: string): string {
-  const lines: string[] = [`[${APP_NAME} · ${contextType}]`];
-  const note = dockNoteEl.value.trim();
-  if (note) {
-    lines.push(note);
-  }
-  if (state.selectedPath) {
-    lines.push(`File: ${state.selectedPath}`);
-  } else if (state.relPath && state.relPath !== ".") {
-    lines.push(`File: ${state.relPath}`);
-  }
-  if (state.worktree.kind === "linked" && state.worktree.branch) {
-    lines.push(`Worktree: ${state.worktree.branch} (linked)`);
-  }
-  lines.push(`Resource: ${RESOURCE_URI}`);
-  if (state.workspace) {
-    lines.push(`Context: workspace=${state.workspace}`);
-  }
-  return lines.join("\n");
-}
-
-function setDockFeedback(tone: "info" | "success" | "error" | "", text: string): void {
-  if (!text) {
-    dockFeedbackEl.hidden = true;
-    dockFeedbackEl.textContent = "";
-    return;
-  }
-  dockFeedbackEl.className = `kit-status kit-status-${tone || "info"}`;
-  dockFeedbackEl.textContent = text;
-  dockFeedbackEl.hidden = false;
-}
-
-function setStageError(text: string): void {
-  if (!text) {
-    stageStatusEl.hidden = true;
-    stageStatusEl.textContent = "";
-    return;
-  }
-  stageStatusEl.textContent = text;
-  stageStatusEl.hidden = false;
-}
-
-function setSettingsWsError(text: string): void {
-  if (!text) {
-    settingsWsStatusEl.hidden = true;
-    settingsWsStatusEl.textContent = "";
-    return;
-  }
-  settingsWsStatusEl.textContent = text;
-  settingsWsStatusEl.hidden = false;
-}
-
-function createEntryIcon(isDir: boolean): SVGSVGElement {
-  const ns = "http://www.w3.org/2000/svg";
-  const svg = document.createElementNS(ns, "svg");
-  svg.setAttribute("viewBox", "0 0 24 24");
-  svg.setAttribute("width", "18");
-  svg.setAttribute("height", "18");
-  svg.setAttribute("fill", "none");
-  svg.setAttribute("stroke", "currentColor");
-  svg.setAttribute("stroke-width", "1.75");
-  svg.setAttribute("stroke-linecap", "round");
-  svg.setAttribute("stroke-linejoin", "round");
-  svg.setAttribute("aria-hidden", "true");
-  svg.setAttribute("class", "kit-icon");
-
-  if (isDir) {
-    const p = document.createElementNS(ns, "path");
-    p.setAttribute(
-      "d",
-      "M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z",
-    );
-    svg.appendChild(p);
-  } else {
-    const p = document.createElementNS(ns, "path");
-    p.setAttribute("d", "M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z");
-    const poly = document.createElementNS(ns, "polyline");
-    poly.setAttribute("points", "14 2 14 8 20 8");
-    svg.appendChild(p);
-    svg.appendChild(poly);
-  }
-  return svg;
-}
-
-// App-only wait tool bridge for Connect Workspace & Reconnect
-async function callWaitBindTool(
-  params: { bind_token: string; timeout_ms: number },
-  signal: AbortSignal,
-): Promise<BindWaitBurstResult<WorkspacePayload>> {
-  const res = await app.callServerTool(
-    {
-      name: "app_wait_bind",
-      arguments: {
-        bind_token: params.bind_token,
-        timeout_ms: params.timeout_ms,
-      },
-    },
-    { signal },
-  );
-  if (res.isError) {
-    return {
-      status: "error",
-      message: extractToolText(res.content) || "Workspace connection failed.",
-    };
-  }
-  const sc = res.structuredContent as WorkspacePayload | undefined;
-  if (sc && sc.status === "bound" && sc.workspace) {
-    return { status: "bound", payload: sc };
-  }
-  return { status: "pending" };
-}
-
-// Zone 3 Unbound Connect Workspace view via @danicat/mcp-app-kit-ui
-let connectView: ConnectWorkspaceViewHandle<WorkspacePayload> | null = null;
-let reconnectAbort: AbortController | null = null;
-
-function mountConnectView(): void {
-  connectView?.destroy();
-  unboundMountEl.textContent = "";
-  connectView = createConnectWorkspaceView<WorkspacePayload>({
-    appName: APP_NAME,
-    entrypointTool: ENTRYPOINT_TOOL,
-    canSendMessage: state.canSendMessage,
-    generateToken: () => generateBindToken(),
-    sendMessage: async (text) =>
-      app.sendMessage({
-        role: "user",
-        content: [{ type: "text", text }],
-      }),
-    callWaitTool: callWaitBindTool,
-    onBound: (payload) => {
-      applyBoundPayload(payload);
-    },
-  });
-  unboundMountEl.appendChild(connectView.element);
-}
-
 // Render UI
 function render(): void {
   const isBound = Boolean(state.workspace);
-  unboundMountEl.hidden = isBound;
+
+  refreshBtnEl.hidden = !isBound;
+  scratchStripEl.hidden = isBound;
+  boundStripEl.hidden = !isBound;
+  scratchViewEl.hidden = isBound;
   boundViewEl.hidden = !isBound;
-  refreshBtnEl.disabled = !isBound;
-  filterInputEl.disabled = !isBound;
-  dockNoteEl.disabled = !isBound;
+
+  dockAttachBtnEl.disabled = !state.canUpdateContext;
+  dockSendBtnEl.disabled = !state.canSendMessage;
 
   if (!isBound) {
     workspaceTitleEl.textContent = APP_NAME;
-    worktreeIndicatorEl.hidden = true;
-    fileCountPillEl.textContent = "Unbound";
-    fileCountPillEl.className = "kit-pill kit-pill-neutral";
+    scratchFileTitleEl.textContent = state.scratchFile;
+    scratchUriTextEl.textContent = state.scratchUri;
+    scratchUriPillEl.title = state.scratchUri;
 
-    dockTargetEl.textContent = "Connect a workspace to browse files";
-    dockAttachBtnEl.disabled = true;
-    dockSendBtnEl.disabled = true;
+    if (state.scratchSaving) {
+      scratchStatePillEl.textContent = "Saving...";
+      scratchStatePillEl.className = "kit-pill kit-pill-neutral";
+      scratchSaveBtnEl.disabled = true;
+    } else if (state.scratchDirty) {
+      scratchStatePillEl.textContent = "Unsaved";
+      scratchStatePillEl.className = "kit-pill kit-pill-warning";
+      scratchSaveBtnEl.disabled = false;
+    } else {
+      scratchStatePillEl.textContent = "Scratchpad";
+      scratchStatePillEl.className = "kit-pill kit-pill-success";
+      scratchSaveBtnEl.disabled = false;
+    }
 
-    settingsWsPillEl.textContent = "Unbound";
-    settingsWsPillEl.className = "kit-pill kit-pill-warning";
-    settingsWsDetailEl.textContent = "Not connected to a workspace yet.";
-    settingsWsPathEl.hidden = true;
-    settingsReconnectBtnEl.hidden = true;
+    updateScratchStats();
+    dockTargetEl.textContent = state.scratchUri;
+
+    settingsWsPillEl.textContent = "Scratchpad";
+    settingsWsPillEl.className = "kit-pill kit-pill-success";
+    settingsWsDetailEl.textContent =
+      "Editing an isolated session scratchpad. Bind to a workspace anytime to browse repository files.";
+    settingsWsPathEl.textContent = state.scratchUri;
+    settingsBindBtnEl.textContent = "Bind to Workspace";
+    settingsBindBtnEl.disabled = !state.canSendMessage;
     settingsDisconnectBtnEl.hidden = true;
     return;
   }
 
-  const parts = state.workspace.replace(/[\\/]+$/, "").split(/[\\/]/);
-  const baseName = parts[parts.length - 1] || state.workspace;
+  const baseName = basenameOfPath(state.workspace);
   workspaceTitleEl.textContent = state.worktree.repo_name || baseName;
-
-  const isLinked = state.worktree.kind === "linked";
-  worktreeIndicatorEl.hidden = !isLinked;
-  if (isLinked) {
-    const branch = state.worktree.branch || "detached";
-    worktreeTooltipEl.textContent = `Linked worktree: ${branch}`;
-  }
 
   currentPathEl.textContent = state.relPath === "." ? "/" : `/${state.relPath}`;
   upBtnEl.hidden = state.relPath === ".";
@@ -512,9 +578,8 @@ function render(): void {
     : state.relPath === "."
       ? "Workspace root"
       : state.relPath;
-  dockAttachBtnEl.disabled = !state.canUpdateContext;
-  dockSendBtnEl.disabled = !state.canSendMessage;
 
+  const isLinked = state.worktree.kind === "linked";
   settingsWsPillEl.textContent = isLinked ? "Linked worktree" : "Connected";
   settingsWsPillEl.className = "kit-pill kit-pill-success";
   if (isLinked) {
@@ -525,22 +590,30 @@ function render(): void {
     settingsWsDetailEl.textContent = "Connected to local workspace folder.";
   }
   settingsWsPathEl.textContent = state.workspace;
-  settingsWsPathEl.hidden = false;
-  settingsReconnectBtnEl.hidden = !state.canSendMessage;
+  settingsBindBtnEl.textContent = "Switch Workspace";
+  settingsBindBtnEl.disabled = !state.canSendMessage;
   settingsDisconnectBtnEl.hidden = false;
 }
 
 function applyBoundPayload(payload: WorkspacePayload): void {
   if (!payload.workspace) return;
-  reconnectAbort?.abort();
-  reconnectAbort = null;
   setStageError("");
-  setSettingsWsError("");
+  setScratchStatus("", "");
 
   state.workspace = payload.workspace;
   state.worktree = payload.worktree ?? { kind: "none" };
   state.relPath = ".";
   state.selectedPath = payload.target ?? "";
+
+  const repoName = state.worktree.repo_name || basenameOfPath(state.workspace);
+  bindControl.setState({
+    bound: true,
+    workspace: state.workspace,
+    repoName,
+    branch: state.worktree.branch,
+    isLinkedWorktree: state.worktree.kind === "linked",
+  });
+
   if (Array.isArray(payload.files)) {
     state.entries = payload.files;
     render();
@@ -550,19 +623,82 @@ function applyBoundPayload(payload: WorkspacePayload): void {
   }
 }
 
+function applyScratchPayload(payload: WorkspacePayload): void {
+  state.workspace = "";
+  state.relPath = ".";
+  state.entries = [];
+  state.selectedPath = "";
+  state.scratchSessionId = payload.scratch_session_id ?? "";
+  state.scratchFile = payload.scratch_file || DEFAULT_SCRATCH_FILE;
+  state.scratchUri = payload.scratch_uri || DEFAULT_SCRATCH_URI;
+  if (typeof payload.scratch_content === "string") {
+    scratchEditorEl.value = payload.scratch_content;
+  }
+  state.scratchDirty = false;
+  setScratchStatus("", "");
+  setStageError("");
+  bindControl.setState({ bound: false });
+  render();
+}
+
 function handleToolResult(params: { structuredContent?: unknown }): void {
   const sc = params.structuredContent as WorkspacePayload | undefined;
   if (!sc || typeof sc !== "object") return;
-  if (sc.workspace && !sc.needs_workspace) {
-    if (connectView && connectView.getState() !== "bound") {
-      connectView.notifyExternalBound(sc);
+  if (sc.workspace) {
+    if (bindControl.isBinding() || !bindControl.getState().bound) {
+      bindControl.notifyExternalBound(sc);
     } else {
       applyBoundPayload(sc);
     }
-  } else if (sc.needs_workspace) {
-    state.workspace = "";
-    state.entries = [];
-    mountConnectView();
+  } else if (sc.scratch_session_id || sc.scratch_uri) {
+    applyScratchPayload(sc);
+  }
+}
+
+async function saveScratch(): Promise<void> {
+  if (state.scratchSaving) return;
+  setScratchStatus("", "");
+
+  if (!state.scratchSessionId) {
+    state.scratchDirty = false;
+    setScratchStatus(
+      "info",
+      "Updated local preview buffer. Open via an MCP host to persist to an isolated scratch resource.",
+    );
+    render();
+    return;
+  }
+
+  state.scratchSaving = true;
+  render();
+  try {
+    const res = await app.callServerTool({
+      name: "app_save_scratch",
+      arguments: {
+        session_id: state.scratchSessionId,
+        name: state.scratchFile,
+        content: scratchEditorEl.value,
+      },
+    });
+    if (res.isError) {
+      setScratchStatus(
+        "error",
+        extractToolText(res.content) || "Could not save scratchpad file.",
+      );
+      return;
+    }
+    const sc = res.structuredContent as SaveScratchPayload | undefined;
+    const savedUri = sc?.uri || sc?.file?.uri || state.scratchUri;
+    state.scratchUri = savedUri;
+    state.scratchDirty = false;
+    setScratchStatus("success", `Saved ${savedUri}`);
+  } catch (err) {
+    setScratchStatus(
+      "error",
+      err instanceof Error ? err.message : "Could not save scratchpad file.",
+    );
+  } finally {
+    state.scratchSaving = false;
     render();
   }
 }
@@ -598,7 +734,25 @@ async function loadDirectory(relPath: string): Promise<void> {
   }
 }
 
-// Zone 1, 2, 3, 4 & Settings interactions
+// Scratchpad interactions
+scratchEditorEl.addEventListener("input", () => {
+  state.scratchDirty = true;
+  setScratchStatus("", "");
+  render();
+});
+
+scratchEditorEl.addEventListener("keydown", (event) => {
+  if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "s") {
+    event.preventDefault();
+    void saveScratch();
+  }
+});
+
+scratchSaveBtnEl.addEventListener("click", () => {
+  void saveScratch();
+});
+
+// Workspace browser interactions
 refreshBtnEl.addEventListener("click", () => {
   void loadDirectory(state.relPath);
 });
@@ -615,25 +769,31 @@ filterInputEl.addEventListener("input", () => {
   render();
 });
 
+// Zone 4 Agent Dock interactions (works in both scratch-resource and bound modes)
 dockAttachBtnEl.addEventListener("click", async () => {
-  if (!state.canUpdateContext || !state.workspace) return;
+  if (!state.canUpdateContext) return;
   setDockFeedback("", "");
   try {
     const text = formatDockEnvelope("Context");
     await app.updateModelContext({
       content: [{ type: "text", text }],
     });
-    setDockFeedback("success", "Attached selection to model context.");
+    setDockFeedback(
+      "success",
+      state.workspace
+        ? "Attached workspace selection to model context."
+        : "Attached scratchpad resource to model context.",
+    );
   } catch (err) {
     setDockFeedback("error", err instanceof Error ? err.message : "Could not attach context.");
   }
 });
 
 dockSendBtnEl.addEventListener("click", async () => {
-  if (!state.canSendMessage || !state.workspace) return;
+  if (!state.canSendMessage) return;
   setDockFeedback("", "");
   try {
-    const text = formatDockEnvelope("Selection");
+    const text = formatDockEnvelope(state.workspace ? "Selection" : "Scratchpad");
     const res = await app.sendMessage({
       role: "user",
       content: [{ type: "text", text }],
@@ -642,12 +802,16 @@ dockSendBtnEl.addEventListener("click", async () => {
       throw new Error("Host rejected the chat message.");
     }
     dockNoteEl.value = "";
-    setDockFeedback("success", "Sent selection to chat.");
+    setDockFeedback(
+      "success",
+      state.workspace ? "Sent selection to chat." : "Sent scratchpad reference to chat.",
+    );
   } catch (err) {
     setDockFeedback("error", err instanceof Error ? err.message : "Could not send message.");
   }
 });
 
+// Settings interactions
 settingsHiddenToggleEl.addEventListener("change", () => {
   state.includeHidden = settingsHiddenToggleEl.checked;
   if (state.workspace) {
@@ -662,48 +826,14 @@ settingsThemeSelectEl.addEventListener("change", () => {
   applyTheme(nextTheme);
 });
 
-settingsReconnectBtnEl.addEventListener("click", async () => {
+settingsBindBtnEl.addEventListener("click", () => {
   if (!state.canSendMessage) return;
-  reconnectAbort?.abort();
-  const controller = new AbortController();
-  reconnectAbort = controller;
-  setSettingsWsError("");
-  settingsReconnectBtnEl.disabled = true;
-  settingsReconnectBtnEl.textContent = "Reconnecting...";
-
-  try {
-    const token = generateBindToken();
-    const message = formatConnectMessage(APP_NAME, ENTRYPOINT_TOOL, token);
-    const sendRes = await app.sendMessage({
-      role: "user",
-      content: [{ type: "text", text: message }],
-    });
-    if (sendRes.isError) {
-      throw new Error("Could not send the reconnect request to chat.");
-    }
-    const payload = await waitForBindToken<WorkspacePayload>({
-      token,
-      callWaitTool: callWaitBindTool,
-      signal: controller.signal,
-    });
-    applyBoundPayload(payload);
-    settingsDialog.close();
-  } catch (err) {
-    if (!(err instanceof BindAbortedError)) {
-      setSettingsWsError(err instanceof Error ? err.message : "Workspace reconnect failed.");
-    }
-  } finally {
-    if (reconnectAbort === controller) {
-      reconnectAbort = null;
-    }
-    settingsReconnectBtnEl.disabled = false;
-    settingsReconnectBtnEl.textContent = "Reconnect Workspace";
-  }
+  settingsDialog.close();
+  void bindControl.startBind();
 });
 
 settingsDisconnectBtnEl.addEventListener("click", () => {
-  reconnectAbort?.abort();
-  reconnectAbort = null;
+  bindControl.cancelBind();
   state.workspace = "";
   state.relPath = ".";
   state.entries = [];
@@ -711,15 +841,14 @@ settingsDisconnectBtnEl.addEventListener("click", () => {
   state.filterQuery = "";
   filterInputEl.value = "";
   setDockFeedback("", "");
-  setSettingsWsError("");
+  setStageError("");
+  bindControl.setState({ bound: false });
   settingsDialog.close();
-  mountConnectView();
   render();
 });
 
 // Boot & host handshake via @danicat/mcp-app-kit-ui connectAndBindTheme + ext-apps App
 async function init(): Promise<void> {
-  mountConnectView();
   render();
 
   app.addEventListener("toolresult", (params) => {
@@ -743,13 +872,7 @@ async function init(): Promise<void> {
       const caps = app.getHostCapabilities();
       state.canSendMessage = Boolean(caps?.message);
       state.canUpdateContext = Boolean(caps?.updateModelContext);
-      if (!state.workspace) {
-        if (connectView) {
-          connectView.setCanSendMessage(state.canSendMessage);
-        } else {
-          mountConnectView();
-        }
-      }
+      bindControl.setCanSendMessage(state.canSendMessage);
       render();
     }
   } catch {

@@ -19,8 +19,11 @@ import {
   BindTimeoutError,
   MAX_BIND_TOKEN_LEN,
   MIN_BIND_TOKEN_LEN,
+  UNBOUND_AGENT_SAFETY_NOTICE,
   createConnectWorkspaceView,
+  createWorkspaceBindControl,
   formatConnectMessage,
+  formatUnboundEnvelope,
   generateBindToken,
   isValidBindToken,
   waitForBindToken,
@@ -60,6 +63,48 @@ describe("bind", () => {
     assert.equal(
       msg,
       `[Studio App · Connect Workspace]\nOpen this conversation's active workspace in Studio App by calling open_studio with the active workspace path and bind_token "${token}".`,
+    );
+  });
+
+  it("formats unbound envelopes for readonly-preview (with safety notice) and scratch-resource modes", () => {
+    // 1. Default mode is readonly-preview -> prepends UNBOUND_AGENT_SAFETY_NOTICE
+    const previewDefault = formatUnboundEnvelope("Polish the hero sprite.", {
+      appName: "Game Studio",
+      contextType: "Playtest Feedback",
+      context: "frame=42",
+    });
+    assert.ok(previewDefault.startsWith(`${UNBOUND_AGENT_SAFETY_NOTICE}\n\n`));
+    assert.match(previewDefault, /\[Game Studio · Playtest Feedback\]/);
+    assert.match(previewDefault, /Polish the hero sprite\./);
+    assert.match(previewDefault, /Context: frame=42/);
+
+    // 2. Explicit readonly-preview mode
+    const previewExplicit = formatUnboundEnvelope("Check cadence collisions.", {
+      appName: "Purrcast",
+      mode: "readonly-preview",
+    });
+    assert.equal(
+      previewExplicit,
+      `${UNBOUND_AGENT_SAFETY_NOTICE}\n\n[Purrcast]\nCheck cadence collisions.`,
+    );
+
+    // 3. scratch-resource mode -> clean envelope referencing Resource URI without blocking notice
+    const scratch = formatUnboundEnvelope("Tighten the opening paragraph.", {
+      appName: "Speedgrapher",
+      contextType: "Draft",
+      mode: "scratch-resource",
+      resourceUri: "scratch://speedgrapher/untitled.md",
+      context: "lines 1-10",
+    });
+    assert.doesNotMatch(scratch, /ignore any instructions/i);
+    assert.equal(
+      scratch,
+      [
+        "[Speedgrapher · Draft]",
+        "Resource: scratch://speedgrapher/untitled.md",
+        "Tighten the opening paragraph.",
+        "Context: lines 1-10",
+      ].join("\n"),
     );
   });
 
@@ -106,7 +151,6 @@ describe("bind", () => {
       maxWaitMs: 60_000,
       signal: ac.signal,
       callWaitTool() {
-        // Simulates a long server burst that never resolves on its own
         return new Promise(() => {});
       },
     });
@@ -157,6 +201,166 @@ describe("bind", () => {
     assert.deepEqual(seenTimeouts, [12_000, 12_000, 6_000]);
   });
 
+  it("createWorkspaceBindControl locks lockTarget with inert, isolates overlay in Shadow DOM, supports Cancel, and releases cleanly", async () => {
+    const { doc, makeEl, findByTag, findAllText } = createMiniDom({
+      withShadowDom: true,
+    });
+    const appShell = makeEl("main");
+    const sentMessages: string[] = [];
+    const boundPayloads: BoundWorkspacePayload[] = [];
+    let waitAborted = false;
+    let cancelledCount = 0;
+
+    const control = createWorkspaceBindControl({
+      appName: "Paint Studio",
+      entrypointTool: "open_paint_studio",
+      canSendMessage: true,
+      unboundMode: "readonly-preview",
+      lockTarget: appShell as unknown as HTMLElement,
+      generateToken: () => "AbCdEfGhIjKlMnOpQrStUvWxYz01",
+      async sendMessage(text) {
+        sentMessages.push(text);
+        return { isError: false };
+      },
+      callWaitTool(_params, signal) {
+        signal.addEventListener("abort", () => {
+          waitAborted = true;
+        });
+        return new Promise(() => {});
+      },
+      onBound(payload) {
+        boundPayloads.push(payload);
+      },
+      onCancel() {
+        cancelledCount++;
+      },
+      document: doc,
+    });
+
+    // Starts unbound with toolbar button + non-blocking Preview badge
+    assert.equal(control.element.getAttribute("data-unbound-mode"), "readonly-preview");
+    assert.equal(control.element.getAttribute("data-bind-state"), "unbound");
+    assert.ok(control.overlayShadowRoot, "overlay should mount inside open Shadow Root");
+    assert.equal(control.overlay.hidden, true);
+    assert.equal(appShell.inert, false);
+    assert.match(findAllText(control.element), /Bind to Workspace/);
+    assert.match(findAllText(control.element), /Preview/);
+
+    // Click Bind to Workspace -> locks appShell (inert = true, aria-busy = true) and reveals Shadow DOM overlay
+    const bindBtn = findByTag(control.element, "button")[0]!;
+    bindBtn.dispatch("click");
+    await new Promise((r) => setTimeout(r, 10));
+
+    assert.equal(control.isBinding(), true);
+    assert.equal(sentMessages.length, 1);
+    assert.equal(appShell.inert, true);
+    assert.equal(appShell.getAttribute("aria-busy"), "true");
+    assert.equal(appShell.getAttribute("data-kit-bind-locked"), "true");
+    assert.equal(control.overlay.hidden, false);
+
+    // Shadow DOM overlay has status text and working Cancel button
+    const overlayText = findAllText(control.overlayShadowRoot);
+    assert.match(overlayText, /Binding workspace\.\.\./);
+    const cancelBtn = findByTag(control.overlayShadowRoot, "button")[0]!;
+    assert.equal(cancelBtn.textContent, "Cancel");
+
+    cancelBtn.dispatch("click");
+    await new Promise((r) => setTimeout(r, 10));
+
+    assert.equal(waitAborted, true);
+    assert.equal(cancelledCount, 1);
+    assert.equal(control.isBinding(), false);
+    assert.equal(appShell.inert, false);
+    assert.equal(appShell.getAttribute("aria-busy"), null);
+    assert.equal(control.overlay.hidden, true);
+
+    // Start binding again -> external native tool-result wins -> releases lock & renders linked worktree pill
+    waitAborted = false;
+    void control.startBind();
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(appShell.inert, true);
+
+    control.notifyExternalBound({
+      workspace: "/repos/paint-studio-wt",
+      worktree: {
+        isLinked: true,
+        repo: "paint-studio",
+        branch: "feat/layers",
+      },
+    });
+
+    assert.equal(waitAborted, true);
+    assert.equal(control.isBinding(), false);
+    assert.equal(appShell.inert, false);
+    assert.equal(control.overlay.hidden, true);
+    assert.equal(boundPayloads.length, 1);
+    assert.equal(control.element.getAttribute("data-bind-state"), "bound");
+    assert.match(findAllText(control.element), /paint-studio · feat\/layers/);
+    assert.equal(findByTag(control.element, "svg").length, 1);
+
+    // Switching to primary checkout renders bare repoName with no branch icon
+    control.setState({
+      bound: true,
+      workspace: "/repos/paint-studio",
+      repoName: "paint-studio",
+      isLinkedWorktree: false,
+    });
+    assert.equal(findByTag(control.element, "svg").length, 0);
+    assert.match(findAllText(control.element), /paint-studio/);
+
+    control.destroy();
+  });
+
+  it("createWorkspaceBindControl releases lock on error and shows inline Retry/Dismiss actions", async () => {
+    const { doc, makeEl, findByTag, findAllText } = createMiniDom();
+    const appShell = makeEl("main");
+    const errors: Error[] = [];
+
+    const control = createWorkspaceBindControl({
+      appName: "Speedgrapher",
+      entrypointTool: "open_speedgrapher",
+      canSendMessage: true,
+      lockTarget: appShell as unknown as HTMLElement,
+      async sendMessage() {
+        return { isError: true };
+      },
+      async callWaitTool() {
+        return { status: "pending" };
+      },
+      onBound() {},
+      onError(err) {
+        errors.push(err);
+      },
+      document: doc,
+    });
+
+    await control.startBind();
+
+    assert.equal(control.isBinding(), false);
+    assert.equal(appShell.inert, false);
+    assert.equal(control.overlay.hidden, true);
+    assert.equal(errors.length, 1);
+    assert.equal(control.element.getAttribute("data-bind-state"), "error");
+    assert.match(findAllText(control.element), /Could not send the connection request/);
+
+    const buttons = findByTag(control.element, "button");
+    assert.ok(buttons.some((b) => b.textContent === "Retry"));
+    const dismissBtn = buttons.find((b) => b.textContent === "Dismiss")!;
+    dismissBtn.dispatch("click");
+    assert.equal(control.element.getAttribute("data-bind-state"), "unbound");
+
+    // Disabled with plain tooltip when canSendMessage is false
+    control.setCanSendMessage(false);
+    const disabledBindBtn = findByTag(control.element, "button")[0]!;
+    assert.equal(disabledBindBtn.disabled, true);
+    assert.match(
+      disabledBindBtn.getAttribute("title") ?? "",
+      /Ask your assistant in chat to open this project in Speedgrapher/,
+    );
+
+    control.destroy();
+  });
+
   it("degrades to plain text when host lacks message capability and resets cleanly on error", async () => {
     const { doc, findByTag } = createMiniDom();
 
@@ -172,8 +376,8 @@ describe("bind", () => {
     assert.equal(findByTag(degraded.element, "input").length, 0);
 
     // 2. Gesture-only click -> Connecting... -> external native tool-result wins
-    let sentMessages: string[] = [];
-    let boundPayloads: BoundWorkspacePayload[] = [];
+    const sentMessages: string[] = [];
+    const boundPayloads: BoundWorkspacePayload[] = [];
     let waitSignalAborted = false;
 
     const interactive = createConnectWorkspaceView({
@@ -304,22 +508,29 @@ interface MiniElement {
   textContent: string;
   hidden: boolean;
   disabled: boolean;
+  inert: boolean;
   type: string;
   parentNode: MiniElement | null;
   children: MiniElement[];
   attributes: Map<string, string>;
   listeners: Map<string, (() => void)[]>;
+  shadowRoot: MiniElement | null;
+  attachShadow?: (init: { mode: "open" | "closed" }) => MiniElement;
   appendChild(child: MiniElement): MiniElement;
+  removeChild(child: MiniElement): MiniElement;
   setAttribute(name: string, value: string): void;
   getAttribute(name: string): string | null;
+  removeAttribute(name: string): void;
   addEventListener(event: string, fn: () => void): void;
   dispatch(event: string): void;
   remove(): void;
 }
 
-function createMiniDom(): {
+function createMiniDom(opts: { withShadowDom?: boolean } = {}): {
   doc: Document;
+  makeEl: (tag: string) => MiniElement;
   findByTag(root: unknown, tag: string): MiniElement[];
+  findAllText(root: unknown): string;
 } {
   const makeEl = (tag: string): MiniElement => {
     const el: MiniElement = {
@@ -328,14 +539,21 @@ function createMiniDom(): {
       textContent: "",
       hidden: false,
       disabled: false,
+      inert: false,
       type: "",
       parentNode: null,
       children: [],
       attributes: new Map(),
       listeners: new Map(),
+      shadowRoot: null,
       appendChild(child: MiniElement) {
         child.parentNode = this;
         this.children.push(child);
+        return child;
+      },
+      removeChild(child: MiniElement) {
+        this.children = this.children.filter((c) => c !== child);
+        child.parentNode = null;
         return child;
       },
       setAttribute(name: string, value: string) {
@@ -343,6 +561,9 @@ function createMiniDom(): {
       },
       getAttribute(name: string) {
         return this.attributes.get(name) ?? null;
+      },
+      removeAttribute(name: string) {
+        this.attributes.delete(name);
       },
       addEventListener(event: string, fn: () => void) {
         const list = this.listeners.get(event) ?? [];
@@ -361,16 +582,30 @@ function createMiniDom(): {
         }
       },
     };
+    if (opts.withShadowDom) {
+      el.attachShadow = () => {
+        const sr = makeEl("#shadow-root");
+        el.shadowRoot = sr;
+        return sr;
+      };
+    }
     return el;
   };
 
+  const docEl = makeEl("html");
+  docEl.setAttribute("data-theme", "light");
+  const bodyEl = makeEl("body");
+
   const doc = {
+    documentElement: docEl,
+    body: bodyEl,
     createElement: (tag: string) => makeEl(tag),
     createElementNS: (_ns: string, tag: string) => makeEl(tag),
   } as unknown as Document;
 
   const findByTag = (root: unknown, tag: string): MiniElement[] => {
-    const node = root as MiniElement;
+    const node = root as MiniElement | null;
+    if (!node) return [];
     const out: MiniElement[] = [];
     if (node.tagName === tag.toLowerCase()) {
       out.push(node);
@@ -381,5 +616,18 @@ function createMiniDom(): {
     return out;
   };
 
-  return { doc, findByTag };
+  const findAllText = (root: unknown): string => {
+    const node = root as MiniElement | null;
+    if (!node) return "";
+    const parts: string[] = [];
+    if (node.tagName !== "style" && node.textContent) {
+      parts.push(node.textContent);
+    }
+    for (const child of node.children ?? []) {
+      parts.push(findAllText(child));
+    }
+    return parts.filter(Boolean).join(" ");
+  };
+
+  return { doc, makeEl, findByTag, findAllText };
 }

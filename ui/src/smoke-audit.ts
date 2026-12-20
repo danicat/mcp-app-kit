@@ -36,6 +36,10 @@ export interface HtmlAuditOptions {
   requireSettingsDialog?: boolean;
   /** Require explicit Light & Dark `[data-theme]` + `color-scheme` CSS rules. Defaults to true. */
   requireThemeRules?: boolean;
+  /** Require `[hidden] { display: none !important; }` CSS rule (in `<style>` or Shadow-DOM JS). Defaults to true. */
+  requireHiddenRule?: boolean;
+  /** When true, treat `@layer kit` as an error instead of a warning. Defaults to false. */
+  forbidLayeredKit?: boolean;
 }
 
 export interface HtmlAuditReport {
@@ -472,10 +476,14 @@ function hasRuntimeSettingsDialog(scriptCode: string): boolean {
     /<dialog\b[^>]*\bclosedby\s*=\s*(?:"any"|'any'|any\b)/i.test(scriptCode);
   const mountsKitSettingsDialog =
     /\bkit-settings-dialog\b/.test(scriptCode) &&
-    /(?:createElement\s*\(\s*["']dialog["']\s*\)|<dialog\b|createSettingsDialog)/i.test(
+    /(?:createElement\s*\(\s*["']dialog["']\s*\)|<dialog\b|createSettingsDialog|attachShadow)/i.test(
       scriptCode,
     );
-  return setsClosedByAny || mountsKitSettingsDialog;
+  const mountsShadowDialog =
+    /attachShadow\s*\(/i.test(scriptCode) &&
+    /(?:createElement\s*\(\s*["']dialog["']\s*\)|<dialog\b)/i.test(scriptCode) &&
+    /closedby/i.test(scriptCode);
+  return setsClosedByAny || mountsKitSettingsDialog || mountsShadowDialog;
 }
 
 function checkKitTokensAndContainerAndDialog(
@@ -489,6 +497,29 @@ function checkKitTokensAndContainerAndDialog(
   const requireKitTokens = opts.requireKitTokens ?? true;
   const requireContainerQueries = opts.requireContainerQueries ?? true;
   const requireThemeRules = opts.requireThemeRules ?? true;
+  const requireHiddenRule = opts.requireHiddenRule ?? true;
+
+  // 0. Flag deprecated @layer kit (unlayered host CSS resets override layered rules)
+  if (/@layer\s+kit\b/i.test(cssNoComments)) {
+    issues.push({
+      code: "LAYERED_KIT_CSS",
+      severity: opts.forbidLayeredKit ? "error" : "warning",
+      message:
+        "@layer kit rules lose to unlayered host resets (* { margin: 0; padding: 0; }); use unlayered .kit-* rules or Shadow DOM isolation.",
+    });
+  }
+
+  // 0b. [hidden] { display: none !important; } rule guard
+  if (requireHiddenRule) {
+    const hiddenRuleRe = /\[hidden\]\s*\{[^}]*display\s*:\s*none\s*!important/i;
+    if (!hiddenRuleRe.test(cssNoComments) && !hiddenRuleRe.test(scriptCode)) {
+      issues.push({
+        code: "MISSING_HIDDEN_RULE",
+        severity: "error",
+        message: "Missing required [hidden] { display: none !important; } CSS rule.",
+      });
+    }
+  }
 
   // 1. Opaque --ui-surface-highest and inverse tooltip tokens
   const surfaceHighestValues = definedProps.get("--ui-surface-highest");
@@ -615,9 +646,13 @@ function checkKitTokensAndContainerAndDialog(
     });
   }
 
+  const hasBackdropStyle =
+    /::backdrop\b/i.test(cssNoComments) ||
+    (hasDynamicDialog && /::backdrop\b/i.test(scriptCode));
+
   if (
     (dialogCount > 0 || hasDynamicDialog || opts.requireSettingsDialog) &&
-    !/::backdrop\b/i.test(cssNoComments)
+    !hasBackdropStyle
   ) {
     issues.push({
       code: "INVALID_SETTINGS_DIALOG",

@@ -18,9 +18,16 @@ import type { App } from "@modelcontextprotocol/ext-apps";
 import {
   applyTheme,
   connectAndBindTheme,
+  syncHostThemeAttribute,
   type HostAppLike,
   type HostContextLike,
 } from "../dist/theme.js";
+import {
+  KIT_AUTH_SETUP_CSS,
+  KIT_PRIMITIVES_CSS,
+  KIT_SHADOW_BASE_CSS,
+  KIT_TOKENS_CSS,
+} from "../dist/embedded-styles.js";
 
 // Compile-time structural compatibility check against real @modelcontextprotocol/ext-apps App.
 function _verifyExtAppsCompatibility(app: App): Promise<() => void> {
@@ -60,6 +67,9 @@ function createFakeRoot(): {
     getAttribute(name: string): string | null {
       return attributes.get(name) ?? null;
     },
+    removeAttribute(name: string): void {
+      attributes.delete(name);
+    },
     style: styleProxy,
   } as unknown as HTMLElement;
 
@@ -96,6 +106,32 @@ describe("theme", () => {
     assert.equal(root.attributes.get("data-theme"), "light");
     assert.equal(root.colorScheme, "light");
     assert.equal(root.styles.has("--color-background-primary"), false);
+  });
+
+  it("syncs data-theme from documentElement onto Shadow DOM host elements", () => {
+    const docRoot = createFakeRoot();
+    const shadowHost = createFakeRoot();
+    const fakeDoc = { documentElement: docRoot.element } as unknown as Document;
+
+    docRoot.element.setAttribute("data-theme", "dark");
+    const detach = syncHostThemeAttribute(shadowHost.element, fakeDoc);
+    assert.equal(shadowHost.attributes.get("data-theme"), "dark");
+    detach();
+
+    docRoot.element.removeAttribute("data-theme");
+    const detach2 = syncHostThemeAttribute(shadowHost.element, fakeDoc);
+    assert.equal(shadowHost.attributes.has("data-theme"), false);
+    detach2();
+  });
+
+  it("embeds unlayered CSS with :host shadow tokens and elevated card variables", () => {
+    assert.doesNotMatch(KIT_PRIMITIVES_CSS, /@layer\s+kit/);
+    assert.doesNotMatch(KIT_AUTH_SETUP_CSS, /@layer\s+kit/);
+    assert.match(KIT_TOKENS_CSS, /--ui-card-bg:\s*#ffffff/);
+    assert.match(KIT_TOKENS_CSS, /--ui-card-bg:\s*#1c2029/);
+    assert.match(KIT_SHADOW_BASE_CSS, /:host\(\[data-theme="light"\]\)/);
+    assert.match(KIT_SHADOW_BASE_CSS, /:host\(\[data-theme="dark"\]\)/);
+    assert.match(KIT_SHADOW_BASE_CSS, /:host\(:not\(\[data-theme\]\)\)/);
   });
 
   it("registers hostcontextchanged before connect() and updates on runtime changes", async () => {

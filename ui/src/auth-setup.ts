@@ -12,6 +12,13 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import {
+  KIT_AUTH_SETUP_CSS,
+  KIT_PRIMITIVES_CSS,
+  KIT_SHADOW_BASE_CSS,
+} from "./embedded-styles.js";
+import { syncHostThemeAttribute } from "./theme.js";
+
 export type AuthBackend = "gemini_enterprise" | "gemini_api" | "none";
 export type AuthSetupTab = "enterprise" | "api_key";
 export type AuthFeedbackKind = "idle" | "info" | "success" | "error";
@@ -97,7 +104,10 @@ export interface ConfigureAISupportViewOptions {
 }
 
 export interface ConfigureAISupportViewHandle {
+  /** Host wrapper element (`<div class="kit-auth-host">`) to mount in the document. */
   readonly element: HTMLElement;
+  /** Open Shadow Root isolating kit styles from host resets, or `null` in non-Shadow-DOM mocks. */
+  readonly shadowRoot: ShadowRoot | null;
   render: () => void;
   destroy: () => void;
 }
@@ -452,7 +462,8 @@ export class AuthSetupController {
 }
 
 /**
- * Renders the centered 2-tab Configure AI support screen:
+ * Renders the centered 2-tab Configure AI support screen inside an open Shadow Root
+ * (with automatic Light/Dark theme sync and graceful fallback when `attachShadow` is unavailable):
  * - Tab 1 (`Enterprise / ADC`): Project ID + Location (`global`), Save / Test / Continue
  * - Tab 2 (`API Key`): Exact `.env` path + Copy path + 2-line `.env` snippet, Refresh / Continue
  * Never renders a raw API key input field and never auto-closes before Continue.
@@ -463,9 +474,28 @@ export function createConfigureAISupportView(
   const doc = opts.document ?? document;
   const controller = opts.controller;
 
+  const host = doc.createElement("div");
+  host.className = "kit-auth-host";
+
+  let shadowRoot: ShadowRoot | null = null;
+  if (typeof host.attachShadow === "function") {
+    shadowRoot = host.attachShadow({ mode: "open" });
+    const styleEl = doc.createElement("style");
+    styleEl.textContent = `${KIT_SHADOW_BASE_CSS}\n${KIT_PRIMITIVES_CSS}\n${KIT_AUTH_SETUP_CSS}`;
+    shadowRoot.appendChild(styleEl);
+  }
+
+  const detachThemeSync = syncHostThemeAttribute(host, doc);
+
   const root = doc.createElement("section");
   root.className = "kit-auth-setup";
   root.setAttribute("aria-label", "Configure AI support");
+
+  if (shadowRoot) {
+    shadowRoot.appendChild(root);
+  } else {
+    host.appendChild(root);
+  }
 
   const card = doc.createElement("div");
   card.className = "kit-auth-card";
@@ -715,6 +745,7 @@ export function createConfigureAISupportView(
 
   const render = (): void => {
     const snap = controller.getSnapshot();
+    host.hidden = !snap.authSetupOpen;
     root.hidden = !snap.authSetupOpen;
     dismissBtn.hidden = !snap.allowDismiss;
 
@@ -761,11 +792,13 @@ export function createConfigureAISupportView(
   render();
 
   return {
-    element: root,
+    element: host,
+    shadowRoot,
     render,
     destroy: () => {
       unsubscribe();
-      root.remove();
+      detachThemeSync();
+      host.remove?.();
     },
   };
 }

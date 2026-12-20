@@ -48,7 +48,9 @@ if (bundle.outputFiles.length !== 1) {
 }
 
 const jsCode = bundle.outputFiles[0].text.replace(/<\/script/gi, "<\\/script");
-const cssCode = [tokensCss, primitivesCss, authSetupCss, appCss].join("\n\n").replace(/<\/style/gi, "<\\/style");
+const cssCode = [tokensCss, primitivesCss, authSetupCss, appCss]
+  .join("\n\n")
+  .replace(/<\/style/gi, "<\\/style");
 
 const html = `<!doctype html>
 <!--
@@ -66,7 +68,7 @@ const html = `<!doctype html>
   See the License for the specific language governing permissions and
   limitations under the License.
 -->
-<html lang="en" data-theme="light">
+<html lang="en">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
@@ -90,7 +92,7 @@ ${cssCode}
       </div>
       <div class="kit-zone-header-actions">
         <span id="header-auth-pill" class="kit-pill kit-pill-warning">Not configured</span>
-        <button type="button" id="open-settings-btn" class="kit-btn kit-btn-ghost kit-btn-icon" aria-label="Settings" title="Settings">
+        <button type="button" id="open-settings-btn" class="kit-btn kit-btn-ghost kit-btn-icon" data-kit-settings-trigger="true" aria-label="Settings" title="Settings">
           <svg class="kit-icon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <circle cx="12" cy="12" r="3"></circle>
             <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.08a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
@@ -105,7 +107,7 @@ ${cssCode}
       <section id="workspace-view" class="workspace-shell" aria-label="Workspace" hidden>
         <div class="workspace-card">
           <div class="workspace-card-header">
-            <div>
+            <div class="workspace-card-heading">
               <h2 class="workspace-card-title">AI Connection</h2>
               <p id="workspace-auth-summary" class="workspace-card-subtitle">Ready to run background tasks.</p>
             </div>
@@ -157,15 +159,6 @@ ${cssCode}
       </section>
     </main>
   </div>
-
-  <dialog id="settings-dialog" class="kit-settings-dialog" closedby="any" aria-labelledby="settings-dialog-title">
-    <div class="kit-settings-shell">
-      <header class="kit-settings-header">
-        <h2 id="settings-dialog-title" class="kit-settings-title">Settings</h2>
-      </header>
-      <div class="kit-settings-body"></div>
-    </div>
-  </dialog>
 
   <script>${jsCode}</script>
 </body>

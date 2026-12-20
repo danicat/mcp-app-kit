@@ -31,17 +31,21 @@ import (
 	"github.com/danicat/mcp-app-kit/bind"
 	"github.com/danicat/mcp-app-kit/mcpui"
 	"github.com/danicat/mcp-app-kit/pathguard"
+	"github.com/danicat/mcp-app-kit/scratch"
 	"github.com/danicat/mcp-app-kit/stdio"
 	"github.com/danicat/mcp-app-kit/worktree"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 const (
-	serverName    = "sidepanel-nonai-example"
-	serverVersion = "0.1.0"
-	appName       = "Sidepanel Example"
-	resourceURI   = "ui://sidepanel-nonai-example/app.html"
-	maxDirEntries = 500
+	serverName             = "sidepanel-nonai-example"
+	serverVersion          = "0.2.0"
+	appName                = "Sidepanel Example"
+	resourceURI            = "ui://sidepanel-nonai-example/app.html"
+	scratchScheme          = "sidepanel"
+	defaultScratchFileName = "notes.md"
+	maxDirEntries          = 500
+	initialScratchNote     = "# Scratchpad\n\nStart drafting notes here — no workspace binding required.\n\nClick **Bind to Workspace** in the header whenever you want to browse files in a repository.\n"
 )
 
 //go:embed app.html
@@ -67,12 +71,26 @@ type openSidepanelInput struct {
 }
 
 type openSidepanelOutput struct {
-	Workspace      string        `json:"workspace"`
-	NeedsWorkspace bool          `json:"needs_workspace"`
-	Target         string        `json:"target,omitempty"`
-	Worktree       worktree.Info `json:"worktree,omitempty"`
-	Bound          bool          `json:"bound,omitempty"`
-	Files          []fileEntry   `json:"files,omitempty"`
+	Workspace        string        `json:"workspace"`
+	Target           string        `json:"target,omitempty"`
+	Worktree         worktree.Info `json:"worktree,omitempty"`
+	Bound            bool          `json:"bound,omitempty"`
+	Files            []fileEntry   `json:"files,omitempty"`
+	ScratchSessionID string        `json:"scratch_session_id,omitempty"`
+	ScratchFile      string        `json:"scratch_file,omitempty"`
+	ScratchURI       string        `json:"scratch_uri,omitempty"`
+	ScratchContent   string        `json:"scratch_content,omitempty"`
+}
+
+type saveScratchInput struct {
+	SessionID string `json:"session_id" jsonschema:"Isolated scratch session identifier returned by open_sidepanel"`
+	Name      string `json:"name,omitempty" jsonschema:"Relative scratch file name inside the session (defaults to notes.md)"`
+	Content   string `json:"content" jsonschema:"Updated Markdown content to persist in the scratch session"`
+}
+
+type saveScratchOutput struct {
+	File scratch.FileMeta `json:"file"`
+	URI  string           `json:"uri"`
 }
 
 type waitBindInput struct {
@@ -192,12 +210,20 @@ func listWorkspaceDir(guard *pathguard.Guard, workspace, relPath string, include
 	return cleanRel, entries, nil
 }
 
-func newServer(guard *pathguard.Guard, bindStore *bind.Store[workspaceBinding], logger *slog.Logger) (*mcp.Server, error) {
+func newServer(
+	guard *pathguard.Guard,
+	bindStore *bind.Store[workspaceBinding],
+	scratchStore *scratch.Store,
+	logger *slog.Logger,
+) (*mcp.Server, error) {
 	if guard == nil {
 		return nil, fmt.Errorf("pathguard must not be nil")
 	}
 	if bindStore == nil {
 		return nil, fmt.Errorf("bind store must not be nil")
+	}
+	if scratchStore == nil {
+		return nil, fmt.Errorf("scratch store must not be nil")
 	}
 	if logger == nil {
 		logger = slog.New(slog.NewTextHandler(os.Stderr, nil))
@@ -218,6 +244,14 @@ func newServer(guard *pathguard.Guard, bindStore *bind.Store[workspaceBinding], 
 		return nil, fmt.Errorf("register UI resource: %w", err)
 	}
 
+	if err := scratchStore.RegisterResourceTemplate(
+		server,
+		"Scratchpad",
+		"Ephemeral session scratch files",
+	); err != nil {
+		return nil, fmt.Errorf("register scratch resource template: %w", err)
+	}
+
 	openMeta, err := mcpui.ToolMeta(mcpui.ToolMetaOptions{
 		ResourceURI: resourceURI,
 		Visibility:  []string{"model", "app"},
@@ -235,7 +269,7 @@ func newServer(guard *pathguard.Guard, bindStore *bind.Store[workspaceBinding], 
 
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "open_sidepanel",
-		Description: "Open the Sidepanel Example workspace browser in the side pane. Pass workspace (and any bind_token from a Connect Workspace message), or omit workspace to open unbound.",
+		Description: "Open the Sidepanel Example in the side pane. Omit workspace to launch immediately in an isolated scratchpad session, or pass workspace (and any bind_token from a Connect Workspace message) to browse repository files.",
 		Meta:        openMeta,
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in openSidepanelInput) (*mcp.CallToolResult, openSidepanelOutput, error) {
 		ws := strings.TrimSpace(in.Workspace)
@@ -245,12 +279,23 @@ func newServer(guard *pathguard.Guard, bindStore *bind.Store[workspaceBinding], 
 			if token != "" {
 				return mcpui.ErrorResult("workspace is required when fulfilling bind_token"), openSidepanelOutput{}, nil
 			}
+			sess, err := scratchStore.NewSession()
+			if err != nil {
+				return mcpui.ErrorResult("create scratch session: %v", err), openSidepanelOutput{}, nil
+			}
+			meta, err := scratchStore.WriteFile(sess.ID, defaultScratchFileName, []byte(initialScratchNote), "text/markdown")
+			if err != nil {
+				return mcpui.ErrorResult("initialize scratch note: %v", err), openSidepanelOutput{}, nil
+			}
 			out := openSidepanelOutput{
-				Workspace:      "",
-				NeedsWorkspace: true,
+				Workspace:        "",
+				ScratchSessionID: sess.ID,
+				ScratchFile:      meta.Name,
+				ScratchURI:       meta.URI,
+				ScratchContent:   initialScratchNote,
 			}
 			return mcpui.StructuredResult(
-				"Opened Sidepanel Example without a workspace. Pass this conversation's active workspace path to bind it.",
+				fmt.Sprintf("Opened %s in scratchpad mode (%s).", appName, meta.URI),
 				out,
 			)
 		}
@@ -300,15 +345,42 @@ func newServer(guard *pathguard.Guard, bindStore *bind.Store[workspaceBinding], 
 		}
 
 		out := openSidepanelOutput{
-			Workspace:      resolvedWS,
-			NeedsWorkspace: false,
-			Target:         target,
-			Worktree:       wtInfo,
-			Bound:          bound,
-			Files:          files,
+			Workspace: resolvedWS,
+			Target:    target,
+			Worktree:  wtInfo,
+			Bound:     bound,
+			Files:     files,
 		}
 		summary := fmt.Sprintf("Opened %s for workspace %s (%d entries).", appName, resolvedWS, len(files))
 		return mcpui.StructuredResult(summary, out)
+	})
+
+	mcpui.AddAppTool(server, &mcp.Tool{
+		Name:        "app_save_scratch",
+		Description: "Persist Markdown scratchpad edits into the active isolated scratch session.",
+	}, func(_ context.Context, _ *mcp.CallToolRequest, in saveScratchInput) (*mcp.CallToolResult, saveScratchOutput, error) {
+		sessionID := strings.TrimSpace(in.SessionID)
+		if sessionID == "" {
+			return mcpui.ErrorResult("session_id is required"), saveScratchOutput{}, nil
+		}
+		name := strings.TrimSpace(in.Name)
+		if name == "" {
+			name = defaultScratchFileName
+		}
+
+		meta, err := scratchStore.WriteFile(sessionID, name, []byte(in.Content), "text/markdown")
+		if err != nil {
+			return mcpui.ErrorResult("save scratch file: %v", err), saveScratchOutput{}, nil
+		}
+
+		out := saveScratchOutput{
+			File: meta,
+			URI:  meta.URI,
+		}
+		return mcpui.StructuredResult(
+			fmt.Sprintf("Saved %s (%d bytes).", meta.URI, meta.Size),
+			out,
+		)
 	})
 
 	mcpui.AddAppTool(server, &mcp.Tool{
@@ -403,8 +475,18 @@ func main() {
 		os.Exit(1)
 	}
 
+	scratchStore, err := scratch.NewStore(scratch.Options{
+		DataDir:   rt.DataDir,
+		AppScheme: scratchScheme,
+		Guard:     guard,
+	})
+	if err != nil {
+		rt.Logger.Error("initialize scratch store failed", "error", err)
+		os.Exit(1)
+	}
+
 	bindStore := bind.NewStore[workspaceBinding](bind.Options{})
-	server, err := newServer(guard, bindStore, rt.Logger)
+	server, err := newServer(guard, bindStore, scratchStore, rt.Logger)
 	if err != nil {
 		rt.Logger.Error("initialize MCP server failed", "error", err)
 		os.Exit(1)

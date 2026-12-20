@@ -17,6 +17,7 @@ import { describe, it } from "node:test";
 import {
   API_KEY_ENV_SNIPPET,
   AuthSetupController,
+  createConfigureAISupportView,
   type AuthStatusSnapshot,
 } from "../dist/auth-setup.js";
 
@@ -388,5 +389,110 @@ describe("auth-setup anti-auto-close guard", () => {
     assert.equal(seenDismissed[0]?.envPath, "/tmp/custom-app/.env");
     assert.ok(seenStateStatuses.length > 0);
     assert.equal(seenStateStatuses[0]?.envPath, "/tmp/custom-app/.env");
+  });
+
+  it("mounts createConfigureAISupportView inside open Shadow DOM with theme sync and fallback without attachShadow", () => {
+    const controller = new AuthSetupController({
+      status: UNCONFIGURED_STATUS,
+      bridge: {
+        async configureEnterpriseAuth() {
+          throw new Error("unused");
+        },
+        async refreshAuth() {
+          throw new Error("unused");
+        },
+      },
+    });
+
+    const createFakeDoc = (withShadow: boolean): Document => {
+      const makeEl = (tag: string): Record<string, unknown> => {
+        const attrs = new Map<string, string>();
+        const children: unknown[] = [];
+        const el: Record<string, unknown> = {
+          tagName: tag,
+          id: "",
+          className: "",
+          type: "",
+          value: "",
+          htmlFor: "",
+          placeholder: "",
+          autocomplete: "",
+          textContent: "",
+          hidden: false,
+          disabled: false,
+          parentNode: null,
+          children,
+          shadowRoot: null,
+          setAttribute(k: string, v: string) {
+            attrs.set(k, v);
+          },
+          getAttribute(k: string) {
+            return attrs.get(k) ?? null;
+          },
+          removeAttribute(k: string) {
+            attrs.delete(k);
+          },
+          appendChild(child: Record<string, unknown>) {
+            child.parentNode = el;
+            children.push(child);
+            return child;
+          },
+          addEventListener() {},
+          remove() {},
+        };
+        if (withShadow) {
+          el.attachShadow = (init: { mode: string }) => {
+            assert.equal(init.mode, "open");
+            const sr = makeEl("#shadow-root");
+            el.shadowRoot = sr;
+            return sr;
+          };
+        }
+        return el;
+      };
+
+      const docEl = makeEl("html");
+      (docEl.setAttribute as (k: string, v: string) => void)("data-theme", "dark");
+      return {
+        documentElement: docEl,
+        createElement: (tag: string) => makeEl(tag),
+      } as unknown as Document;
+    };
+
+    // 1. Open Shadow DOM mode
+    const shadowView = createConfigureAISupportView({
+      controller,
+      document: createFakeDoc(true),
+    });
+    assert.equal(shadowView.element.className, "kit-auth-host");
+    assert.equal(shadowView.element.getAttribute("data-theme"), "dark");
+    assert.equal(shadowView.element.hidden, false);
+    assert.ok(shadowView.shadowRoot);
+
+    const shadowChildren = (shadowView.shadowRoot as unknown as { children: Record<string, unknown>[] }).children;
+    const styleEl = shadowChildren.find((c) => c.tagName === "style");
+    assert.ok(styleEl, "embedded <style> must be injected into Shadow Root");
+    const css = String(styleEl.textContent);
+    assert.match(css, /:host\(\[data-theme="dark"\]\)/);
+    assert.match(css, /\.kit-auth-card/);
+    assert.doesNotMatch(css, /@layer\s+kit/);
+    assert.ok(shadowChildren.some((c) => c.tagName === "section" && c.className === "kit-auth-setup"));
+
+    // Closing controller hides the host boundary cleanly
+    controller.open({ allowDismiss: true });
+    assert.equal(shadowView.element.hidden, false);
+    controller.dismiss();
+    assert.equal(shadowView.element.hidden, true);
+    shadowView.destroy();
+
+    // 2. Fallback mode when attachShadow is absent
+    const fallbackView = createConfigureAISupportView({
+      controller,
+      document: createFakeDoc(false),
+    });
+    assert.equal(fallbackView.shadowRoot, null);
+    const hostChildren = (fallbackView.element as unknown as { children: Record<string, unknown>[] }).children;
+    assert.ok(hostChildren.some((c) => c.tagName === "section" && c.className === "kit-auth-setup"));
+    fallbackView.destroy();
   });
 });
