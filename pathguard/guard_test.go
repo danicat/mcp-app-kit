@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -487,8 +488,10 @@ func TestWriteFileAtomic(t *testing.T) {
 	if err != nil {
 		t.Fatalf("stat target: %v", err)
 	}
-	if got := info.Mode().Perm(); got != 0o600 {
-		t.Fatalf("file perm = %o, want 0600", got)
+	if runtime.GOOS != "windows" {
+		if got := info.Mode().Perm(); got != 0o600 {
+			t.Fatalf("file perm = %o, want 0600", got)
+		}
 	}
 	data, err := os.ReadFile(target)
 	if err != nil || string(data) != `{"v":1}` {
@@ -503,8 +506,10 @@ func TestWriteFileAtomic(t *testing.T) {
 	if err != nil {
 		t.Fatalf("stat target after overwrite: %v", err)
 	}
-	if got := info.Mode().Perm(); got != 0o640 {
-		t.Fatalf("overwritten perm = %o, want 0640", got)
+	if runtime.GOOS != "windows" {
+		if got := info.Mode().Perm(); got != 0o640 {
+			t.Fatalf("overwritten perm = %o, want 0640", got)
+		}
 	}
 
 	// Rename failure (target is a directory) must remove the temp file.
@@ -561,8 +566,10 @@ func TestWriteFileAtomicInRoot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := info.Mode().Perm(); got != 0o600 {
-		t.Fatalf("perm = %o, want 0600", got)
+	if runtime.GOOS != "windows" {
+		if got := info.Mode().Perm(); got != 0o600 {
+			t.Fatalf("perm = %o, want 0600", got)
+		}
 	}
 	gotData, err := root.ReadFile("nested/config.json")
 	if err != nil || string(gotData) != "alpha" {
@@ -822,8 +829,10 @@ func TestWriteFileAtomicCreatesMissingParentDirs(t *testing.T) {
 	if err != nil {
 		t.Fatalf("stat target: %v", err)
 	}
-	if got := info.Mode().Perm(); got != 0o600 {
-		t.Fatalf("file perm = %o, want 0600", got)
+	if runtime.GOOS != "windows" {
+		if got := info.Mode().Perm(); got != 0o600 {
+			t.Fatalf("file perm = %o, want 0600", got)
+		}
 	}
 	data, err := os.ReadFile(target)
 	if err != nil || string(data) != `{"ok":true}` {

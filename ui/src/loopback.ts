@@ -109,41 +109,8 @@ function composeSignal(
   cleanup: () => void;
 } {
   let timedOut = false;
-
-  if (
-    typeof AbortSignal !== "undefined" &&
-    typeof AbortSignal.timeout === "function"
-  ) {
-    const timeoutSignal = AbortSignal.timeout(timeoutMs);
-    const onTimeout = (): void => {
-      timedOut = true;
-    };
-    timeoutSignal.addEventListener("abort", onTimeout, { once: true });
-
-    if (callerSignal) {
-      if (typeof AbortSignal.any === "function") {
-        const combined = AbortSignal.any([callerSignal, timeoutSignal]);
-        return {
-          signal: combined,
-          didTimeout: () => timedOut || timeoutSignal.aborted,
-          cleanup: () => {
-            timeoutSignal.removeEventListener("abort", onTimeout);
-          },
-        };
-      }
-    } else {
-      return {
-        signal: timeoutSignal,
-        didTimeout: () => timedOut || timeoutSignal.aborted,
-        cleanup: () => {
-          timeoutSignal.removeEventListener("abort", onTimeout);
-        },
-      };
-    }
-  }
-
-  // Fallback for runtimes without AbortSignal.timeout or AbortSignal.any.
   const controller = new AbortController();
+
   const onCallerAbort = (): void => {
     controller.abort(callerSignal?.reason);
   };
@@ -154,6 +121,7 @@ function composeSignal(
       callerSignal.addEventListener("abort", onCallerAbort, { once: true });
     }
   }
+
   const timer = setTimeout(() => {
     timedOut = true;
     controller.abort(new DOMException("Request timed out", "TimeoutError"));
