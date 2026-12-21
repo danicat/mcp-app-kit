@@ -58,6 +58,10 @@ func WriteFileAtomic(path string, data []byte, perm fs.FileMode) error {
 		perm,
 		fmt.Sprintf("%q", path),
 		func() error { return os.Rename(tmpPath, path) },
+		func() bool {
+			info, err := os.Stat(path)
+			return err == nil && info.IsDir()
+		},
 		func() error { return os.Remove(tmpPath) },
 	)
 }
@@ -97,6 +101,10 @@ func WriteFileAtomicInRoot(root *os.Root, rel string, data []byte, perm fs.FileM
 		perm,
 		fmt.Sprintf("%q in root", rel),
 		func() error { return root.Rename(tmpRel, cleaned) },
+		func() bool {
+			info, err := root.Stat(cleaned)
+			return err == nil && info.IsDir()
+		},
 		func() error { return root.Remove(tmpRel) },
 	)
 }
@@ -107,6 +115,7 @@ func commitTempFile(
 	perm fs.FileMode,
 	label string,
 	rename func() error,
+	isTargetDir func() bool,
 	remove func() error,
 ) error {
 	closed := false
@@ -139,7 +148,7 @@ func commitTempFile(
 	if err := f.Close(); err != nil {
 		return fmt.Errorf("pathguard: close temp file for %s: %w", label, err)
 	}
-	if err := rename(); err != nil {
+	if err := renameAtomic(rename, isTargetDir); err != nil {
 		return fmt.Errorf("pathguard: rename temp file to %s: %w", label, err)
 	}
 	renamed = true
