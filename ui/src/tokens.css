@@ -14,10 +14,13 @@
  * limitations under the License.
  */
 
+:root {
+  color-scheme: light dark;
+  accent-color: var(--ui-accent);
+}
+
 :root,
 :root[data-theme="light"] {
-  color-scheme: light;
-
   /* Typography */
   --ui-font-sans: var(
     --font-sans,
@@ -61,44 +64,46 @@
     0 24px 48px rgba(15, 23, 42, 0.14)
   );
 
-  /* Light defaults (shared by :root and explicit :root[data-theme="light"]) */
+  /* Light tonal elevation steps */
   --ui-bg: var(--color-background-primary, #f8fafc);
-  --ui-card-bg: #ffffff;
   --ui-surface: var(--color-background-secondary, #f1f5f9);
-  /* Elevated surfaces derive strictly from opaque --ui-surface, never translucent tertiary tokens */
-  --ui-surface-highest: color-mix(in srgb, var(--ui-surface) 8%, #ffffff);
+  --ui-card-bg: #ffffff;
+  /* Elevated modal/popover surface derives strictly from opaque tokens */
+  --ui-surface-highest: #ffffff;
   --ui-surface-subtle: color-mix(in srgb, var(--ui-surface) 95%, #0f172a);
 
+  /* Text & icon hierarchy (WCAG 2.2 AA >= 4.5:1 across every surface) */
   --ui-text: var(--color-text-primary, #0f172a);
   --ui-text-secondary: var(--color-text-secondary, #475569);
-  --ui-text-muted: var(--color-text-tertiary, #64748b);
+  --ui-text-muted: var(--color-text-tertiary, #526074);
   --ui-text-inverse: var(--color-text-inverse, #f8fafc);
+  --ui-icon: #334155;
 
-  /* Delicate hairline borders */
-  --ui-border: var(--color-border-primary, rgba(15, 23, 42, 0.12));
-  --ui-border-subtle: var(--color-border-secondary, rgba(15, 23, 42, 0.08));
+  /* Control borders & focus rings (WCAG 2.2 SC 1.4.11 >= 3.0:1) */
+  --ui-border: var(--color-border-primary, #78869c);
+  --ui-border-subtle: var(--color-border-secondary, #cbd5e1);
   --ui-ring: var(--color-ring-primary, #2563eb);
 
   /* Guaranteed >= 4.5:1 WCAG AA primary button contrast (#2563eb on #ffffff = 5.17:1) */
   --ui-accent: var(--color-ring-primary, #2563eb);
-  --ui-accent-hover: color-mix(in srgb, var(--ui-accent) 88%, #000000);
+  --ui-accent-hover: #1d4ed8;
   --ui-accent-fg: #ffffff;
 
   --ui-info-bg: var(--color-background-info, #eff6ff);
   --ui-info-fg: var(--color-text-info, #1d4ed8);
-  --ui-info-border: var(--color-border-info, #bfdbfe);
+  --ui-info-border: var(--color-border-info, #3b82f6);
 
   --ui-success-bg: var(--color-background-success, #ecfdf5);
   --ui-success-fg: var(--color-text-success, #047857);
-  --ui-success-border: var(--color-border-success, #a7f3d0);
+  --ui-success-border: var(--color-border-success, #108560);
 
   --ui-warning-bg: var(--color-background-warning, #fffbeb);
-  --ui-warning-fg: var(--color-text-warning, #b45309);
-  --ui-warning-border: var(--color-border-warning, #fde68a);
+  --ui-warning-fg: var(--color-text-warning, #9a4508);
+  --ui-warning-border: var(--color-border-warning, #b46309);
 
   --ui-danger-bg: var(--color-background-danger, #fef2f2);
   --ui-danger-fg: var(--color-text-danger, #b91c1c);
-  --ui-danger-border: var(--color-border-danger, #fecaca);
+  --ui-danger-border: var(--color-border-danger, #d63b3b);
 
   --ui-disabled-bg: var(--color-background-disabled, #e2e8f0);
   --ui-disabled-fg: var(--color-text-disabled, #64748b);
@@ -120,6 +125,10 @@
   --ui-space-6: 28px;
 }
 
+:root[data-theme="light"] {
+  color-scheme: light;
+}
+
 :root[data-theme="dark"] {
   color-scheme: dark;
 
@@ -139,51 +148,55 @@
     0 28px 56px rgba(0, 0, 0, 0.42)
   );
 
-  --ui-bg: var(--color-background-primary, #111318);
-  --ui-card-bg: #1c2029;
-  --ui-surface: var(--color-background-secondary, #161a22);
-  --ui-surface-highest: color-mix(in srgb, var(--ui-surface) 88%, #ffffff);
-  --ui-surface-subtle: color-mix(in srgb, var(--ui-surface) 92%, #000000);
+  /* Material Design 3 tonal dark surface elevation:
+   * base (#16181f) -> toolbar/chrome (#1e212b) -> card/banner (#262a36) -> modal/popover (#2e3342) */
+  --ui-bg: var(--color-background-primary, #16181f);
+  --ui-surface: var(--color-background-secondary, #1e212b);
+  --ui-card-bg: #262a36;
+  --ui-surface-highest: #2e3342;
+  --ui-surface-subtle: #1a1d26;
 
-  --ui-text: var(--color-text-primary, #f3f4f6);
-  --ui-text-secondary: var(--color-text-secondary, #cbd5e1);
-  --ui-text-muted: var(--color-text-tertiary, #94a3b8);
-  --ui-text-inverse: var(--color-text-inverse, #18181b);
+  /* Off-white hierarchy (avoids #fff-on-#000 halation; >= 4.5:1 on every elevation step) */
+  --ui-text: var(--color-text-primary, #eaeff7);
+  --ui-text-secondary: var(--color-text-secondary, #b4bfd0);
+  --ui-text-muted: var(--color-text-tertiary, #a3b0c4);
+  --ui-text-inverse: var(--color-text-inverse, #16181f);
+  --ui-icon: #d4dce8;
 
-  /* Delicate dark hairline borders */
-  --ui-border: var(--color-border-primary, rgba(255, 255, 255, 0.14));
-  --ui-border-subtle: var(--color-border-secondary, rgba(255, 255, 255, 0.09));
-  --ui-ring: var(--color-ring-primary, #60a5fa);
+  /* Interactive borders & focus rings (WCAG 2.2 SC 1.4.11 >= 3.0:1 across all dark elevations) */
+  --ui-border: var(--color-border-primary, #8390a8);
+  --ui-border-subtle: var(--color-border-secondary, #3e4559);
+  --ui-ring: var(--color-ring-primary, #8ab4f8);
 
-  /* Guaranteed >= 4.5:1 WCAG AA primary button contrast with #ffffff */
-  --ui-accent: var(--color-ring-primary, #2563eb);
-  --ui-accent-hover: color-mix(in srgb, var(--ui-accent) 88%, #000000);
-  --ui-accent-fg: #ffffff;
+  /* Desaturated, higher-luminance dark accent (#0d1b33 on #8ab4f8 = 8.16:1) */
+  --ui-accent: var(--color-ring-primary, #8ab4f8);
+  --ui-accent-hover: #a8c7fa;
+  --ui-accent-fg: #0d1b33;
 
-  --ui-info-bg: var(--color-background-info, #172554);
-  --ui-info-fg: var(--color-text-info, #93c5fd);
-  --ui-info-border: var(--color-border-info, #1e40af);
+  --ui-info-bg: var(--color-background-info, #1b2b48);
+  --ui-info-fg: var(--color-text-info, #c2dcff);
+  --ui-info-border: var(--color-border-info, #7aa8eb);
 
-  --ui-success-bg: var(--color-background-success, #064e3b);
-  --ui-success-fg: var(--color-text-success, #6ee7b7);
-  --ui-success-border: var(--color-border-success, #047857);
+  --ui-success-bg: var(--color-background-success, #14352c);
+  --ui-success-fg: var(--color-text-success, #9ef0cc);
+  --ui-success-border: var(--color-border-success, #57b894);
 
-  --ui-warning-bg: var(--color-background-warning, #451a03);
-  --ui-warning-fg: var(--color-text-warning, #fcd34d);
-  --ui-warning-border: var(--color-border-warning, #92400e);
+  --ui-warning-bg: var(--color-background-warning, #3b2810);
+  --ui-warning-fg: var(--color-text-warning, #fde08d);
+  --ui-warning-border: var(--color-border-warning, #d49b38);
 
-  --ui-danger-bg: var(--color-background-danger, #450a0a);
-  --ui-danger-fg: var(--color-text-danger, #fca5a5);
-  --ui-danger-border: var(--color-border-danger, #991b1b);
+  --ui-danger-bg: var(--color-background-danger, #3f1b22);
+  --ui-danger-fg: var(--color-text-danger, #ffc2c9);
+  --ui-danger-border: var(--color-border-danger, #e07a88);
 
-  --ui-disabled-bg: var(--color-background-disabled, #27272a);
-  --ui-disabled-fg: var(--color-text-disabled, #94a3b8);
+  --ui-disabled-bg: var(--color-background-disabled, #232734);
+  --ui-disabled-fg: var(--color-text-disabled, #8b95a7);
 
   /* 100% opaque inverse tooltip tokens (Dark Mode) */
-  --ui-tooltip-bg: #f8fafc;
-  --ui-tooltip-fg: #18181b;
-  --ui-tooltip-kbd-bg: #e2e8f0;
-  --ui-backdrop: rgba(0, 0, 0, 0.66);
+  --ui-tooltip-bg: #eaeff7;
+  --ui-tooltip-fg: #16181f;
+  --ui-tooltip-kbd-bg: #d4dce8;
+  --ui-backdrop: rgba(8, 10, 15, 0.72);
 }
 
 @media (prefers-color-scheme: dark) {
@@ -206,47 +219,48 @@
       0 28px 56px rgba(0, 0, 0, 0.42)
     );
 
-    --ui-bg: var(--color-background-primary, #111318);
-    --ui-card-bg: #1c2029;
-    --ui-surface: var(--color-background-secondary, #161a22);
-    --ui-surface-highest: color-mix(in srgb, var(--ui-surface) 88%, #ffffff);
-    --ui-surface-subtle: color-mix(in srgb, var(--ui-surface) 92%, #000000);
+    --ui-bg: var(--color-background-primary, #16181f);
+    --ui-surface: var(--color-background-secondary, #1e212b);
+    --ui-card-bg: #262a36;
+    --ui-surface-highest: #2e3342;
+    --ui-surface-subtle: #1a1d26;
 
-    --ui-text: var(--color-text-primary, #f3f4f6);
-    --ui-text-secondary: var(--color-text-secondary, #cbd5e1);
-    --ui-text-muted: var(--color-text-tertiary, #94a3b8);
-    --ui-text-inverse: var(--color-text-inverse, #18181b);
+    --ui-text: var(--color-text-primary, #eaeff7);
+    --ui-text-secondary: var(--color-text-secondary, #b4bfd0);
+    --ui-text-muted: var(--color-text-tertiary, #a3b0c4);
+    --ui-text-inverse: var(--color-text-inverse, #16181f);
+    --ui-icon: #d4dce8;
 
-    --ui-border: var(--color-border-primary, rgba(255, 255, 255, 0.14));
-    --ui-border-subtle: var(--color-border-secondary, rgba(255, 255, 255, 0.09));
-    --ui-ring: var(--color-ring-primary, #60a5fa);
+    --ui-border: var(--color-border-primary, #8390a8);
+    --ui-border-subtle: var(--color-border-secondary, #3e4559);
+    --ui-ring: var(--color-ring-primary, #8ab4f8);
 
-    --ui-accent: var(--color-ring-primary, #2563eb);
-    --ui-accent-hover: color-mix(in srgb, var(--ui-accent) 88%, #000000);
-    --ui-accent-fg: #ffffff;
+    --ui-accent: var(--color-ring-primary, #8ab4f8);
+    --ui-accent-hover: #a8c7fa;
+    --ui-accent-fg: #0d1b33;
 
-    --ui-info-bg: var(--color-background-info, #172554);
-    --ui-info-fg: var(--color-text-info, #93c5fd);
-    --ui-info-border: var(--color-border-info, #1e40af);
+    --ui-info-bg: var(--color-background-info, #1b2b48);
+    --ui-info-fg: var(--color-text-info, #c2dcff);
+    --ui-info-border: var(--color-border-info, #7aa8eb);
 
-    --ui-success-bg: var(--color-background-success, #064e3b);
-    --ui-success-fg: var(--color-text-success, #6ee7b7);
-    --ui-success-border: var(--color-border-success, #047857);
+    --ui-success-bg: var(--color-background-success, #14352c);
+    --ui-success-fg: var(--color-text-success, #9ef0cc);
+    --ui-success-border: var(--color-border-success, #57b894);
 
-    --ui-warning-bg: var(--color-background-warning, #451a03);
-    --ui-warning-fg: var(--color-text-warning, #fcd34d);
-    --ui-warning-border: var(--color-border-warning, #92400e);
+    --ui-warning-bg: var(--color-background-warning, #3b2810);
+    --ui-warning-fg: var(--color-text-warning, #fde08d);
+    --ui-warning-border: var(--color-border-warning, #d49b38);
 
-    --ui-danger-bg: var(--color-background-danger, #450a0a);
-    --ui-danger-fg: var(--color-text-danger, #fca5a5);
-    --ui-danger-border: var(--color-border-danger, #991b1b);
+    --ui-danger-bg: var(--color-background-danger, #3f1b22);
+    --ui-danger-fg: var(--color-text-danger, #ffc2c9);
+    --ui-danger-border: var(--color-border-danger, #e07a88);
 
-    --ui-disabled-bg: var(--color-background-disabled, #27272a);
-    --ui-disabled-fg: var(--color-text-disabled, #94a3b8);
+    --ui-disabled-bg: var(--color-background-disabled, #232734);
+    --ui-disabled-fg: var(--color-text-disabled, #8b95a7);
 
-    --ui-tooltip-bg: #f8fafc;
-    --ui-tooltip-fg: #18181b;
-    --ui-tooltip-kbd-bg: #e2e8f0;
-    --ui-backdrop: rgba(0, 0, 0, 0.66);
+    --ui-tooltip-bg: #eaeff7;
+    --ui-tooltip-fg: #16181f;
+    --ui-tooltip-kbd-bg: #d4dce8;
+    --ui-backdrop: rgba(8, 10, 15, 0.72);
   }
 }

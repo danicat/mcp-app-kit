@@ -71,7 +71,7 @@ body {
   padding: var(--ui-space-2) var(--ui-space-3);
   border: 0;
   border-bottom: var(--ui-border-width) solid var(--ui-border-subtle);
-  background-color: var(--ui-card-bg);
+  background-color: var(--ui-surface);
   color: var(--ui-text);
   font-family: var(--ui-font-sans);
   line-height: 1.4;
@@ -147,7 +147,7 @@ body {
   padding: var(--ui-space-2) var(--ui-space-3);
   border: 0;
   border-top: var(--ui-border-width) solid var(--ui-border-subtle);
-  background-color: var(--ui-card-bg);
+  background-color: var(--ui-surface);
   color: var(--ui-text);
   font-family: var(--ui-font-sans);
   line-height: 1.4;
@@ -163,6 +163,13 @@ body {
   display: inline-block;
   vertical-align: middle;
   overflow: visible;
+  color: var(--ui-icon, currentColor);
+}
+
+.kit-btn-primary .kit-icon,
+.kit-btn:disabled .kit-icon,
+.kit-btn[aria-disabled="true"] .kit-icon {
+  color: currentColor;
 }
 
 /* Buttons */
@@ -200,8 +207,8 @@ body {
 }
 
 .kit-btn:hover:not(:disabled) {
-  background-color: var(--ui-surface);
-  border-color: var(--ui-border);
+  background-color: var(--ui-surface-highest);
+  border-color: var(--ui-ring);
   color: var(--ui-text);
 }
 
@@ -214,11 +221,13 @@ body {
   outline-offset: 2px;
 }
 
-.kit-btn:disabled {
+.kit-btn:disabled,
+.kit-btn[aria-disabled="true"] {
   background-color: var(--ui-disabled-bg);
   color: var(--ui-disabled-fg);
   border-color: var(--ui-border-subtle);
   box-shadow: none;
+  opacity: 0.7;
   cursor: not-allowed;
 }
 
@@ -255,8 +264,8 @@ body {
 }
 
 .kit-btn-ghost:hover:not(:disabled) {
-  background-color: var(--ui-surface);
-  border-color: transparent;
+  background-color: var(--ui-card-bg);
+  border-color: var(--ui-border);
   color: var(--ui-text);
 }
 
@@ -266,6 +275,12 @@ body {
   width: 32px;
   height: 32px;
   border-radius: 8px;
+  color: var(--ui-icon, var(--ui-text));
+}
+
+.kit-btn-icon:disabled,
+.kit-btn-icon[aria-disabled="true"] {
+  color: var(--ui-disabled-fg);
 }
 
 /* Status pills */
@@ -620,7 +635,7 @@ body {
   padding: var(--ui-space-2) var(--ui-space-3);
   border: 0;
   border-bottom: var(--ui-border-width) solid var(--ui-border-subtle);
-  background-color: var(--ui-card-bg);
+  background-color: var(--ui-surface);
   min-width: 0;
 }
 
@@ -732,7 +747,7 @@ body {
   padding: 24px 24px 20px;
   border-radius: 16px;
   border: var(--ui-border-width) solid var(--ui-border);
-  background-color: var(--ui-card-bg);
+  background-color: var(--ui-surface-highest);
   color: var(--ui-text);
   font-family: var(--ui-font-sans);
   line-height: 1.45;
@@ -869,7 +884,7 @@ dialog.kit-settings-dialog {
   max-height: calc(100vh - 32px);
   border: var(--ui-border-width) solid var(--ui-border);
   border-radius: 16px;
-  background-color: var(--ui-card-bg);
+  background-color: var(--ui-surface-highest);
   color: var(--ui-text);
   font-family: var(--ui-font-sans);
   font-size: 14px;
@@ -894,7 +909,7 @@ dialog.kit-settings-dialog::backdrop {
   margin: 0;
   padding: 0;
   max-height: calc(100vh - 32px);
-  background-color: var(--ui-card-bg);
+  background-color: var(--ui-surface-highest);
   color: var(--ui-text);
   font-family: var(--ui-font-sans);
   line-height: 1.45;
@@ -911,7 +926,7 @@ dialog.kit-settings-dialog::backdrop {
   padding: 16px 20px;
   border: 0;
   border-bottom: var(--ui-border-width) solid var(--ui-border-subtle);
-  background-color: var(--ui-card-bg);
+  background-color: var(--ui-surface-highest);
   color: var(--ui-text);
   min-width: 0;
 }
@@ -935,7 +950,7 @@ dialog.kit-settings-dialog::backdrop {
   gap: 16px;
   margin: 0;
   padding: 20px;
-  background-color: var(--ui-card-bg);
+  background-color: var(--ui-surface-highest);
   color: var(--ui-text);
   overflow: auto;
   min-width: 0;
@@ -978,7 +993,7 @@ dialog.kit-settings-dialog::backdrop {
   padding: 18px 20px;
   border-radius: 12px;
   border: var(--ui-border-width) solid var(--ui-border-subtle);
-  background-color: var(--ui-bg);
+  background-color: var(--ui-surface);
   color: var(--ui-text);
   font-family: var(--ui-font-sans);
   line-height: 1.45;

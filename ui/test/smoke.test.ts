@@ -32,6 +32,9 @@ import { parseSmokeCliArgs, runSmokeCli } from "../dist/smoke-cli.js";
  * used by real-Chromium regression fixtures.
  */
 const CLEAN_UNLAYERED_CSS = `
+:root {
+  color-scheme: light dark;
+}
 :root,
 :root[data-theme="light"] {
   color-scheme: light;
@@ -41,8 +44,9 @@ const CLEAN_UNLAYERED_CSS = `
   --ui-surface-subtle: color-mix(in srgb, var(--ui-surface) 96%, #0f172a);
   --ui-text: #111827;
   --ui-text-secondary: #374151;
-  --ui-border: #d1d5db;
-  --ui-border-subtle: #e5e7eb;
+  --ui-icon: #334155;
+  --ui-border: #78869c;
+  --ui-border-subtle: #cbd5e1;
   --ui-accent: #1d4ed8;
   --ui-accent-fg: #ffffff;
   --ui-tooltip-bg: #18181b;
@@ -51,19 +55,20 @@ const CLEAN_UNLAYERED_CSS = `
 }
 :root[data-theme="dark"] {
   color-scheme: dark;
-  --ui-bg: #111318;
-  --ui-surface: #1a1d24;
-  --ui-surface-highest: color-mix(in srgb, var(--ui-surface) 90%, #ffffff);
-  --ui-surface-subtle: color-mix(in srgb, var(--ui-surface) 94%, #000000);
-  --ui-text: #f3f4f6;
-  --ui-text-secondary: #cbd5e1;
-  --ui-border: #334155;
-  --ui-border-subtle: #27303f;
-  --ui-accent: #2563eb;
-  --ui-accent-fg: #ffffff;
-  --ui-tooltip-bg: #f8fafc;
-  --ui-tooltip-fg: #18181b;
-  --ui-backdrop: rgba(0, 0, 0, 0.68);
+  --ui-bg: #16181f;
+  --ui-surface: #1e212b;
+  --ui-surface-highest: #2e3342;
+  --ui-surface-subtle: #1a1d26;
+  --ui-text: #eaeff7;
+  --ui-text-secondary: #b4bfd0;
+  --ui-icon: #d4dce8;
+  --ui-border: #8390a8;
+  --ui-border-subtle: #3e4559;
+  --ui-accent: #8ab4f8;
+  --ui-accent-fg: #0d1b33;
+  --ui-tooltip-bg: #eaeff7;
+  --ui-tooltip-fg: #16181f;
+  --ui-backdrop: rgba(8, 10, 15, 0.72);
 }
 *, *::before, *::after { box-sizing: border-box; }
 [hidden] { display: none !important; }
@@ -245,17 +250,21 @@ function buildShadowIsolatedHostileResetHtml(): string {
   <meta name="color-scheme" content="light dark" />
   <title>Shadow Isolated Under Hostile Reset</title>
   <style>
+    :root {
+      color-scheme: light dark;
+    }
     :root, :root[data-theme="light"] {
       color-scheme: light;
-      --ui-bg: #ffffff;
-      --ui-surface: #f4f5f7;
-      --ui-surface-highest: color-mix(in srgb, var(--ui-surface) 92%, #ffffff);
+      --ui-bg: #f8fafc;
+      --ui-surface: #f1f5f9;
+      --ui-surface-highest: #ffffff;
       --ui-surface-subtle: color-mix(in srgb, var(--ui-surface) 96%, #0f172a);
-      --ui-text: #111827;
-      --ui-text-secondary: #374151;
-      --ui-border: #d1d5db;
-      --ui-border-subtle: #e5e7eb;
-      --ui-accent: #1d4ed8;
+      --ui-text: #0f172a;
+      --ui-text-secondary: #475569;
+      --ui-icon: #334155;
+      --ui-border: #78869c;
+      --ui-border-subtle: #cbd5e1;
+      --ui-accent: #2563eb;
       --ui-accent-fg: #ffffff;
       --ui-tooltip-bg: #18181b;
       --ui-tooltip-fg: #f8fafc;
@@ -263,19 +272,20 @@ function buildShadowIsolatedHostileResetHtml(): string {
     }
     :root[data-theme="dark"] {
       color-scheme: dark;
-      --ui-bg: #111318;
-      --ui-surface: #1a1d24;
-      --ui-surface-highest: color-mix(in srgb, var(--ui-surface) 90%, #ffffff);
-      --ui-surface-subtle: color-mix(in srgb, var(--ui-surface) 94%, #000000);
-      --ui-text: #f3f4f6;
-      --ui-text-secondary: #cbd5e1;
-      --ui-border: #334155;
-      --ui-border-subtle: #27303f;
-      --ui-accent: #2563eb;
-      --ui-accent-fg: #ffffff;
-      --ui-tooltip-bg: #f8fafc;
-      --ui-tooltip-fg: #18181b;
-      --ui-backdrop: rgba(0, 0, 0, 0.68);
+      --ui-bg: #16181f;
+      --ui-surface: #1e212b;
+      --ui-surface-highest: #2e3342;
+      --ui-surface-subtle: #1a1d26;
+      --ui-text: #eaeff7;
+      --ui-text-secondary: #b4bfd0;
+      --ui-icon: #d4dce8;
+      --ui-border: #8390a8;
+      --ui-border-subtle: #3e4559;
+      --ui-accent: #8ab4f8;
+      --ui-accent-fg: #0d1b33;
+      --ui-tooltip-bg: #eaeff7;
+      --ui-tooltip-fg: #16181f;
+      --ui-backdrop: rgba(8, 10, 15, 0.72);
     }
     /* Hostile app-wide light-DOM reset that would destroy un-isolated widgets */
     * { margin: 0 !important; padding: 0 !important; box-sizing: border-box; }
@@ -977,6 +987,78 @@ describe("smoke", () => {
       ]);
       assert.equal(parsed.videoDir, videoDir);
       assert.equal(parsed.videoFormat, "webm");
+    } finally {
+      await rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("real Chromium (requireBrowser: true) catches dark-mode low-contrast secondary text, faint input borders, and dim toolbar icons (WCAG 2.2 SC 1.4.11)", async () => {
+    const brokenHtml = buildHealthyCleanHtml(
+      `#low-contrast-meta { color: #566074; }
+       #faint-input {
+         background: #262a36;
+         border: 1px solid rgba(255, 255, 255, 0.12);
+       }
+       #dim-icon-btn {
+         background: #1e212b;
+         border: 1px solid #8390a8;
+         color: #464e61;
+         padding: 6px;
+       }
+       #disabled-icon-btn {
+         background: #1e212b;
+         border: 1px solid #3e4559;
+         color: #464e61;
+         padding: 6px;
+       }`,
+      `<p id="low-contrast-meta" class="kit-settings-card-detail">Dim dark metadata</p>
+       <input id="faint-input" class="kit-input" type="text" value="API key" aria-label="Faint border input" />
+       <button id="dim-icon-btn" type="button" class="kit-btn kit-btn-icon" aria-label="Dim icon">
+         <svg class="kit-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75"><circle cx="12" cy="12" r="8"/></svg>
+       </button>
+       <button id="disabled-icon-btn" type="button" class="kit-btn kit-btn-icon" aria-label="Disabled icon" disabled>
+         <svg class="kit-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75"><circle cx="12" cy="12" r="8"/></svg>
+       </button>`,
+    );
+
+    const tmpDir = await mkdtemp(join(tmpdir(), "mcp-app-kit-smoke-wcag22-"));
+    try {
+      const htmlPath = join(tmpDir, "wcag22-dark.html");
+      await writeFile(htmlPath, brokenHtml, "utf8");
+
+      const report = await runSmokeChecks(htmlPath, {
+        requireBrowser: true,
+        viewportWidths: [380],
+        themes: ["dark"],
+      });
+
+      assert.equal(report.browser.executed, true);
+      assert.equal(report.browser.status, "failed");
+      assert.equal(report.ok, false);
+
+      assert.ok(
+        report.browser.details.some(
+          (d) => /WCAG AA contrast failure/i.test(d) && /#low-contrast-meta/i.test(d),
+        ),
+        `Expected dark-mode secondary text contrast failure, got:\n${report.browser.details.join("\n")}`,
+      );
+      assert.ok(
+        report.browser.details.some(
+          (d) => /WCAG 2\.2 SC 1\.4\.11 border contrast failure/i.test(d) && /#faint-input/i.test(d),
+        ),
+        `Expected WCAG 2.2 SC 1.4.11 border contrast failure on #faint-input, got:\n${report.browser.details.join("\n")}`,
+      );
+      assert.ok(
+        report.browser.details.some(
+          (d) => /WCAG 2\.2 SC 1\.4\.11 icon contrast failure/i.test(d),
+        ),
+        `Expected WCAG 2.2 SC 1.4.11 icon contrast failure on #dim-icon-btn, got:\n${report.browser.details.join("\n")}`,
+      );
+      assert.equal(
+        report.browser.details.some((d) => /#disabled-icon-btn/i.test(d)),
+        false,
+        `Disabled icon button should be exempt from active contrast failures, got:\n${report.browser.details.join("\n")}`,
+      );
     } finally {
       await rm(tmpDir, { recursive: true, force: true });
     }

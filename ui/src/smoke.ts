@@ -584,7 +584,7 @@ const IN_PAGE_SMOKE_RUNTIME = `(() => {
       cur = getParentCrossShadow(cur);
     }
     const base = theme === "dark"
-      ? { r: 17, g: 19, b: 24, a: 1 }
+      ? { r: 22, g: 24, b: 31, a: 1 }
       : { r: 255, g: 255, b: 255, a: 1 };
     let acc = base;
     for (let i = layers.length - 1; i >= 0; i--) {
@@ -745,15 +745,32 @@ const IN_PAGE_SMOKE_RUNTIME = `(() => {
       }
     }
 
-    // 3. WCAG AA computed contrast guard
+    // 3. WCAG 2.2 AA computed text contrast guard (Light & Dark, including secondary text & banners)
+    function isControlDisabled(el) {
+      let cur = el;
+      while (cur) {
+        if (
+          (typeof cur.matches === "function" && cur.matches(":disabled")) ||
+          cur.getAttribute("aria-disabled") === "true"
+        ) {
+          return true;
+        }
+        cur = getParentCrossShadow(cur);
+      }
+      return false;
+    }
+
     const contrastTargets = queryAllDeep(
       root,
-      ".kit-btn, .kit-btn-primary, .kit-pill, .kit-status, .kit-tooltip, .kit-auth-tab, .kit-settings-scope-btn, .kit-bind-inline-error, .kit-notice-banner, h1, h2, h3, h4, h5, h6",
+      ".kit-btn, .kit-btn-primary, .kit-pill, .kit-status, .kit-tooltip, .kit-auth-tab, .kit-settings-scope-btn, .kit-bind-inline-error, .kit-bind-inline-error-text, .kit-notice-banner, .kit-notice-banner-text, .kit-label, .kit-input, .kit-code, .kit-connect-description, .kit-settings-card-detail, .kit-settings-scope-hint, .kit-auth-subtitle, .kit-auth-help, .kit-auth-reason, .kit-bind-lock-detail, p, label, h1, h2, h3, h4, h5, h6",
     );
     for (const el of contrastTargets) {
       if (!isElementVisible(el)) continue;
-      if (el.matches(":disabled") || el.getAttribute("aria-disabled") === "true") continue;
-      const text = (el.textContent || "").trim().replace(/\\s+/g, " ");
+      if (isControlDisabled(el)) continue;
+      const isFormControl = el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.tagName === "SELECT";
+      const text = isFormControl
+        ? ((el.value || el.getAttribute("placeholder") || el.tagName.toLowerCase()) + "").trim().replace(/\\s+/g, " ")
+        : (el.textContent || "").trim().replace(/\\s+/g, " ");
       if (!text) continue;
 
       const cs = getComputedStyle(el);
@@ -772,6 +789,85 @@ const IN_PAGE_SMOKE_RUNTIME = `(() => {
           ' ("' + text.slice(0, 40) + '"): fg=' + formatRgb(fg) +
           " bg=" + formatRgb(bg) +
           " ratio=" + ratio.toFixed(2) + ":1 (min " + minRatio.toFixed(1) + ":1).",
+        );
+      }
+    }
+
+    // 4. WCAG 2.2 SC 1.4.11 Non-Text Contrast (>= 3.0:1) for active borders & icons
+    const borderTargets = queryAllDeep(
+      root,
+      'input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]), textarea, select, .kit-input, .kit-btn:not(.kit-btn-ghost), .kit-bind-pill, .kit-pill',
+    );
+    for (const el of borderTargets) {
+      if (!isElementVisible(el)) continue;
+      if (isControlDisabled(el)) continue;
+
+      const cs = getComputedStyle(el);
+      const parentBg = resolveEffectiveBackground(getParentCrossShadow(el), theme);
+      const ownBg = resolveEffectiveBackground(el, theme);
+      const fillRatio = contrastRatio(ownBg, parentBg);
+      if (fillRatio + 0.005 >= 3.0) {
+        continue;
+      }
+
+      const borderW = parseFloat(cs.borderTopWidth) || 0;
+      const borderRaw = parseColor(cs.borderTopColor);
+      if (borderW >= 0.5 && borderRaw.a > 0.01) {
+        const resolvedBorder = compositeOver(borderRaw, parentBg);
+        const borderRatio = Math.max(
+          contrastRatio(resolvedBorder, parentBg),
+          contrastRatio(resolvedBorder, ownBg),
+        );
+        if (borderRatio + 0.005 < 3.0) {
+          failures.push(
+            "[" + scopeLabel + "] WCAG 2.2 SC 1.4.11 border contrast failure on " + describeElement(el) +
+            ": border=" + formatRgb(resolvedBorder) +
+            " bg=" + formatRgb(parentBg) +
+            " ratio=" + borderRatio.toFixed(2) + ":1 (min 3.0:1).",
+          );
+        }
+      } else {
+        failures.push(
+          "[" + scopeLabel + "] WCAG 2.2 SC 1.4.11 control boundary contrast failure on " + describeElement(el) +
+          ": fill=" + formatRgb(ownBg) +
+          " bg=" + formatRgb(parentBg) +
+          " ratio=" + fillRatio.toFixed(2) + ":1 (min 3.0:1).",
+        );
+      }
+    }
+
+    const iconTargets = queryAllDeep(
+      root,
+      'svg.kit-icon, button svg, [role="button"] svg, a[href] svg, .kit-btn-icon svg',
+    );
+    for (const svg of iconTargets) {
+      if (!isElementVisible(svg)) continue;
+      if (isControlDisabled(svg)) continue;
+
+      const bg = resolveEffectiveBackground(svg, theme);
+      const shape = svg.querySelector("path, circle, rect, line, polyline, polygon") || svg;
+      const shapeCs = getComputedStyle(shape);
+      const svgCs = getComputedStyle(svg);
+
+      let rawIconColor = "";
+      if (shapeCs.stroke && shapeCs.stroke !== "none" && shapeCs.stroke !== "transparent") {
+        rawIconColor = shapeCs.stroke;
+      } else if (shapeCs.fill && shapeCs.fill !== "none" && shapeCs.fill !== "transparent") {
+        rawIconColor = shapeCs.fill;
+      } else {
+        rawIconColor = svgCs.color;
+      }
+
+      const parsedIcon = parseColor(rawIconColor);
+      if (parsedIcon.a <= 0.01) continue;
+      const iconFg = compositeOver(parsedIcon, bg);
+      const iconRatio = contrastRatio(iconFg, bg);
+      if (iconRatio + 0.005 < 3.0) {
+        failures.push(
+          "[" + scopeLabel + "] WCAG 2.2 SC 1.4.11 icon contrast failure on " + describeElement(svg) +
+          ": icon=" + formatRgb(iconFg) +
+          " bg=" + formatRgb(bg) +
+          " ratio=" + iconRatio.toFixed(2) + ":1 (min 3.0:1).",
         );
       }
     }

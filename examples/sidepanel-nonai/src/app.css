@@ -37,7 +37,7 @@
 .sp-bind-error-slot {
   padding: var(--ui-space-2) var(--ui-space-3);
   border-bottom: var(--ui-border-width) solid var(--ui-border-subtle);
-  background-color: var(--ui-card-bg);
+  background-color: var(--ui-surface);
 }
 
 .sp-bind-error-slot[hidden] {
