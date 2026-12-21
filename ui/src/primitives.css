@@ -576,17 +576,18 @@ body {
   box-sizing: border-box;
   display: flex;
   align-items: center;
+  justify-content: space-between;
   flex-wrap: wrap;
   gap: 8px;
   margin: 0;
-  padding: 6px 10px;
+  padding: 8px 12px;
   border-radius: 8px;
   border: var(--ui-border-width) solid var(--ui-danger-border);
   background-color: var(--ui-danger-bg);
   color: var(--ui-danger-fg);
   font-family: var(--ui-font-sans);
   font-size: 12px;
-  line-height: 1.35;
+  line-height: 1.4;
   max-width: 100%;
 }
 
@@ -596,9 +597,20 @@ body {
 
 .kit-bind-inline-error-text {
   box-sizing: border-box;
+  flex: 1 1 180px;
   margin: 0;
   padding: 0;
   overflow-wrap: anywhere;
+}
+
+.kit-bind-inline-error-actions {
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin: 0;
+  padding: 0;
 }
 
 /* Shadow-DOM-isolated workspace binding lock overlay */
@@ -930,6 +942,117 @@ dialog.kit-settings-dialog::backdrop {
   gap: var(--ui-space-2);
   margin: 0;
   padding: 4px 0 0;
+}
+
+/* Two-tier Settings Scope Switcher (General / This Workspace) */
+.kit-settings-scope-wrap {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+}
+
+.kit-settings-scope-bar {
+  box-sizing: border-box;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px;
+  margin: 0;
+  padding: 4px;
+  border-radius: 10px;
+  background-color: var(--ui-surface);
+  border: var(--ui-border-width) solid var(--ui-border-subtle);
+  min-width: 0;
+}
+
+.kit-settings-scope-btn {
+  box-sizing: border-box;
+  appearance: none;
+  margin: 0;
+  padding: 7px 12px;
+  border: var(--ui-border-width) solid transparent;
+  border-radius: 7px;
+  background-color: transparent;
+  color: var(--ui-text-secondary);
+  font-family: var(--ui-font-sans);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.25;
+  cursor: pointer;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  transition:
+    background-color 140ms ease,
+    border-color 140ms ease,
+    color 140ms ease,
+    box-shadow 140ms ease;
+}
+
+.kit-settings-scope-btn:hover:not(:disabled):not([aria-checked="true"]) {
+  color: var(--ui-text);
+}
+
+.kit-settings-scope-btn[aria-checked="true"] {
+  background-color: var(--ui-card-bg);
+  border-color: var(--ui-border-subtle);
+  color: var(--ui-text);
+  font-weight: 600;
+  box-shadow: var(--ui-shadow-sm);
+}
+
+.kit-settings-scope-btn:disabled {
+  color: var(--ui-disabled-fg);
+  cursor: not-allowed;
+  opacity: 0.72;
+}
+
+.kit-settings-scope-btn:focus-visible {
+  outline: 2px solid var(--ui-ring);
+  outline-offset: 1px;
+}
+
+.kit-settings-scope-hint {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+  font-family: var(--ui-font-sans);
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--ui-text-secondary);
+  overflow-wrap: anywhere;
+}
+
+.kit-settings-override-row {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 2px 0 0;
+  padding: 0;
+  min-width: 0;
+}
+
+.kit-settings-override-row[hidden] {
+  display: none !important;
+}
+
+.kit-settings-override-badge {
+  font-size: 11px;
+  font-weight: 500;
+  padding: 2px 8px;
+}
+
+.kit-settings-reset-btn {
+  min-height: 28px;
+  padding: 4px 8px;
+  font-size: 12px;
 }
 
 /* Narrow side-panel adaptation (380px to 440px) */

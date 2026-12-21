@@ -18,6 +18,7 @@ import {
   attachDialogLightDismissFallback,
   createSettingsDialog,
   renderAIAuthCard,
+  renderWorkspaceOverrideIndicator,
 } from "../dist/settings-dialog.js";
 
 interface FakeDialog {
@@ -292,12 +293,12 @@ describe("settings-dialog", () => {
     );
     assert.ok(card);
     const renderedCopy = textNodes.join(" ");
-    assert.match(renderedCopy, /AI Authentication/);
+    assert.match(renderedCopy, /App AI/);
     assert.match(renderedCopy, /Enterprise \/ ADC/);
-    assert.match(renderedCopy, /Configure AI support/);
+    assert.match(renderedCopy, /Configure App AI/);
     assert.doesNotMatch(
       renderedCopy,
-      /Layer 1|Read-Only|mode 0600|never stored through this UI/i,
+      /Layer 1|Read-Only|mode 0600|never stored through this UI|Local AI|Local Gemini|local API key/i,
     );
 
     // setAuthStatus updates the card while preserving onConfigure callback

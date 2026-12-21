@@ -16,7 +16,9 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
   BindAbortedError,
+  BindRejectedError,
   BindTimeoutError,
+  DEFAULT_BIND_REJECT_REASON,
   MAX_BIND_TOKEN_LEN,
   MIN_BIND_TOKEN_LEN,
   UNBOUND_AGENT_SAFETY_NOTICE,
@@ -57,13 +59,97 @@ describe("bind", () => {
     assert.equal(isValidBindToken("bad!token#with$invalid_chars1234"), false);
   });
 
-  it("formats the exact Connect Workspace plain-text envelope", () => {
+  it("formats the exact Connect Workspace plain-text envelope with bind_error rejection guidance", () => {
     const token = "AbCdEfGhIjKlMnOpQrStUvWxYz01";
     const msg = formatConnectMessage("Studio App", "open_studio", token);
     assert.equal(
       msg,
-      `[Studio App · Connect Workspace]\nOpen this conversation's active workspace in Studio App by calling open_studio with the active workspace path and bind_token "${token}".`,
+      `[Studio App · Connect Workspace]\nOpen this conversation's active workspace in Studio App by calling open_studio with the active workspace path and bind_token "${token}". If this conversation has no active workspace, call open_studio with bind_token "${token}" and bind_error "<reason>" instead of guessing a path.`,
     );
+  });
+
+  it("throws BindRejectedError immediately without retrying when wait returns rejected", async () => {
+    const token = generateBindToken();
+    let calls = 0;
+    const reason = "No active workspace is open in this conversation.";
+
+    await assert.rejects(
+      waitForBindToken({
+        token,
+        callWaitTool: async () => {
+          calls++;
+          return { status: "rejected", reason };
+        },
+      }),
+      (err: unknown) => {
+        assert.ok(err instanceof BindRejectedError);
+        assert.equal(err.code, "BIND_REJECTED");
+        assert.equal(err.reason, reason);
+        assert.equal(err.message, reason);
+        return true;
+      },
+    );
+    assert.equal(calls, 1);
+  });
+
+  it("createWorkspaceBindControl immediately unlocks lockTarget and shows inline banner on bind rejection", async () => {
+    const { doc } = createMiniDom({ withShadowDom: true });
+    const lockTarget = doc.createElement("div") as unknown as HTMLElement;
+    const overlayParent = doc.createElement("div") as unknown as HTMLElement;
+    const errorContainer = doc.createElement("div") as unknown as HTMLElement;
+    const errors: Error[] = [];
+
+    let releaseWait!: (res: { status: "rejected"; reason: string }) => void;
+
+    const control = createWorkspaceBindControl({
+      appName: "Studio App",
+      entrypointTool: "open_studio",
+      canSendMessage: true,
+      lockTarget,
+      overlayParent,
+      errorContainer,
+      sendMessage: async () => ({ isError: false }),
+      callWaitTool: async () =>
+        await new Promise((resolve) => {
+          releaseWait = resolve;
+        }),
+      onBound: () => {
+        throw new Error("should not bind on rejection");
+      },
+      onError: (err) => {
+        errors.push(err);
+      },
+      document: doc,
+    });
+
+    const bindPromise = control.startBind();
+    await new Promise((r) => setTimeout(r, 10));
+
+    // Locked while binding is in flight
+    assert.equal(control.isBinding(), true);
+    assert.equal(lockTarget.inert, true);
+    assert.equal(control.overlay.hidden, false);
+
+    // Agent explicitly rejects bind (no active workspace in chat)
+    const reason = "No active workspace is attached to this conversation.";
+    releaseWait({ status: "rejected", reason });
+    await bindPromise;
+
+    // Immediately unlocked + inline error banner rendered in errorContainer
+    assert.equal(control.isBinding(), false);
+    assert.equal(lockTarget.inert, false);
+    assert.equal(control.overlay.hidden, true);
+    assert.equal(control.getState().bound, false);
+    assert.equal(control.getState().errorMessage, reason);
+    assert.equal(errorContainer.hidden, false);
+    assert.equal(errors.length, 1);
+    assert.ok(errors[0] instanceof BindRejectedError);
+
+    // Also test external failBind() helper when called with blank reason -> uses default
+    control.failBind("   ");
+    assert.equal(control.getState().errorMessage, DEFAULT_BIND_REJECT_REASON);
+
+    control.destroy();
   });
 
   it("formats unbound envelopes for readonly-preview (with safety notice) and scratch-resource modes", () => {

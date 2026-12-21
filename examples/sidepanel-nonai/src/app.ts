@@ -14,20 +14,28 @@
 
 import { App } from "@modelcontextprotocol/ext-apps";
 import {
+  applySettingsPatch,
   applyTheme,
   connectAndBindTheme,
   createSettingsDialog,
   createWorkspaceBindControl,
   formatUnboundEnvelope,
   generateBindToken,
+  getScopedSettingValue,
+  isWorkspaceOverridden,
+  renderWorkspaceOverrideIndicator,
+  resetWorkspaceOverrideKey,
+  resolveEffectiveSettings,
   type BindWaitBurstResult,
   type BoundWorkspacePayload,
+  type SettingsScope,
   type ThemeMode,
+  type TwoTierSettingsSnapshot,
   type WorkspaceBindControlHandle,
 } from "@danicat/mcp-app-kit-ui";
 
 const APP_NAME = "Sidepanel Example";
-const APP_VERSION = "0.2.0";
+const APP_VERSION = "0.2.1";
 const ENTRYPOINT_TOOL = "open_sidepanel";
 const RESOURCE_URI = "ui://sidepanel-nonai-example/app.html";
 const DEFAULT_SCRATCH_FILE = "notes.md";
@@ -56,11 +64,23 @@ interface WorkspacePayload extends BoundWorkspacePayload {
   worktree?: WorktreeInfo;
   files?: FileEntry[];
   status?: string;
+  reason?: string;
+  bind_error?: string;
   scratch_session_id?: string;
   scratch_file?: string;
   scratch_uri?: string;
   scratch_content?: string;
 }
+
+interface SidepanelPrefs extends Record<string, unknown> {
+  show_hidden: boolean;
+  theme: "host" | ThemeMode;
+}
+
+const DEFAULT_PREFS: SidepanelPrefs = {
+  show_hidden: false,
+  theme: "host",
+};
 
 interface SaveScratchPayload {
   uri?: string;
@@ -95,6 +115,7 @@ interface AppState {
   scratchSaving: boolean;
   hostTheme: ThemeMode;
   themeOverride: "host" | ThemeMode;
+  prefs: TwoTierSettingsSnapshot<SidepanelPrefs>;
   canSendMessage: boolean;
   canUpdateContext: boolean;
 }
@@ -114,6 +135,7 @@ const state: AppState = {
   scratchSaving: false,
   hostTheme: "light",
   themeOverride: "host",
+  prefs: resolveEffectiveSettings(DEFAULT_PREFS, {}, {}, { workspaceBound: false }),
   canSendMessage: false,
   canUpdateContext: false,
 };
@@ -130,6 +152,7 @@ function requireEl<T extends HTMLElement>(id: string): T {
 const appShellEl = requireEl<HTMLDivElement>("app-shell");
 const workspaceTitleEl = requireEl<HTMLSpanElement>("workspace-title");
 const bindControlMountEl = requireEl<HTMLDivElement>("bind-control-mount");
+const bindErrorSlotEl = requireEl<HTMLDivElement>("bind-error-slot");
 const refreshBtnEl = requireEl<HTMLButtonElement>("refresh-btn");
 const settingsBtnEl = requireEl<HTMLButtonElement>("settings-btn");
 
@@ -333,13 +356,22 @@ async function callWaitBindTool(
     };
   }
   const sc = res.structuredContent as WorkspacePayload | undefined;
+  if (sc && sc.status === "rejected") {
+    return {
+      status: "rejected",
+      reason:
+        sc.reason ||
+        sc.bind_error ||
+        "No active workspace is attached to this conversation.",
+    };
+  }
   if (sc && sc.status === "bound" && sc.workspace) {
     return { status: "bound", payload: sc };
   }
   return { status: "pending" };
 }
 
-// Zone 1 VS Code-style non-mandatory Workspace Bind Control (v0.2.0)
+// Zone 1 VS Code-style non-mandatory Workspace Bind Control (v0.2.1 with bind rejection)
 const bindControl: WorkspaceBindControlHandle<WorkspacePayload> =
   createWorkspaceBindControl<WorkspacePayload>({
     appName: APP_NAME,
@@ -348,6 +380,7 @@ const bindControl: WorkspaceBindControlHandle<WorkspacePayload> =
     unboundMode: "scratch-resource",
     lockTarget: appShellEl,
     overlayParent: document.body,
+    errorContainer: bindErrorSlotEl,
     allowRebind: true,
     generateToken: () => generateBindToken(),
     sendMessage: async (text) =>
@@ -365,10 +398,16 @@ if (bindControl.overlay.parentNode !== document.body) {
   document.body.appendChild(bindControl.overlay);
 }
 
-// Shadow-DOM Native Settings <dialog closedby="any"> from @danicat/mcp-app-kit-ui
+// Shadow-DOM Native Settings <dialog closedby="any"> with Two-Tier Scope Switcher (General / This Workspace)
 const settingsDialog = createSettingsDialog({
   title: "Settings",
   mountParent: document.body,
+  scopes: {
+    workspaceBound: false,
+    onScopeChange: () => {
+      syncSettingsPrefsUI();
+    },
+  },
 });
 if (settingsDialog.element.parentNode !== document.body) {
   document.body.appendChild(settingsDialog.element);
@@ -448,6 +487,9 @@ hiddenLabel.appendChild(settingsHiddenToggleEl);
 hiddenLabel.appendChild(hiddenLabelText);
 displayCard.appendChild(hiddenLabel);
 
+const hiddenOverrideSlot = document.createElement("div");
+displayCard.appendChild(hiddenOverrideSlot);
+
 const themeField = document.createElement("div");
 themeField.className = "kit-field";
 const themeLabel = document.createElement("label");
@@ -470,8 +512,118 @@ for (const [value, label] of [
 }
 themeField.appendChild(themeLabel);
 themeField.appendChild(settingsThemeSelectEl);
+const themeOverrideSlot = document.createElement("div");
+themeField.appendChild(themeOverrideSlot);
 displayCard.appendChild(themeField);
 settingsDialog.body.appendChild(displayCard);
+
+function applyEffectivePrefs(): void {
+  const eff = state.prefs.effective;
+  state.includeHidden = Boolean(eff.show_hidden);
+  state.themeOverride =
+    eff.theme === "light" || eff.theme === "dark" ? eff.theme : "host";
+  if (state.themeOverride !== "host") {
+    applyTheme(state.themeOverride);
+  }
+}
+
+function syncSettingsPrefsUI(): void {
+  const scope = settingsDialog.getScope();
+  settingsHiddenToggleEl.checked = Boolean(
+    getScopedSettingValue(state.prefs, scope, "show_hidden"),
+  );
+  const scopedTheme = getScopedSettingValue(state.prefs, scope, "theme");
+  settingsThemeSelectEl.value =
+    scopedTheme === "light" || scopedTheme === "dark" ? scopedTheme : "host";
+
+  hiddenOverrideSlot.textContent = "";
+  hiddenOverrideSlot.appendChild(
+    renderWorkspaceOverrideIndicator(
+      scope === "workspace" && isWorkspaceOverridden(state.prefs, "show_hidden"),
+      () => {
+        void resetPreferenceKey("show_hidden");
+      },
+    ),
+  );
+
+  themeOverrideSlot.textContent = "";
+  themeOverrideSlot.appendChild(
+    renderWorkspaceOverrideIndicator(
+      scope === "workspace" && isWorkspaceOverridden(state.prefs, "theme"),
+      () => {
+        void resetPreferenceKey("theme");
+      },
+    ),
+  );
+}
+
+async function savePreferencePatch(
+  scope: SettingsScope,
+  patch: Partial<SidepanelPrefs>,
+): Promise<void> {
+  state.prefs = applySettingsPatch(state.prefs, scope, patch);
+  applyEffectivePrefs();
+  syncSettingsPrefsUI();
+  if (inHostIframe) {
+    try {
+      const res = await app.callServerTool({
+        name: "app_save_settings",
+        arguments: {
+          scope,
+          workspace: state.workspace,
+          patch,
+        },
+      });
+      if (!res.isError && res.structuredContent) {
+        hydratePrefsFromServer(res.structuredContent as Record<string, unknown>);
+      }
+    } catch {
+      // Keep local preview state when host tool call is unavailable.
+    }
+  }
+  if (state.workspace && "show_hidden" in patch) {
+    void loadDirectory(state.relPath);
+  }
+}
+
+async function resetPreferenceKey(key: keyof SidepanelPrefs & string): Promise<void> {
+  if (!state.prefs.workspaceBound) return;
+  state.prefs = resetWorkspaceOverrideKey(state.prefs, key);
+  applyEffectivePrefs();
+  syncSettingsPrefsUI();
+  if (inHostIframe && state.workspace) {
+    try {
+      const res = await app.callServerTool({
+        name: "app_reset_workspace_setting",
+        arguments: {
+          workspace: state.workspace,
+          key,
+        },
+      });
+      if (!res.isError && res.structuredContent) {
+        hydratePrefsFromServer(res.structuredContent as Record<string, unknown>);
+      }
+    } catch {
+      // Keep local preview state when host tool call is unavailable.
+    }
+  }
+  if (state.workspace && key === "show_hidden") {
+    void loadDirectory(state.relPath);
+  }
+}
+
+function hydratePrefsFromServer(raw: Record<string, unknown>): void {
+  const globalObj = (raw.global as Partial<SidepanelPrefs> | undefined) ?? {};
+  const wsObj = (raw.workspace as Partial<SidepanelPrefs> | undefined) ?? {};
+  const wsBound = Boolean(raw.workspace_bound ?? state.workspace);
+  state.prefs = resolveEffectiveSettings(DEFAULT_PREFS, globalObj, wsObj, {
+    workspaceBound: wsBound,
+    globalPath: typeof raw.global_path === "string" ? raw.global_path : undefined,
+    workspacePath: typeof raw.workspace_path === "string" ? raw.workspace_path : undefined,
+  });
+  applyEffectivePrefs();
+  syncSettingsPrefsUI();
+}
 
 // Render UI
 function render(): void {
@@ -613,6 +765,27 @@ function applyBoundPayload(payload: WorkspacePayload): void {
     branch: state.worktree.branch,
     isLinkedWorktree: state.worktree.kind === "linked",
   });
+  settingsDialog.setWorkspaceBound(true, repoName);
+  state.prefs = resolveEffectiveSettings(
+    DEFAULT_PREFS,
+    state.prefs.global,
+    state.prefs.workspace,
+    { workspaceBound: true },
+  );
+  syncSettingsPrefsUI();
+  if (inHostIframe) {
+    void app
+      .callServerTool({
+        name: "app_get_settings",
+        arguments: { workspace: state.workspace },
+      })
+      .then((res) => {
+        if (!res.isError && res.structuredContent) {
+          hydratePrefsFromServer(res.structuredContent as Record<string, unknown>);
+        }
+      })
+      .catch(() => {});
+  }
 
   if (Array.isArray(payload.files)) {
     state.entries = payload.files;
@@ -638,12 +811,28 @@ function applyScratchPayload(payload: WorkspacePayload): void {
   setScratchStatus("", "");
   setStageError("");
   bindControl.setState({ bound: false });
+  settingsDialog.setWorkspaceBound(false);
+  state.prefs = resolveEffectiveSettings(
+    DEFAULT_PREFS,
+    state.prefs.global,
+    {},
+    { workspaceBound: false },
+  );
+  syncSettingsPrefsUI();
   render();
 }
 
 function handleToolResult(params: { structuredContent?: unknown }): void {
   const sc = params.structuredContent as WorkspacePayload | undefined;
   if (!sc || typeof sc !== "object") return;
+  if (sc.status === "rejected" || sc.bind_error) {
+    bindControl.failBind(
+      sc.bind_error ||
+        sc.reason ||
+        "No active workspace is attached to this conversation.",
+    );
+    return;
+  }
   if (sc.workspace) {
     if (bindControl.isBinding() || !bindControl.getState().bound) {
       bindControl.notifyExternalBound(sc);
@@ -811,19 +1000,21 @@ dockSendBtnEl.addEventListener("click", async () => {
   }
 });
 
-// Settings interactions
+// Settings interactions (Two-Tier: General / This Workspace)
 settingsHiddenToggleEl.addEventListener("change", () => {
-  state.includeHidden = settingsHiddenToggleEl.checked;
-  if (state.workspace) {
-    void loadDirectory(state.relPath);
-  }
+  void savePreferencePatch(settingsDialog.getScope(), {
+    show_hidden: settingsHiddenToggleEl.checked,
+  });
 });
 
 settingsThemeSelectEl.addEventListener("change", () => {
   const value = settingsThemeSelectEl.value;
-  state.themeOverride = value === "light" || value === "dark" ? value : "host";
-  const nextTheme = state.themeOverride === "host" ? state.hostTheme : state.themeOverride;
-  applyTheme(nextTheme);
+  const nextPref: "host" | ThemeMode =
+    value === "light" || value === "dark" ? value : "host";
+  void savePreferencePatch(settingsDialog.getScope(), { theme: nextPref });
+  if (nextPref === "host") {
+    applyTheme(state.hostTheme);
+  }
 });
 
 settingsBindBtnEl.addEventListener("click", () => {
@@ -843,12 +1034,50 @@ settingsDisconnectBtnEl.addEventListener("click", () => {
   setDockFeedback("", "");
   setStageError("");
   bindControl.setState({ bound: false });
+  settingsDialog.setWorkspaceBound(false);
+  state.prefs = resolveEffectiveSettings(
+    DEFAULT_PREFS,
+    state.prefs.global,
+    {},
+    { workspaceBound: false },
+  );
+  syncSettingsPrefsUI();
   settingsDialog.close();
   render();
 });
 
+// Expose demo hooks for deterministic real-Chromium visual QA state capture
+(
+  globalThis as unknown as {
+    __sidepanelDemo?: {
+      simulateBindRejected: (reason?: string) => void;
+      simulateWorkspaceOverrideSettings: () => void;
+    };
+  }
+).__sidepanelDemo = {
+  simulateBindRejected: (
+    reason = "No active workspace is attached to this conversation. Open a project folder or continue in unbound scratchpad mode.",
+  ) => {
+    bindControl.failBind(reason);
+  },
+  simulateWorkspaceOverrideSettings: () => {
+    state.workspace = "/workspace/demo-repo";
+    settingsDialog.setWorkspaceBound(true, "demo-repo");
+    state.prefs = resolveEffectiveSettings(
+      DEFAULT_PREFS,
+      { theme: "dark", show_hidden: false },
+      { show_hidden: true },
+      { workspaceBound: true },
+    );
+    settingsDialog.setScope("workspace");
+    syncSettingsPrefsUI();
+    settingsDialog.open();
+  },
+};
+
 // Boot & host handshake via @danicat/mcp-app-kit-ui connectAndBindTheme + ext-apps App
 async function init(): Promise<void> {
+  syncSettingsPrefsUI();
   render();
 
   app.addEventListener("toolresult", (params) => {

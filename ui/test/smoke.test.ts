@@ -918,4 +918,16 @@ describe("smoke", () => {
       await rm(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it("flags <a download> as DOWNLOAD_ATTR_SWALLOWED warning in static audit", () => {
+    const html = buildHealthyCleanHtml("", `<a href="blob:123" download="sketch.png">Export</a>`);
+    const report = auditHtmlBundle(html);
+    assert.equal(
+      report.issues.some(
+        (i) => i.code === "DOWNLOAD_ATTR_SWALLOWED" && i.severity === "warning",
+      ),
+      true,
+      `Expected DOWNLOAD_ATTR_SWALLOWED warning, got: ${JSON.stringify(report.issues)}`,
+    );
+  });
 });

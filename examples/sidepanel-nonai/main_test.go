@@ -29,6 +29,7 @@ import (
 	"github.com/danicat/mcp-app-kit/mcpui"
 	"github.com/danicat/mcp-app-kit/pathguard"
 	"github.com/danicat/mcp-app-kit/scratch"
+	"github.com/danicat/mcp-app-kit/settings"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -43,17 +44,29 @@ func connectTestServer(t *testing.T, caps *mcp.ClientCapabilities) (*mcp.ClientS
 		TTL:     5 * time.Second,
 		MaxWait: 2 * time.Second,
 	})
+	dataDir := t.TempDir()
 	scratchStore, err := scratch.NewStore(scratch.Options{
-		DataDir:   t.TempDir(),
+		DataDir:   dataDir,
 		AppScheme: scratchScheme,
 		Guard:     guard,
 	})
 	if err != nil {
 		t.Fatalf("scratch.NewStore() error = %v", err)
 	}
+	settingsStore, err := settings.NewStore(settings.Options{
+		AppName: "sidepanel-example",
+		DataDir: dataDir,
+		Defaults: map[string]any{
+			"show_hidden": false,
+			"theme":       "host",
+		},
+	})
+	if err != nil {
+		t.Fatalf("settings.NewStore() error = %v", err)
+	}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 
-	server, err := newServer(guard, bindStore, scratchStore, logger)
+	server, err := newServer(guard, bindStore, scratchStore, settingsStore, logger)
 	if err != nil {
 		t.Fatalf("newServer() error = %v", err)
 	}
@@ -654,5 +667,98 @@ func TestEmptyHomeExecutionAndUIResource(t *testing.T) {
 	}
 	if callRes.IsError {
 		t.Fatalf("open_sidepanel under empty HOME returned error: %#v", callRes.Content)
+	}
+}
+
+func TestBindErrorRejectionAndTwoTierSettingsTools(t *testing.T) {
+	ctx := context.Background()
+	cs, _, _ := connectTestServer(t, uiExtensionsCaps())
+	ws := makeSampleWorkspace(t)
+
+	// 1. Agent-callable bind rejection via open_sidepanel(bind_token, bind_error) wakes app_wait_bind immediately.
+	token := "reject_bind_token_0123456789abcd"
+	reason := "No active workspace is open in this conversation."
+
+	waitCh := make(chan *mcp.CallToolResult, 1)
+	go func() {
+		res, err := cs.CallTool(ctx, &mcp.CallToolParams{
+			Name: "app_wait_bind",
+			Arguments: map[string]any{
+				"bind_token": token,
+				"timeout_ms": 2000,
+			},
+		})
+		if err != nil {
+			t.Errorf("app_wait_bind error = %v", err)
+			return
+		}
+		waitCh <- res
+	}()
+
+	time.Sleep(25 * time.Millisecond)
+	rejRes, err := cs.CallTool(ctx, &mcp.CallToolParams{
+		Name: "open_sidepanel",
+		Arguments: map[string]any{
+			"bind_token": token,
+			"bind_error": reason,
+		},
+	})
+	if err != nil || rejRes.IsError {
+		t.Fatalf("open_sidepanel(bind_error) = (%#v, %v)", rejRes, err)
+	}
+
+	waitRes := <-waitCh
+	if waitRes.IsError {
+		t.Fatalf("app_wait_bind returned tool error: %#v", waitRes.Content)
+	}
+	sc, _ := waitRes.StructuredContent.(map[string]any)
+	if sc["status"] != "rejected" || sc["reason"] != reason {
+		t.Fatalf("app_wait_bind structured = %#v, want status=rejected reason=%q", sc, reason)
+	}
+
+	// 2. Two-tier settings tools: General + Workspace override + Reset back to General.
+	saveGlobal, err := cs.CallTool(ctx, &mcp.CallToolParams{
+		Name: "app_save_settings",
+		Arguments: map[string]any{
+			"scope":     "global",
+			"workspace": ws,
+			"patch":     map[string]any{"theme": "dark"},
+		},
+	})
+	if err != nil || saveGlobal.IsError {
+		t.Fatalf("app_save_settings(global) = (%#v, %v)", saveGlobal, err)
+	}
+
+	saveWS, err := cs.CallTool(ctx, &mcp.CallToolParams{
+		Name: "app_save_settings",
+		Arguments: map[string]any{
+			"scope":     "workspace",
+			"workspace": ws,
+			"patch":     map[string]any{"theme": "light", "show_hidden": true},
+		},
+	})
+	if err != nil || saveWS.IsError {
+		t.Fatalf("app_save_settings(workspace) = (%#v, %v)", saveWS, err)
+	}
+	wsSnap, _ := saveWS.StructuredContent.(map[string]any)
+	eff, _ := wsSnap["effective"].(map[string]any)
+	if eff["theme"] != "light" || eff["show_hidden"] != true {
+		t.Fatalf("workspace effective = %#v, want theme=light show_hidden=true", eff)
+	}
+
+	resetRes, err := cs.CallTool(ctx, &mcp.CallToolParams{
+		Name: "app_reset_workspace_setting",
+		Arguments: map[string]any{
+			"workspace": ws,
+			"key":       "theme",
+		},
+	})
+	if err != nil || resetRes.IsError {
+		t.Fatalf("app_reset_workspace_setting(theme) = (%#v, %v)", resetRes, err)
+	}
+	resetSnap, _ := resetRes.StructuredContent.(map[string]any)
+	resetEff, _ := resetSnap["effective"].(map[string]any)
+	if resetEff["theme"] != "dark" {
+		t.Fatalf("effective theme after reset = %v, want dark (General)", resetEff["theme"])
 	}
 }

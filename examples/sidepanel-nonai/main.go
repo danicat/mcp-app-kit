@@ -19,6 +19,7 @@ package main
 import (
 	"context"
 	_ "embed"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -32,6 +33,7 @@ import (
 	"github.com/danicat/mcp-app-kit/mcpui"
 	"github.com/danicat/mcp-app-kit/pathguard"
 	"github.com/danicat/mcp-app-kit/scratch"
+	"github.com/danicat/mcp-app-kit/settings"
 	"github.com/danicat/mcp-app-kit/stdio"
 	"github.com/danicat/mcp-app-kit/worktree"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -39,7 +41,7 @@ import (
 
 const (
 	serverName             = "sidepanel-nonai-example"
-	serverVersion          = "0.2.0"
+	serverVersion          = "0.2.1"
 	appName                = "Sidepanel Example"
 	resourceURI            = "ui://sidepanel-nonai-example/app.html"
 	scratchScheme          = "sidepanel"
@@ -68,9 +70,12 @@ type openSidepanelInput struct {
 	Workspace string `json:"workspace,omitempty" jsonschema:"Absolute path to the active workspace or linked Git worktree directory"`
 	Target    string `json:"target,omitempty" jsonschema:"Optional relative file or directory path inside the workspace"`
 	BindToken string `json:"bind_token,omitempty" jsonschema:"Optional single-use token from a Connect Workspace message"`
+	BindError string `json:"bind_error,omitempty" jsonschema:"Optional plain-English reason rejecting bind_token when this conversation has no active workspace"`
 }
 
 type openSidepanelOutput struct {
+	Status           string        `json:"status,omitempty"`
+	BindError        string        `json:"bind_error,omitempty"`
 	Workspace        string        `json:"workspace"`
 	Target           string        `json:"target,omitempty"`
 	Worktree         worktree.Info `json:"worktree,omitempty"`
@@ -100,10 +105,26 @@ type waitBindInput struct {
 
 type waitBindOutput struct {
 	Status    string        `json:"status"`
+	Reason    string        `json:"reason,omitempty"`
 	Workspace string        `json:"workspace,omitempty"`
 	Target    string        `json:"target,omitempty"`
 	Worktree  worktree.Info `json:"worktree,omitempty"`
 	Files     []fileEntry   `json:"files,omitempty"`
+}
+
+type getSettingsInput struct {
+	Workspace string `json:"workspace,omitempty" jsonschema:"Optional bound workspace path to load local overrides"`
+}
+
+type saveSettingsInput struct {
+	Scope     string         `json:"scope" jsonschema:"Preference tier: global or workspace"`
+	Workspace string         `json:"workspace,omitempty" jsonschema:"Bound workspace path (required when scope is workspace)"`
+	Patch     map[string]any `json:"patch" jsonschema:"Preference key/value updates (null deletes a key from that tier)"`
+}
+
+type resetSettingInput struct {
+	Workspace string `json:"workspace" jsonschema:"Bound workspace path"`
+	Key       string `json:"key" jsonschema:"Preference key to remove from workspace overrides"`
 }
 
 type listFilesInput struct {
@@ -214,6 +235,7 @@ func newServer(
 	guard *pathguard.Guard,
 	bindStore *bind.Store[workspaceBinding],
 	scratchStore *scratch.Store,
+	settingsStore *settings.Store,
 	logger *slog.Logger,
 ) (*mcp.Server, error) {
 	if guard == nil {
@@ -224,6 +246,9 @@ func newServer(
 	}
 	if scratchStore == nil {
 		return nil, fmt.Errorf("scratch store must not be nil")
+	}
+	if settingsStore == nil {
+		return nil, fmt.Errorf("settings store must not be nil")
 	}
 	if logger == nil {
 		logger = slog.New(slog.NewTextHandler(os.Stderr, nil))
@@ -274,10 +299,26 @@ func newServer(
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in openSidepanelInput) (*mcp.CallToolResult, openSidepanelOutput, error) {
 		ws := strings.TrimSpace(in.Workspace)
 		token := strings.TrimSpace(in.BindToken)
+		bindErr := strings.TrimSpace(in.BindError)
+
+		if token != "" && bindErr != "" {
+			if err := bindStore.Fail(token, bindErr); err != nil {
+				return mcpui.ErrorResult("reject bind_token: %v", err), openSidepanelOutput{}, nil
+			}
+			logger.Info("rejected workspace bind token", "reason", bindErr)
+			out := openSidepanelOutput{
+				Status:    "rejected",
+				BindError: bindErr,
+			}
+			return mcpui.StructuredResult(
+				fmt.Sprintf("Rejected workspace bind request: %s", bindErr),
+				out,
+			)
+		}
 
 		if ws == "" {
 			if token != "" {
-				return mcpui.ErrorResult("workspace is required when fulfilling bind_token"), openSidepanelOutput{}, nil
+				return mcpui.ErrorResult("workspace is required when fulfilling bind_token (or pass bind_error to reject)"), openSidepanelOutput{}, nil
 			}
 			sess, err := scratchStore.NewSession()
 			if err != nil {
@@ -395,6 +436,13 @@ func newServer(
 		timeout := time.Duration(in.TimeoutMS) * time.Millisecond
 		binding, ok, err := bindStore.Wait(ctx, token, timeout)
 		if err != nil {
+			if errors.Is(err, bind.ErrRejected) {
+				out := waitBindOutput{
+					Status: "rejected",
+					Reason: err.Error(),
+				}
+				return mcpui.StructuredResult(fmt.Sprintf("Workspace binding rejected: %s", err.Error()), out)
+			}
 			return mcpui.ErrorResult("wait for bind_token: %v", err), waitBindOutput{}, nil
 		}
 		if !ok {
@@ -453,6 +501,39 @@ func newServer(
 		)
 	})
 
+	mcpui.AddAppTool(server, &mcp.Tool{
+		Name:        "app_get_settings",
+		Description: "Load two-tier non-secret preferences (General + optional workspace override).",
+	}, func(_ context.Context, _ *mcp.CallToolRequest, in getSettingsInput) (*mcp.CallToolResult, settings.Snapshot, error) {
+		snap, err := settingsStore.Load(in.Workspace)
+		if err != nil {
+			return mcpui.ErrorResult("load settings: %v", err), settings.Snapshot{}, nil
+		}
+		return mcpui.StructuredResult("Loaded preferences.", *snap)
+	})
+
+	mcpui.AddAppTool(server, &mcp.Tool{
+		Name:        "app_save_settings",
+		Description: "Save non-secret preferences to either General (global) or This Workspace (workspace) scope.",
+	}, func(_ context.Context, _ *mcp.CallToolRequest, in saveSettingsInput) (*mcp.CallToolResult, settings.Snapshot, error) {
+		snap, err := settingsStore.Save(settings.Scope(strings.TrimSpace(in.Scope)), in.Workspace, in.Patch)
+		if err != nil {
+			return mcpui.ErrorResult("save settings: %v", err), settings.Snapshot{}, nil
+		}
+		return mcpui.StructuredResult("Saved preferences.", *snap)
+	})
+
+	mcpui.AddAppTool(server, &mcp.Tool{
+		Name:        "app_reset_workspace_setting",
+		Description: "Remove a local workspace preference override so it inherits from General.",
+	}, func(_ context.Context, _ *mcp.CallToolRequest, in resetSettingInput) (*mcp.CallToolResult, settings.Snapshot, error) {
+		snap, err := settingsStore.ResetWorkspaceKey(in.Workspace, in.Key)
+		if err != nil {
+			return mcpui.ErrorResult("reset workspace setting: %v", err), settings.Snapshot{}, nil
+		}
+		return mcpui.StructuredResult(fmt.Sprintf("Reset %q to General preference.", in.Key), *snap)
+	})
+
 	return server, nil
 }
 
@@ -485,8 +566,21 @@ func main() {
 		os.Exit(1)
 	}
 
+	settingsStore, err := settings.NewStore(settings.Options{
+		AppName: "sidepanel-example",
+		DataDir: rt.DataDir,
+		Defaults: map[string]any{
+			"show_hidden": false,
+			"theme":       "host",
+		},
+	})
+	if err != nil {
+		rt.Logger.Error("initialize settings store failed", "error", err)
+		os.Exit(1)
+	}
+
 	bindStore := bind.NewStore[workspaceBinding](bind.Options{})
-	server, err := newServer(guard, bindStore, scratchStore, rt.Logger)
+	server, err := newServer(guard, bindStore, scratchStore, settingsStore, rt.Logger)
 	if err != nil {
 		rt.Logger.Error("initialize MCP server failed", "error", err)
 		os.Exit(1)

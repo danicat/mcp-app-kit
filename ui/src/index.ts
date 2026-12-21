@@ -27,6 +27,7 @@ export {
 export {
   MIN_BIND_TOKEN_LEN,
   MAX_BIND_TOKEN_LEN,
+  DEFAULT_BIND_REJECT_REASON,
   UNBOUND_AGENT_SAFETY_NOTICE,
   isValidBindToken,
   generateBindToken,
@@ -37,6 +38,7 @@ export {
   createConnectWorkspaceView,
   BindAbortedError,
   BindTimeoutError,
+  BindRejectedError,
   type UnboundMode,
   type FormatUnboundEnvelopeOptions,
   type BoundWorkspacePayload,
@@ -55,6 +57,9 @@ export {
   API_KEY_ENV_SNIPPET,
   AuthSetupController,
   createConfigureAISupportView,
+  createConfigureAISupportDialog,
+  openConfigureAISupport,
+  ensureAIAuth,
   type AuthBackend,
   type AuthSetupTab,
   type AuthFeedbackKind,
@@ -65,15 +70,31 @@ export {
   type RefreshAuthResult,
   type AuthSetupToolBridge,
   type AuthSetupControllerOptions,
+  type OpenConfigureAISupportOptions,
   type ConfigureAISupportViewOptions,
   type ConfigureAISupportViewHandle,
+  type ConfigureAISupportDialogOptions,
+  type ConfigureAISupportDialogHandle,
 } from "./auth-setup.js";
+
+export {
+  resolveEffectiveSettings,
+  getScopedSettingValue,
+  isWorkspaceOverridden,
+  applySettingsPatch,
+  resetWorkspaceOverrideKey,
+  type SettingsScope,
+  type TwoTierSettingsSnapshot,
+  type ResolveEffectiveSettingsOptions,
+} from "./settings.js";
 
 export {
   attachDialogLightDismissFallback,
   renderAIAuthCard,
+  renderWorkspaceOverrideIndicator,
   createSettingsDialog,
   type DialogLightDismissFallbackOptions,
+  type SettingsScopeConfig,
   type SettingsDialogOptions,
   type SettingsDialogHandle,
 } from "./settings-dialog.js";

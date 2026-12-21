@@ -17,7 +17,7 @@ import {
   AuthSetupController,
   applyTheme,
   connectAndBindTheme,
-  createConfigureAISupportView,
+  createConfigureAISupportDialog,
   createSettingsDialog,
   type AuthBackend,
   type AuthStatusSnapshot,
@@ -175,8 +175,6 @@ function requireElement<T extends HTMLElement>(id: string): T {
 function bootstrap(): void {
   const headerAuthPill = requireElement<HTMLSpanElement>("header-auth-pill");
   const openSettingsBtn = requireElement<HTMLButtonElement>("open-settings-btn");
-  const authSetupMount = requireElement<HTMLDivElement>("auth-setup-mount");
-  const workspaceView = requireElement<HTMLElement>("workspace-view");
   const workspaceAuthSummary = requireElement<HTMLParagraphElement>("workspace-auth-summary");
   const btnWorkspaceSettings = requireElement<HTMLButtonElement>("btn-workspace-settings");
   const jobStatePill = requireElement<HTMLSpanElement>("job-state-pill");
@@ -191,14 +189,13 @@ function bootstrap(): void {
   const recentJobsList = requireElement<HTMLDivElement>("recent-jobs-list");
 
   const app = new App(
-    { name: "global-ai-example", version: "0.2.0" },
+    { name: "global-ai-example", version: "0.2.1" },
     {},
     { autoResize: false },
   );
 
   const isHosted = window.parent !== null && window.parent !== window;
   let connected = false;
-  let initialAuthHydrated = false;
   let activeJobId: string | null = null;
   let activeJob: JobSnapshot | null = null;
   let jobSummaries: JobSnapshot[] = [];
@@ -222,7 +219,7 @@ function bootstrap(): void {
     envExists: false,
     project: "",
     location: "global",
-    detail: "AI authentication is not configured.",
+    detail: "App AI is not configured yet. Non-AI features work immediately.",
   };
 
   async function callAppTool(
@@ -239,10 +236,9 @@ function bootstrap(): void {
     return result;
   }
 
+  // Lazy AI Auth: starts closed (`open: false`, `allowDismiss: true`) so non-AI UI works on frame 1.
   const authController: AuthSetupController = new AuthSetupController({
     status: initialStatus,
-    open: true,
-    allowDismiss: false,
     bridge: {
       configureEnterpriseAuth: async ({ project, location }) => {
         const result = await callAppTool("app_configure_enterprise_auth", {
@@ -307,17 +303,17 @@ function bootstrap(): void {
     },
   });
 
-  // Mount Shadow-DOM-isolated Configure AI support view
-  const authView = createConfigureAISupportView({
+  // Mount Shadow-DOM-isolated Lazy App AI modal <dialog closedby="any">
+  const authDialog = createConfigureAISupportDialog({
     controller: authController,
+    mountParent: document.body,
   });
-  authSetupMount.appendChild(authView.element);
 
-  function openConfigureAISupport(): void {
+  function openConfigureAppAI(reason?: string): void {
     const current = authController.getSnapshot().status;
-    authController.open({
-      allowDismiss: current.configured,
+    void authDialog.openConfigureAISupport({
       tab: current.backend === "gemini_api" ? "api_key" : "enterprise",
+      reason,
     });
   }
 
@@ -325,7 +321,7 @@ function bootstrap(): void {
   const settings = createSettingsDialog({
     title: "Settings",
     mountParent: null,
-    onConfigureAuth: openConfigureAISupport,
+    onConfigureAuth: () => openConfigureAppAI(),
   });
   document.body.appendChild(settings.element);
 
@@ -492,7 +488,7 @@ function bootstrap(): void {
   settings.body.appendChild(envPathCard);
 
   function renderSettingsModal(status: AuthStatusSnapshot): void {
-    settings.setAuthStatus(status, openConfigureAISupport);
+    settings.setAuthStatus(status, () => openConfigureAppAI());
     envPathCode.textContent = status.envPath || "Pending host connection...";
   }
 
@@ -503,10 +499,11 @@ function bootstrap(): void {
     headerAuthPill.className = `kit-pill kit-pill-${authPill.tone}`;
     headerAuthPill.textContent = authPill.label;
 
-    authSetupMount.hidden = !snap.authSetupOpen;
-    workspaceView.hidden = snap.authSetupOpen;
-
-    workspaceAuthSummary.textContent = snap.status.detail || "AI credentials ready.";
+    workspaceAuthSummary.textContent =
+      snap.status.detail ||
+      (snap.status.configured
+        ? "App AI credentials ready."
+        : "App AI is not configured yet. Non-AI features work immediately.");
     renderSettingsModal(snap.status);
   }
 
@@ -586,21 +583,6 @@ function bootstrap(): void {
     const prev = authController.getSnapshot();
     const nextStatus = toAuthStatusSnapshot(payload, prev.status);
     authController.receiveStatusUpdate(nextStatus);
-
-    if (!initialAuthHydrated) {
-      initialAuthHydrated = true;
-      if (
-        nextStatus.configured &&
-        prev.busyAction === null &&
-        prev.feedback.kind === "idle"
-      ) {
-        authController.open({
-          allowDismiss: true,
-          tab: nextStatus.backend === "gemini_api" ? "api_key" : "enterprise",
-        });
-        authController.dismiss();
-      }
-    }
   }
 
   function stopPolling(): void {
@@ -667,6 +649,15 @@ function bootstrap(): void {
   }
 
   async function startJob(): Promise<void> {
+    // Lazy App AI auth: prompt on demand only when clicking an App AI feature without credentials.
+    const verified = await authDialog.ensureAIAuth({
+      reason: "Configure App AI to run background AI jobs.",
+    });
+    if (!verified) {
+      // User cancelled cleanly back to non-AI mode.
+      return;
+    }
+
     const task = jobTaskInput.value.trim() || "Summarize workspace insights";
     jobFeedback = { kind: "info", message: `Starting "${task}"...` };
     renderJobs();

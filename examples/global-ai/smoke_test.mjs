@@ -33,6 +33,12 @@ describe("global-ai example app.html smoke checks", () => {
       themes: ["light", "dark"],
       interactions: [
         {
+          name: "clicking AI feature opens Lazy App AI Shadow-DOM dialog on demand",
+          click: "#btn-start-job",
+          expectVisible: "dialog.kit-auth-dialog",
+          expectText: "Configure App AI",
+        },
+        {
           name: "switch to API Key tab inside Shadow DOM",
           click: "#kit-auth-tab-apikey",
           expectVisible: "#kit-auth-panel-apikey",
@@ -45,10 +51,16 @@ describe("global-ai example app.html smoke checks", () => {
           expectText: "Project ID",
         },
         {
-          name: "open Shadow-DOM Settings dialog and verify AI Authentication card",
+          name: "dismiss Lazy App AI dialog back to non-AI workspace",
+          click: ".kit-auth-header .kit-btn-ghost",
+          expectHidden: "dialog.kit-auth-dialog",
+          expectVisible: "#workspace-view",
+        },
+        {
+          name: "open Shadow-DOM Settings dialog and verify App AI card",
           click: "#open-settings-btn",
           expectVisible: "dialog.kit-settings-dialog",
-          expectText: "AI Authentication",
+          expectText: "App AI",
         },
         {
           name: "toggle Dark theme preference control inside Settings body",

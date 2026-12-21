@@ -18,10 +18,37 @@ package bind
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 )
+
+// ErrRejected is wrapped by RejectedError when an agent explicitly rejects a
+// pending workspace bind request (for example, when no active workspace is
+// attached to the conversation).
+var ErrRejected = errors.New("bind rejected")
+
+// DefaultRejectReason is used when Fail / FailBind is called with an empty reason.
+const DefaultRejectReason = "No active workspace is attached to this conversation. Open a project folder or continue in unbound mode."
+
+// RejectedError is returned by Store.Wait when the pending bind token was
+// explicitly rejected via Store.Fail or FailBind.
+type RejectedError struct {
+	Reason string
+}
+
+func (e *RejectedError) Error() string {
+	if e == nil || strings.TrimSpace(e.Reason) == "" {
+		return DefaultRejectReason
+	}
+	return e.Reason
+}
+
+func (e *RejectedError) Unwrap() error {
+	return ErrRejected
+}
 
 const (
 	// DefaultTTL is the default time-to-live for pending bind slots.
@@ -49,12 +76,14 @@ type Options struct {
 }
 
 type slot[T any] struct {
-	value     T
-	fulfilled bool
-	expiresAt time.Time
-	seq       uint64
-	waiters   int
-	ready     chan struct{}
+	value        T
+	fulfilled    bool
+	rejected     bool
+	rejectReason string
+	expiresAt    time.Time
+	seq          uint64
+	waiters      int
+	ready        chan struct{}
 }
 
 // Store is a bounded, concurrency-safe, single-use rendezvous table keyed by
@@ -135,6 +164,8 @@ func (s *Store[T]) Fulfill(token string, value T) error {
 	if existing, ok := s.slots[token]; ok {
 		existing.value = value
 		existing.fulfilled = true
+		existing.rejected = false
+		existing.rejectReason = ""
 		existing.expiresAt = now.Add(s.ttl)
 		s.nextSeq++
 		existing.seq = s.nextSeq
@@ -154,6 +185,60 @@ func (s *Store[T]) Fulfill(token string, value T) error {
 		seq:       s.nextSeq,
 	}
 	return nil
+}
+
+// Fail marks token as explicitly rejected with a plain-English reason so any
+// blocked Wait call wakes up immediately with *RejectedError (wrapping
+// ErrRejected) instead of spinning until timeout or manual Cancel. If reason
+// is blank, DefaultRejectReason is used.
+func (s *Store[T]) Fail(token string, reason string) error {
+	if err := ValidateToken(token); err != nil {
+		return err
+	}
+	cleanReason := strings.TrimSpace(reason)
+	if cleanReason == "" {
+		cleanReason = DefaultRejectReason
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	now := s.clock()
+	s.pruneLocked(now)
+
+	var zero T
+	if existing, ok := s.slots[token]; ok {
+		existing.value = zero
+		existing.fulfilled = false
+		existing.rejected = true
+		existing.rejectReason = cleanReason
+		existing.expiresAt = now.Add(s.ttl)
+		s.nextSeq++
+		existing.seq = s.nextSeq
+		existing.signalLocked()
+		return nil
+	}
+
+	if len(s.slots) >= s.maxEntries {
+		s.evictEarliestLocked()
+	}
+
+	s.nextSeq++
+	s.slots[token] = &slot[T]{
+		rejected:     true,
+		rejectReason: cleanReason,
+		expiresAt:    now.Add(s.ttl),
+		seq:          s.nextSeq,
+	}
+	return nil
+}
+
+// FailBind is a package-level helper equivalent to store.Fail(token, reason).
+func FailBind[T any](store *Store[T], token string, reason string) error {
+	if store == nil {
+		return errors.New("bind: store must not be nil")
+	}
+	return store.Fail(token, reason)
 }
 
 // Wait blocks until token is fulfilled, timeout elapses, or ctx is cancelled.
@@ -178,9 +263,9 @@ func (s *Store[T]) Wait(ctx context.Context, token string, timeout time.Duration
 
 	sl, ok := s.slots[token]
 	if ok {
-		if val, taken := s.takeLocked(token, sl); taken {
+		if val, taken, rejErr := s.takeLocked(token, sl); taken || rejErr != nil {
 			s.mu.Unlock()
-			return val, true, nil
+			return val, taken, rejErr
 		}
 		if sl.ready == nil {
 			sl.ready = make(chan struct{})
@@ -217,20 +302,29 @@ func (s *Store[T]) Wait(ctx context.Context, token string, timeout time.Duration
 	defer s.mu.Unlock()
 	sl.waiters--
 	if ctxErr == nil {
-		if val, taken := s.takeLocked(token, sl); taken {
-			return val, true, nil
+		if val, taken, rejErr := s.takeLocked(token, sl); taken || rejErr != nil {
+			return val, taken, rejErr
 		}
 	}
-	if !sl.fulfilled && sl.waiters == 0 && s.slots[token] == sl {
+	if !sl.fulfilled && !sl.rejected && sl.waiters == 0 && s.slots[token] == sl {
 		delete(s.slots, token)
 	}
 	return zero, false, ctxErr
 }
 
-func (s *Store[T]) takeLocked(token string, sl *slot[T]) (T, bool) {
+func (s *Store[T]) takeLocked(token string, sl *slot[T]) (T, bool, error) {
 	var zero T
+	if sl.rejected {
+		reason := sl.rejectReason
+		sl.rejected = false
+		sl.rejectReason = ""
+		if s.slots[token] == sl {
+			delete(s.slots, token)
+		}
+		return zero, false, &RejectedError{Reason: reason}
+	}
 	if !sl.fulfilled {
-		return zero, false
+		return zero, false, nil
 	}
 	val := sl.value
 	sl.value = zero
@@ -238,7 +332,7 @@ func (s *Store[T]) takeLocked(token string, sl *slot[T]) (T, bool) {
 	if s.slots[token] == sl {
 		delete(s.slots, token)
 	}
-	return val, true
+	return val, true, nil
 }
 
 func (s *Store[T]) pruneLocked(now time.Time) {

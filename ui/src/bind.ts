@@ -47,6 +47,7 @@ export interface BoundWorkspacePayload {
 export type BindWaitBurstResult<TWorkspace = BoundWorkspacePayload> =
   | { status: "bound"; payload: TWorkspace }
   | { status: "pending" }
+  | { status: "rejected"; reason: string }
   | { status: "error"; message: string };
 
 export interface WaitForBindTokenOptions<TWorkspace = BoundWorkspacePayload> {
@@ -100,6 +101,8 @@ export interface ConnectWorkspaceViewHandle<TWorkspace = BoundWorkspacePayload> 
   setCanSendMessage: (canSend: boolean) => void;
   /** Immediately cancels any active wait loop and marks the view bound from a native tool-result. */
   notifyExternalBound: (payload: TWorkspace) => void;
+  /** Immediately cancels any active wait loop and displays a plain-English rejection reason. */
+  notifyExternalBindFailed: (reason: string) => void;
   /** Cancels an active wait loop and resets the UI back to idle. */
   cancel: () => void;
   /** Returns the current view state. */
@@ -132,6 +135,8 @@ export interface WorkspaceBindControlOptions<TWorkspace = BoundWorkspacePayload>
   lockTarget?: HTMLElement | null;
   /** Optional mount parent for the Shadow-DOM-isolated lock overlay. Defaults to `document.body`. */
   overlayParent?: HTMLElement | null;
+  /** Optional external container where the inline bind error/rejection banner renders instead of inside the Zone 1 toolbar. */
+  errorContainer?: HTMLElement | null;
   /** Allow clicking the bound workspace pill to trigger a rebind/switch handshake. Defaults to `false`. */
   allowRebind?: boolean;
   /** Sends a plain-text message turn via `ui/message`. Invoked strictly inside a user action. */
@@ -167,6 +172,10 @@ export interface WorkspaceBindControlHandle<TWorkspace = BoundWorkspacePayload> 
   setCanSendMessage: (canSend: boolean) => void;
   /** Immediately cancels any active wait loop, releases lock, and marks bound from a native tool-result. */
   notifyExternalBound: (payload: TWorkspace) => void;
+  /** Immediately cancels any active wait loop, unlocks `lockTarget`, and displays a plain-English bind rejection banner. */
+  notifyExternalBindFailed: (reason: string) => void;
+  /** Alias for `notifyExternalBindFailed(reason)`. */
+  failBind: (reason: string) => void;
   /** Starts a workspace bind handshake, locking `lockTarget` and showing the lock overlay. */
   startBind: () => Promise<void>;
   /** Aborts any in-flight bind handshake, releases `lockTarget`, and restores the previous state. */
@@ -196,6 +205,21 @@ export class BindTimeoutError extends Error {
   ) {
     super(message);
     this.name = "BindTimeoutError";
+  }
+}
+
+export const DEFAULT_BIND_REJECT_REASON =
+  "No active workspace is attached to this conversation. Open a project folder or continue in unbound mode.";
+
+export class BindRejectedError extends Error {
+  readonly code = "BIND_REJECTED";
+  readonly reason: string;
+
+  constructor(reason = DEFAULT_BIND_REJECT_REASON) {
+    const clean = reason.trim() || DEFAULT_BIND_REJECT_REASON;
+    super(clean);
+    this.name = "BindRejectedError";
+    this.reason = clean;
   }
 }
 
@@ -298,7 +322,7 @@ export function formatConnectMessage(
       `token must be ${MIN_BIND_TOKEN_LEN} to ${MAX_BIND_TOKEN_LEN} URL-safe characters ([A-Za-z0-9_-]).`,
     );
   }
-  return `[${cleanAppName} · Connect Workspace]\nOpen this conversation's active workspace in ${cleanAppName} by calling ${cleanTool} with the active workspace path and bind_token "${cleanToken}".`;
+  return `[${cleanAppName} · Connect Workspace]\nOpen this conversation's active workspace in ${cleanAppName} by calling ${cleanTool} with the active workspace path and bind_token "${cleanToken}". If this conversation has no active workspace, call ${cleanTool} with bind_token "${cleanToken}" and bind_error "<reason>" instead of guessing a path.`;
 }
 
 /**
@@ -445,6 +469,10 @@ export async function waitForBindToken<TWorkspace = BoundWorkspacePayload>(
 
       if (burstResult.status === "bound") {
         return burstResult.payload;
+      }
+
+      if (burstResult.status === "rejected") {
+        throw new BindRejectedError(burstResult.reason);
       }
 
       if (burstResult.status === "error") {
@@ -802,15 +830,34 @@ export function createWorkspaceBindControl<TWorkspace = BoundWorkspacePayload>(
       }
     }
 
+    if (opts.errorContainer) {
+      while (opts.errorContainer.children && opts.errorContainer.children.length > 0) {
+        const child = opts.errorContainer.children[opts.errorContainer.children.length - 1] as
+          | { remove?: () => void }
+          | undefined;
+        if (child && typeof child.remove === "function") {
+          child.remove();
+        } else if (typeof opts.errorContainer.removeChild === "function" && child) {
+          opts.errorContainer.removeChild(child as unknown as Node);
+        } else {
+          break;
+        }
+      }
+      opts.errorContainer.hidden = true;
+    }
+
     if (state.errorMessage && !binding) {
       const errBox = doc.createElement("div");
       errBox.className = "kit-bind-inline-error";
-      errBox.setAttribute("role", "status");
+      errBox.setAttribute("role", "alert");
 
       const errText = doc.createElement("span");
       errText.className = "kit-bind-inline-error-text";
       errText.textContent = state.errorMessage;
       errBox.appendChild(errText);
+
+      const errActions = doc.createElement("div");
+      errActions.className = "kit-bind-inline-error-actions";
 
       if (canSendMessage) {
         const retryBtn = doc.createElement("button");
@@ -820,7 +867,7 @@ export function createWorkspaceBindControl<TWorkspace = BoundWorkspacePayload>(
         retryBtn.addEventListener("click", () => {
           void startBind();
         });
-        errBox.appendChild(retryBtn);
+        errActions.appendChild(retryBtn);
       }
 
       const dismissErrBtn = doc.createElement("button");
@@ -831,9 +878,15 @@ export function createWorkspaceBindControl<TWorkspace = BoundWorkspacePayload>(
         state = { ...state, errorMessage: undefined };
         render();
       });
-      errBox.appendChild(dismissErrBtn);
+      errActions.appendChild(dismissErrBtn);
+      errBox.appendChild(errActions);
 
-      toolbar.appendChild(errBox);
+      if (opts.errorContainer) {
+        opts.errorContainer.appendChild(errBox);
+        opts.errorContainer.hidden = false;
+      } else {
+        toolbar.appendChild(errBox);
+      }
     }
   };
 
@@ -847,6 +900,19 @@ export function createWorkspaceBindControl<TWorkspace = BoundWorkspacePayload>(
     state = stateFromBoundPayload(payload);
     render();
     opts.onBound(payload);
+  };
+
+  const rejectActiveBind = (reason: string): void => {
+    handshakeId++;
+    const abort = activeAbort;
+    activeAbort = null;
+    binding = false;
+    abort?.abort();
+    releaseLock();
+    const err = new BindRejectedError(reason);
+    state = { ...preBindState, errorMessage: err.message };
+    render();
+    opts.onError?.(err);
   };
 
   const cancelBind = (): void => {
@@ -992,6 +1058,12 @@ export function createWorkspaceBindControl<TWorkspace = BoundWorkspacePayload>(
     },
     notifyExternalBound: (payload: TWorkspace) => {
       finishBound(payload);
+    },
+    notifyExternalBindFailed: (reason: string) => {
+      rejectActiveBind(reason);
+    },
+    failBind: (reason: string) => {
+      rejectActiveBind(reason);
     },
     startBind,
     cancelBind,
@@ -1206,6 +1278,16 @@ export function createConnectWorkspaceView<TWorkspace = BoundWorkspacePayload>(
     },
     notifyExternalBound: (payload: TWorkspace) => {
       deliverBound(payload);
+    },
+    notifyExternalBindFailed: (reason: string) => {
+      if (activeAbort) {
+        activeAbort.abort();
+        activeAbort = null;
+      }
+      if (!boundDelivered) {
+        const err = new BindRejectedError(reason);
+        setError(err.message);
+      }
     },
     cancel: () => {
       if (activeAbort) {

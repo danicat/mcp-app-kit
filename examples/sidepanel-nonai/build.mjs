@@ -117,6 +117,9 @@ ${combinedCss}
       </div>
     </header>
 
+    <!-- Full-width inline bind rejection / error banner slot -->
+    <div id="bind-error-slot" class="sp-bind-error-slot" hidden></div>
+
     <!-- Zone 2: Context strip (Scratchpad resource pill when unbound; Filter strip when bound) -->
     <div class="kit-zone-strip">
       <div id="scratch-strip" class="sp-strip-row sp-scratch-strip">

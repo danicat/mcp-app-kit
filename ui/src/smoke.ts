@@ -722,7 +722,7 @@ const IN_PAGE_SMOKE_RUNTIME = `(() => {
     // 3. WCAG AA computed contrast guard
     const contrastTargets = queryAllDeep(
       root,
-      ".kit-btn, .kit-btn-primary, .kit-pill, .kit-status, .kit-tooltip, .kit-auth-tab, h1, h2, h3, h4, h5, h6",
+      ".kit-btn, .kit-btn-primary, .kit-pill, .kit-status, .kit-tooltip, .kit-auth-tab, .kit-settings-scope-btn, .kit-bind-inline-error, h1, h2, h3, h4, h5, h6",
     );
     for (const el of contrastTargets) {
       if (!isElementVisible(el)) continue;

@@ -952,3 +952,88 @@ func TestEvalDeepestCanonicalizesExistingPrefix(t *testing.T) {
 		t.Fatalf("EnsureConfined(long root, outside short path) = %v, want ErrOutsideRoot", err)
 	}
 }
+
+func TestResolveStandaloneAndModeContainment(t *testing.T) {
+	t.Parallel()
+
+	base := t.TempDir()
+	homeDir := filepath.Join(base, "home")
+	wsDir := filepath.Join(base, "workspace")
+	pluginDir := filepath.Join(homeDir, ".plugins", "my-app")
+	outsideDir := filepath.Join(base, "outside")
+
+	for _, d := range []string{
+		filepath.Join(homeDir, "Documents"),
+		wsDir,
+		pluginDir,
+		outsideDir,
+	} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	g, err := New(Config{PluginRoot: pluginDir})
+	if err != nil {
+		t.Fatalf("New(Config): %v", err)
+	}
+
+	resolvedHome, err := g.ResolveRoot(homeDir)
+	if err != nil {
+		t.Fatalf("ResolveRoot(homeDir): %v", err)
+	}
+	resolvedWs, err := g.ResolveRoot(wsDir)
+	if err != nil {
+		t.Fatalf("ResolveRoot(wsDir): %v", err)
+	}
+
+	// 1. Unbound standalone mode accepts relative, ~/, and absolute paths inside $HOME.
+	for _, tc := range []struct {
+		name   string
+		target string
+		want   string
+	}{
+		{"relative", "Documents/sketch.png", filepath.Join(resolvedHome, "Documents", "sketch.png")},
+		{"tilde", "~/Documents/notes.md", filepath.Join(resolvedHome, "Documents", "notes.md")},
+		{"abs_in_home", filepath.Join(homeDir, "Documents", "export.psd"), filepath.Join(resolvedHome, "Documents", "export.psd")},
+	} {
+		got, err := g.ResolveModeWrite("", homeDir, tc.target)
+		if err != nil {
+			t.Fatalf("ResolveModeWrite(unbound, %s=%q) error: %v", tc.name, tc.target, err)
+		}
+		if got != tc.want {
+			t.Fatalf("ResolveModeWrite(unbound, %s) = %q, want %q", tc.name, got, tc.want)
+		}
+	}
+
+	// 2. Unbound standalone mode rejects escapes outside $HOME, denylisted dirs, and PLUGIN_ROOT.
+	for _, bad := range []string{
+		"../outside/escape.txt",
+		"~/../outside/escape.txt",
+		filepath.Join(outsideDir, "escape.txt"),
+		".ssh/id_ed25519",
+		"~/.aws/credentials",
+		filepath.Join(pluginDir, "mutated.txt"),
+		"~",
+		"",
+	} {
+		if got, err := g.ResolveModeWrite("", homeDir, bad); err == nil {
+			t.Fatalf("ResolveModeWrite(unbound, %q) = %q, want error", bad, got)
+		}
+	}
+
+	// 3. Bound mode stays strictly inside workspace and rejects $HOME paths outside workspace.
+	gotWs, err := g.ResolveModeWrite(wsDir, homeDir, "assets/layer.png")
+	if err != nil {
+		t.Fatalf("ResolveModeWrite(bound) error: %v", err)
+	}
+	if gotWs != filepath.Join(resolvedWs, "assets", "layer.png") {
+		t.Fatalf("ResolveModeWrite(bound) = %q, want %q", gotWs, filepath.Join(resolvedWs, "assets", "layer.png"))
+	}
+	if got, err := g.ResolveModeWrite(wsDir, homeDir, filepath.Join(homeDir, "Documents", "notes.md")); err == nil {
+		t.Fatalf("ResolveModeWrite(bound, abs home path) = %q, want error", got)
+	}
+	if got, err := g.ResolveModeRead(wsDir, homeDir, "~/Documents/notes.md"); err == nil {
+		t.Fatalf("ResolveModeRead(bound, tilde path) = %q, want error", got)
+	}
+}

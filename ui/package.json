@@ -1,6 +1,6 @@
 {
   "name": "@danicat/mcp-app-kit-ui",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Shared TypeScript and CSS UI primitives for MCP Apps",
   "license": "Apache-2.0",
   "type": "module",
@@ -37,6 +37,10 @@
     "./auth-setup": {
       "types": "./dist/auth-setup.d.ts",
       "import": "./dist/auth-setup.js"
+    },
+    "./settings": {
+      "types": "./dist/settings.d.ts",
+      "import": "./dist/settings.js"
     },
     "./settings-dialog": {
       "types": "./dist/settings-dialog.d.ts",

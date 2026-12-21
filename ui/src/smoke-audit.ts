@@ -381,6 +381,18 @@ function checkExternalUrls(
   }
 }
 
+function checkAnchorDownloadAttr(markupOnly: string, issues: HtmlAuditIssue[]): void {
+  const downloadAnchorRe = /<a\b[^>]*\bdownload(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+))?(?=[\s>])/gi;
+  if (downloadAnchorRe.test(markupOnly)) {
+    issues.push({
+      code: "DOWNLOAD_ATTR_SWALLOWED",
+      severity: "warning",
+      message:
+        'HTML contains <a download>, which sandboxed MCP App webviews silently swallow. Route file saves through a server-side MCP tool using pathguard and return the written path.',
+    });
+  }
+}
+
 function checkDuplicateSvgIds(htmlNoComments: string, issues: HtmlAuditIssue[]): void {
   const seen = new Map<string, number>();
   const svgRe = /<svg\b[^>]*>[\s\S]*?<\/svg>/gi;
@@ -700,6 +712,7 @@ export function auditHtmlBundle(
     issues,
   );
   checkDuplicateSvgIds(markupOnly, issues);
+  checkAnchorDownloadAttr(markupOnly, issues);
   checkOsEmojisInButtonsAndToolbars(markupOnly, issues);
   checkKitTokensAndContainerAndDialog(
     markupOnly,

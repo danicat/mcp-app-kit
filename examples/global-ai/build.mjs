@@ -102,14 +102,12 @@ ${cssCode}
     </header>
 
     <main class="kit-zone-stage">
-      <div id="auth-setup-mount" class="auth-setup-mount"></div>
-
-      <section id="workspace-view" class="workspace-shell" aria-label="Workspace" hidden>
+      <section id="workspace-view" class="workspace-shell" aria-label="Workspace">
         <div class="workspace-card">
           <div class="workspace-card-header">
             <div class="workspace-card-heading">
-              <h2 class="workspace-card-title">AI Connection</h2>
-              <p id="workspace-auth-summary" class="workspace-card-subtitle">Ready to run background tasks.</p>
+              <h2 class="workspace-card-title">App AI</h2>
+              <p id="workspace-auth-summary" class="workspace-card-subtitle">App AI is optional. Configure Google Cloud or a Gemini API key whenever you run an App AI feature.</p>
             </div>
             <button type="button" id="btn-workspace-settings" class="kit-btn">Settings</button>
           </div>

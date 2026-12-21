@@ -423,3 +423,90 @@ func TestStoreConcurrentStress(t *testing.T) {
 		t.Fatalf("activeSlots() after stress = %d, want 0", n)
 	}
 }
+
+func TestStoreFailBeforeWaitAndSingleUse(t *testing.T) {
+	t.Parallel()
+
+	s := NewStore[string](Options{})
+	token := "token_fail_before_wait_0001"
+	reason := "No active workspace is open in this chat."
+
+	if err := FailBind(s, token, reason); err != nil {
+		t.Fatalf("FailBind() error = %v", err)
+	}
+	if got := activeSlots(s); got != 1 {
+		t.Fatalf("activeSlots() = %d, want 1", got)
+	}
+
+	got, ok, err := s.Wait(context.Background(), token, time.Second)
+	if ok {
+		t.Fatalf("Wait() ok = true, want false on rejected token")
+	}
+	if got != "" {
+		t.Fatalf("Wait() value = %q, want zero value", got)
+	}
+	if !errors.Is(err, ErrRejected) {
+		t.Fatalf("Wait() error = %v, want errors.Is(ErrRejected)", err)
+	}
+	var rejErr *RejectedError
+	if !errors.As(err, &rejErr) || rejErr.Reason != reason {
+		t.Fatalf("RejectedError = %+v, want Reason %q", rejErr, reason)
+	}
+	if n := activeSlots(s); n != 0 {
+		t.Fatalf("activeSlots() after rejection consumed = %d, want 0", n)
+	}
+
+	// Single-use: a second Wait must NOT replay the rejection.
+	_, ok, err = s.Wait(context.Background(), token, 20*time.Millisecond)
+	if err != nil || ok {
+		t.Fatalf("second Wait() = (_, %v, %v), want (false, nil)", ok, err)
+	}
+}
+
+func TestStoreFailWakesBlockedWaitImmediately(t *testing.T) {
+	t.Parallel()
+
+	s := NewStore[string](Options{MaxWait: 5 * time.Second})
+	token := "token_fail_wakes_waiter_001"
+
+	errCh := make(chan error, 1)
+	start := time.Now()
+	go func() {
+		_, _, err := s.Wait(context.Background(), token, 5*time.Second)
+		errCh <- err
+	}()
+
+	// Wait until the waiter registers its slot.
+	deadline := time.Now().Add(time.Second)
+	for activeSlots(s) == 0 && time.Now().Before(deadline) {
+		time.Sleep(2 * time.Millisecond)
+	}
+
+	// Blank reason must fall back cleanly to DefaultRejectReason.
+	if err := s.Fail(token, "   "); err != nil {
+		t.Fatalf("Fail() error = %v", err)
+	}
+
+	err := <-errCh
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Fatalf("Wait took %v after Fail(), want immediate wakeup", elapsed)
+	}
+	if !errors.Is(err, ErrRejected) {
+		t.Fatalf("Wait() error = %v, want ErrRejected", err)
+	}
+	if err.Error() != DefaultRejectReason {
+		t.Fatalf("Wait() error text = %q, want %q", err.Error(), DefaultRejectReason)
+	}
+}
+
+func TestStoreFailValidationAndNilGuard(t *testing.T) {
+	t.Parallel()
+
+	if err := FailBind[string](nil, "valid_token_0123456789abcdef", "no workspace"); err == nil {
+		t.Fatal("FailBind(nil) = nil, want error")
+	}
+	s := NewStore[string](Options{})
+	if err := s.Fail("short", "no workspace"); err == nil {
+		t.Fatal("Fail(short) = nil, want error")
+	}
+}

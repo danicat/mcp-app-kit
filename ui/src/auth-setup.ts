@@ -17,6 +17,7 @@ import {
   KIT_PRIMITIVES_CSS,
   KIT_SHADOW_BASE_CSS,
 } from "./embedded-styles.js";
+import { attachDialogLightDismissFallback } from "./settings-dialog.js";
 import { syncHostThemeAttribute } from "./theme.js";
 
 export type AuthBackend = "gemini_enterprise" | "gemini_api" | "none";
@@ -49,6 +50,7 @@ export interface AuthSetupStateSnapshot {
   readonly enterpriseVerified: boolean;
   readonly apiKeyVerified: boolean;
   readonly feedback: AuthSetupFeedback;
+  readonly reason: string;
   readonly status: AuthStatusSnapshot;
 }
 
@@ -84,15 +86,62 @@ export interface AuthSetupToolBridge {
 export interface AuthSetupControllerOptions {
   status: AuthStatusSnapshot;
   bridge: AuthSetupToolBridge;
-  /** Whether the screen starts open. Defaults to `!status.configured`. */
+  /** Whether the screen starts open. Defaults to `false` (Lazy AI Auth: never block first launch). */
   open?: boolean;
-  /** Allow dismissing without running verification (true when opened from Settings on a configured app). */
+  /** Allow dismissing/cancelling back to non-AI mode without verifying credentials. Defaults to `true`. */
   allowDismiss?: boolean;
+  /**
+   * When true, revokes `allowDismiss` whenever refreshed status becomes unconfigured.
+   * Defaults to `false` so users can always cancel back to degraded non-AI mode.
+   */
+  mandatory?: boolean;
   /** Initial active tab. Defaults to `"api_key"` if current backend is `"gemini_api"`, else `"enterprise"`. */
   initialTab?: AuthSetupTab;
   onContinue?: (status: AuthStatusSnapshot, snapshot: AuthSetupStateSnapshot) => void;
   onDismiss?: (currentStatus: AuthStatusSnapshot, snapshot: AuthSetupStateSnapshot) => void;
   onStateChange?: (snapshot: AuthSetupStateSnapshot, currentStatus: AuthStatusSnapshot) => void;
+}
+
+export interface OpenConfigureAISupportOptions {
+  /** Optional preferred tab to show when opening. */
+  tab?: AuthSetupTab;
+  /** Optional plain-English explanation of which AI feature triggered the dialog. */
+  reason?: string;
+}
+
+export interface ConfigureAISupportDialogOptions {
+  controller: AuthSetupController;
+  /** Mount parent element. Defaults to `document.body` if available. */
+  mountParent?: HTMLElement | null;
+  /** Optional custom clipboard writer for tests. */
+  copyText?: (text: string) => Promise<void>;
+  /** Optional document override for tests. */
+  document?: Document;
+}
+
+export interface ConfigureAISupportDialogHandle {
+  /** Host wrapper element (`<div class="kit-auth-dialog-host">`) mounted in the document. */
+  readonly element: HTMLElement;
+  /** Native `<dialog closedby="any">` element inside the open Shadow Root. */
+  readonly dialog: HTMLDialogElement;
+  /** Open Shadow Root isolating modal and card styles, or `null` in non-Shadow-DOM mocks. */
+  readonly shadowRoot: ShadowRoot | null;
+  /** Opens Configure AI support on demand; resolves with verified status on Continue or `null` on Cancel/Dismiss. */
+  openConfigureAISupport: (
+    opts?: OpenConfigureAISupportOptions,
+  ) => Promise<AuthStatusSnapshot | null>;
+  /** Returns current status immediately if already configured, else opens the modal on demand. */
+  ensureAIAuth: (
+    opts?: OpenConfigureAISupportOptions,
+  ) => Promise<AuthStatusSnapshot | null>;
+  /** Closes the modal dialog cleanly back to non-AI mode. */
+  close: () => void;
+  /** Returns true while the dialog is open. */
+  isOpen: () => boolean;
+  /** Re-renders the dialog view from current controller state. */
+  render: () => void;
+  /** Cleans up listeners, observers, and DOM nodes. */
+  destroy: () => void;
 }
 
 export interface ConfigureAISupportViewOptions {
@@ -132,6 +181,7 @@ function normalizeLocation(value?: string): string {
 export class AuthSetupController {
   private state: AuthSetupStateSnapshot;
   private locationEdited = false;
+  private readonly mandatory: boolean;
   private readonly bridge: AuthSetupToolBridge;
   private readonly listeners = new Set<
     (snapshot: AuthSetupStateSnapshot, currentStatus: AuthStatusSnapshot) => void
@@ -146,9 +196,10 @@ export class AuthSetupController {
   ) => void;
 
   constructor(opts: AuthSetupControllerOptions) {
+    this.mandatory = opts.mandatory ?? false;
     this.state = {
-      authSetupOpen: opts.open ?? !opts.status.configured,
-      allowDismiss: opts.allowDismiss ?? opts.status.configured,
+      authSetupOpen: opts.open ?? false,
+      allowDismiss: opts.allowDismiss ?? (this.mandatory ? opts.status.configured : true),
       activeTab:
         opts.initialTab ??
         (opts.status.backend === "gemini_api" ? "api_key" : "enterprise"),
@@ -158,6 +209,7 @@ export class AuthSetupController {
       enterpriseVerified: false,
       apiKeyVerified: false,
       feedback: { kind: "idle", message: "" },
+      reason: "",
       status: { ...opts.status },
     };
     this.bridge = opts.bridge;
@@ -199,16 +251,23 @@ export class AuthSetupController {
     return snap;
   }
 
-  open(opts?: { tab?: AuthSetupTab; allowDismiss?: boolean }): AuthSetupStateSnapshot {
+  open(opts?: {
+    tab?: AuthSetupTab;
+    allowDismiss?: boolean;
+    reason?: string;
+  }): AuthSetupStateSnapshot {
     this.state = {
       ...this.state,
       authSetupOpen: true,
-      allowDismiss: opts?.allowDismiss ?? this.state.status.configured,
+      allowDismiss:
+        opts?.allowDismiss ??
+        (this.mandatory ? this.state.status.configured : true),
       activeTab: opts?.tab ?? this.state.activeTab,
       busyAction: null,
       enterpriseVerified: false,
       apiKeyVerified: false,
       feedback: { kind: "idle", message: "" },
+      reason: (opts?.reason ?? "").trim(),
     };
     return this.emit();
   }
@@ -269,7 +328,11 @@ export class AuthSetupController {
         : this.state.location;
     this.state = {
       ...this.state,
-      allowDismiss: status.configured ? this.state.allowDismiss : false,
+      allowDismiss: this.mandatory
+        ? status.configured
+          ? this.state.allowDismiss
+          : false
+        : this.state.allowDismiss,
       status: { ...status },
       project: this.state.project || (status.project ?? "").trim(),
       location: nextLocation,
@@ -309,7 +372,11 @@ export class AuthSetupController {
       // Save only: resets verification so Continue stays disabled until Test passes green; never auto-closes.
       this.state = {
         ...this.state,
-        allowDismiss: result.status.configured ? this.state.allowDismiss : false,
+        allowDismiss: this.mandatory
+          ? result.status.configured
+            ? this.state.allowDismiss
+            : false
+          : this.state.allowDismiss,
         busyAction: null,
         enterpriseVerified: false,
         status: { ...result.status },
@@ -355,7 +422,11 @@ export class AuthSetupController {
       // Never auto-closes: enables Continue when ok === true and waits for explicit user click.
       this.state = {
         ...this.state,
-        allowDismiss: result.status.configured ? this.state.allowDismiss : false,
+        allowDismiss: this.mandatory
+          ? result.status.configured
+            ? this.state.allowDismiss
+            : false
+          : this.state.allowDismiss,
         busyAction: null,
         enterpriseVerified: result.ok,
         status: { ...result.status },
@@ -401,7 +472,11 @@ export class AuthSetupController {
       // Never auto-closes: enables Continue when ok === true and waits for explicit user click.
       this.state = {
         ...this.state,
-        allowDismiss: result.status.configured ? this.state.allowDismiss : false,
+        allowDismiss: this.mandatory
+          ? result.status.configured
+            ? this.state.allowDismiss
+            : false
+          : this.state.allowDismiss,
         busyAction: null,
         apiKeyVerified: result.ok,
         status: { ...result.status },
@@ -461,41 +536,18 @@ export class AuthSetupController {
   }
 }
 
-/**
- * Renders the centered 2-tab Configure AI support screen inside an open Shadow Root
- * (with automatic Light/Dark theme sync and graceful fallback when `attachShadow` is unavailable):
- * - Tab 1 (`Enterprise / ADC`): Project ID + Location (`global`), Save / Test / Continue
- * - Tab 2 (`API Key`): Exact `.env` path + Copy path + 2-line `.env` snippet, Refresh / Continue
- * Never renders a raw API key input field and never auto-closes before Continue.
- */
-export function createConfigureAISupportView(
-  opts: ConfigureAISupportViewOptions,
-): ConfigureAISupportViewHandle {
-  const doc = opts.document ?? document;
-  const controller = opts.controller;
+let authDialogIdCounter = 0;
 
-  const host = doc.createElement("div");
-  host.className = "kit-auth-host";
-
-  let shadowRoot: ShadowRoot | null = null;
-  if (typeof host.attachShadow === "function") {
-    shadowRoot = host.attachShadow({ mode: "open" });
-    const styleEl = doc.createElement("style");
-    styleEl.textContent = `${KIT_SHADOW_BASE_CSS}\n${KIT_PRIMITIVES_CSS}\n${KIT_AUTH_SETUP_CSS}`;
-    shadowRoot.appendChild(styleEl);
-  }
-
-  const detachThemeSync = syncHostThemeAttribute(host, doc);
-
+function buildConfigureAISupportSection(
+  doc: Document,
+  controller: AuthSetupController,
+  copyText?: (text: string) => Promise<void>,
+  titleId?: string,
+  dismissLabel = "Close",
+): { root: HTMLElement; render: () => void } {
   const root = doc.createElement("section");
   root.className = "kit-auth-setup";
-  root.setAttribute("aria-label", "Configure AI support");
-
-  if (shadowRoot) {
-    shadowRoot.appendChild(root);
-  } else {
-    host.appendChild(root);
-  }
+  root.setAttribute("aria-label", "Configure App AI");
 
   const card = doc.createElement("div");
   card.className = "kit-auth-card";
@@ -507,12 +559,15 @@ export function createConfigureAISupportView(
 
   const titleWrap = doc.createElement("div");
   const title = doc.createElement("h2");
+  if (titleId) {
+    title.id = titleId;
+  }
   title.className = "kit-auth-title";
-  title.textContent = "Configure AI support";
+  title.textContent = "Configure App AI";
   const subtitle = doc.createElement("p");
   subtitle.className = "kit-auth-subtitle";
   subtitle.textContent =
-    "Choose Google Cloud credentials or a local API key file to enable built-in AI features.";
+    "Choose Google Cloud credentials or a Gemini API key file to enable App AI features.";
   titleWrap.appendChild(title);
   titleWrap.appendChild(subtitle);
   header.appendChild(titleWrap);
@@ -520,12 +575,18 @@ export function createConfigureAISupportView(
   const dismissBtn = doc.createElement("button");
   dismissBtn.type = "button";
   dismissBtn.className = "kit-btn kit-btn-ghost";
-  dismissBtn.textContent = "Close";
+  dismissBtn.textContent = dismissLabel;
   dismissBtn.addEventListener("click", () => {
     controller.dismiss();
   });
   header.appendChild(dismissBtn);
   card.appendChild(header);
+
+  // Contextual reason banner (when opened lazily by an AI feature trigger)
+  const reasonEl = doc.createElement("div");
+  reasonEl.className = "kit-auth-reason";
+  reasonEl.hidden = true;
+  card.appendChild(reasonEl);
 
   // Tabs
   const tabList = doc.createElement("div");
@@ -656,7 +717,7 @@ export function createConfigureAISupportView(
   const apiHelp = doc.createElement("p");
   apiHelp.className = "kit-auth-help";
   apiHelp.textContent =
-    "Add your Gemini API key to the local credentials file below, then select Refresh.";
+    "Add your Gemini API key to the credentials file below, then select Refresh.";
   panelApiKey.appendChild(apiHelp);
 
   const pathField = doc.createElement("div");
@@ -675,7 +736,7 @@ export function createConfigureAISupportView(
   copyPathBtn.addEventListener("click", () => {
     const envPath = controller.getSnapshot().status.envPath;
     const writer =
-      opts.copyText ??
+      copyText ??
       (async (text: string) => {
         if (
           typeof navigator === "undefined" ||
@@ -745,9 +806,16 @@ export function createConfigureAISupportView(
 
   const render = (): void => {
     const snap = controller.getSnapshot();
-    host.hidden = !snap.authSetupOpen;
     root.hidden = !snap.authSetupOpen;
     dismissBtn.hidden = !snap.allowDismiss;
+
+    if (snap.reason) {
+      reasonEl.hidden = false;
+      reasonEl.textContent = snap.reason;
+    } else {
+      reasonEl.hidden = true;
+      reasonEl.textContent = "";
+    }
 
     const isEnterprise = snap.activeTab === "enterprise";
     tabEnterprise.setAttribute("aria-selected", String(isEnterprise));
@@ -785,6 +853,52 @@ export function createConfigureAISupportView(
     }
   };
 
+  return { root, render };
+}
+
+/**
+ * Renders the centered 2-tab Configure AI support screen inside an open Shadow Root
+ * (with automatic Light/Dark theme sync and graceful fallback when `attachShadow` is unavailable):
+ * - Tab 1 (`Enterprise / ADC`): Project ID + Location (`global`), Save / Test / Continue
+ * - Tab 2 (`API Key`): Exact `.env` path + Copy path + 2-line `.env` snippet, Refresh / Continue
+ * Never renders a raw API key input field and never auto-closes before Continue.
+ */
+export function createConfigureAISupportView(
+  opts: ConfigureAISupportViewOptions,
+): ConfigureAISupportViewHandle {
+  const doc = opts.document ?? document;
+  const controller = opts.controller;
+
+  const host = doc.createElement("div");
+  host.className = "kit-auth-host";
+
+  let shadowRoot: ShadowRoot | null = null;
+  if (typeof host.attachShadow === "function") {
+    shadowRoot = host.attachShadow({ mode: "open" });
+    const styleEl = doc.createElement("style");
+    styleEl.textContent = `${KIT_SHADOW_BASE_CSS}\n${KIT_PRIMITIVES_CSS}\n${KIT_AUTH_SETUP_CSS}`;
+    shadowRoot.appendChild(styleEl);
+  }
+
+  const detachThemeSync = syncHostThemeAttribute(host, doc);
+  const { root, render: renderSection } = buildConfigureAISupportSection(
+    doc,
+    controller,
+    opts.copyText,
+  );
+
+  if (shadowRoot) {
+    shadowRoot.appendChild(root);
+  } else {
+    host.appendChild(root);
+  }
+
+  const render = (): void => {
+    const snap = controller.getSnapshot();
+    host.hidden = !snap.authSetupOpen;
+    renderSection();
+  };
+
   const unsubscribe = controller.subscribe(() => {
     render();
   });
@@ -801,4 +915,189 @@ export function createConfigureAISupportView(
       host.remove?.();
     },
   };
+}
+
+/**
+ * Creates an on-demand Shadow-DOM native `<dialog closedby="any">` modal for
+ * **Lazy AI Auth**: apps open directly into their main UI in degraded non-AI
+ * mode (zero blocking first-launch wall), and open Configure AI support only
+ * when the user explicitly clicks an AI feature without valid credentials or
+ * chooses Configure AI support from Settings (`⌘,`).
+ */
+export function createConfigureAISupportDialog(
+  opts: ConfigureAISupportDialogOptions,
+): ConfigureAISupportDialogHandle {
+  const doc = opts.document ?? document;
+  const controller = opts.controller;
+  const titleId = `kit-auth-dialog-title-${++authDialogIdCounter}`;
+
+  const host = doc.createElement("div");
+  host.className = "kit-auth-dialog-host";
+
+  let shadowRoot: ShadowRoot | null = null;
+  if (typeof host.attachShadow === "function") {
+    shadowRoot = host.attachShadow({ mode: "open" });
+    const styleEl = doc.createElement("style");
+    styleEl.textContent = `${KIT_SHADOW_BASE_CSS}\n${KIT_PRIMITIVES_CSS}\n${KIT_AUTH_SETUP_CSS}`;
+    shadowRoot.appendChild(styleEl);
+  }
+
+  const detachThemeSync = syncHostThemeAttribute(host, doc);
+
+  const dialog = doc.createElement("dialog");
+  dialog.className = "kit-auth-dialog";
+  dialog.setAttribute("closedby", "any");
+  dialog.setAttribute("aria-labelledby", titleId);
+
+  const { root, render: renderSection } = buildConfigureAISupportSection(
+    doc,
+    controller,
+    opts.copyText,
+    titleId,
+    "Cancel",
+  );
+  dialog.appendChild(root);
+
+  if (shadowRoot) {
+    shadowRoot.appendChild(dialog);
+  } else {
+    host.appendChild(dialog);
+  }
+
+  const parent =
+    opts.mountParent !== undefined
+      ? opts.mountParent
+      : typeof doc.body !== "undefined"
+        ? doc.body
+        : null;
+  parent?.appendChild(host);
+
+  const detachFallback = attachDialogLightDismissFallback(dialog);
+
+  let pendingResolvers: Array<(result: AuthStatusSnapshot | null) => void> = [];
+  const settlePending = (result: AuthStatusSnapshot | null): void => {
+    if (pendingResolvers.length === 0) {
+      return;
+    }
+    const resolvers = pendingResolvers;
+    pendingResolvers = [];
+    for (const resolve of resolvers) {
+      resolve(result);
+    }
+  };
+
+  let lastKnownOpen = controller.getSnapshot().authSetupOpen;
+
+  const syncDialogOpenState = (): void => {
+    const snap = controller.getSnapshot();
+    renderSection();
+    if (snap.authSetupOpen) {
+      if (!dialog.open && typeof dialog.showModal === "function") {
+        dialog.showModal();
+      }
+    } else {
+      if (lastKnownOpen) {
+        const succeeded = snap.status.configured && controller.canContinue();
+        settlePending(succeeded ? { ...snap.status } : null);
+      }
+      if (dialog.open && typeof dialog.close === "function") {
+        dialog.close();
+      }
+    }
+    lastKnownOpen = snap.authSetupOpen;
+  };
+
+  const onDialogClose = (): void => {
+    // Handle native Escape / backdrop light-dismiss cleanly back to non-AI mode.
+    if (controller.getSnapshot().authSetupOpen) {
+      controller.dismiss();
+    }
+    settlePending(null);
+  };
+  dialog.addEventListener("close", onDialogClose);
+
+  const unsubscribe = controller.subscribe(() => {
+    syncDialogOpenState();
+  });
+
+  syncDialogOpenState();
+
+  const openModal = (
+    openOpts: OpenConfigureAISupportOptions = {},
+  ): Promise<AuthStatusSnapshot | null> => {
+    return new Promise<AuthStatusSnapshot | null>((resolve) => {
+      pendingResolvers.push(resolve);
+      controller.open({
+        tab: openOpts.tab,
+        allowDismiss: true,
+        reason: openOpts.reason,
+      });
+    });
+  };
+
+  const ensureAuth = (
+    openOpts: OpenConfigureAISupportOptions = {},
+  ): Promise<AuthStatusSnapshot | null> => {
+    const current = controller.getSnapshot().status;
+    if (current.configured) {
+      return Promise.resolve({ ...current });
+    }
+    return openModal(openOpts);
+  };
+
+  const closeModal = (): void => {
+    if (controller.getSnapshot().authSetupOpen) {
+      controller.dismiss();
+    }
+    if (dialog.open && typeof dialog.close === "function") {
+      dialog.close();
+    }
+    settlePending(null);
+  };
+
+  return {
+    element: host,
+    dialog,
+    shadowRoot,
+    openConfigureAISupport: openModal,
+    ensureAIAuth: ensureAuth,
+    close: closeModal,
+    isOpen: () => Boolean(dialog.open || controller.getSnapshot().authSetupOpen),
+    render: syncDialogOpenState,
+    destroy: () => {
+      unsubscribe();
+      dialog.removeEventListener("close", onDialogClose);
+      detachFallback();
+      detachThemeSync();
+      settlePending(null);
+      if (dialog.open && typeof dialog.close === "function") {
+        dialog.close();
+      }
+      dialog.remove?.();
+      host.remove?.();
+    },
+  };
+}
+
+/**
+ * Convenience helper to open a `ConfigureAISupportDialogHandle` on demand.
+ */
+export function openConfigureAISupport(
+  dialog: ConfigureAISupportDialogHandle,
+  opts?: OpenConfigureAISupportOptions,
+): Promise<AuthStatusSnapshot | null> {
+  return dialog.openConfigureAISupport(opts);
+}
+
+/**
+ * Convenience helper for guarding AI feature triggers under Lazy AI Auth:
+ * resolves immediately with current credentials if configured, otherwise opens
+ * the Shadow-DOM Configure AI support modal on demand and resolves to `null`
+ * if the user cancels back to non-AI mode.
+ */
+export function ensureAIAuth(
+  dialog: ConfigureAISupportDialogHandle,
+  opts?: OpenConfigureAISupportOptions,
+): Promise<AuthStatusSnapshot | null> {
+  return dialog.ensureAIAuth(opts);
 }

@@ -1,6 +1,6 @@
 {
   "name": "sidepanel-nonai-example-ui",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "private": true,
   "description": "UI build pipeline for the Non-AI Side Panel MCP App example dogfooding @danicat/mcp-app-kit-ui",
   "license": "Apache-2.0",

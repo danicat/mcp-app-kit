@@ -316,6 +316,123 @@ func (g *Guard) ResolveWrite(rootDir, rel string) (string, error) {
 	return resolved, nil
 }
 
+// ResolveStandaloneRead validates an unbound standalone file path rooted under
+// homeDir (defaulting to os.UserHomeDir() when homeDir is empty). Target may be:
+//   - a relative path under homeDir (e.g. "Desktop/notes.md"),
+//   - a tilde path ("~/Desktop/notes.md"), or
+//   - an absolute path already contained within homeDir.
+//
+// Symlinks are canonicalized, escapes outside homeDir are rejected, and the
+// full sensitive-path denylist (.ssh, .aws, .config/gcloud, etc.) is enforced.
+func (g *Guard) ResolveStandaloneRead(homeDir, target string) (string, error) {
+	resolvedHome, err := g.resolveHomeRoot(homeDir)
+	if err != nil {
+		return "", err
+	}
+	candidate, err := resolveTargetUnderHome(resolvedHome, target)
+	if err != nil {
+		return "", err
+	}
+	resolvedTarget, err := evalDeepest(candidate)
+	if err != nil {
+		return "", fmt.Errorf("pathguard: resolve standalone path %q under home: %w", target, err)
+	}
+	if !isWithin(resolvedHome, resolvedTarget) {
+		return "", fmt.Errorf("pathguard: standalone path %q escapes home directory %q", target, resolvedHome)
+	}
+	if err := g.checkDenied(resolvedTarget); err != nil {
+		return "", err
+	}
+	return resolvedTarget, nil
+}
+
+// ResolveStandaloneWrite validates an unbound standalone write target rooted
+// under homeDir like ResolveStandaloneRead and also enforces AssertNotPluginRoot.
+func (g *Guard) ResolveStandaloneWrite(homeDir, target string) (string, error) {
+	resolved, err := g.ResolveStandaloneRead(homeDir, target)
+	if err != nil {
+		return "", err
+	}
+	if err := g.AssertNotPluginRoot(resolved); err != nil {
+		return "", err
+	}
+	return resolved, nil
+}
+
+// ResolveModeRead resolves target strictly within workspace when workspace is
+// non-empty (bound mode, preventing worktree cross-contamination), or rooted
+// under homeDir (defaulting to os.UserHomeDir()) when workspace is empty
+// (unbound standalone mode).
+func (g *Guard) ResolveModeRead(workspace, homeDir, target string) (string, error) {
+	if strings.TrimSpace(workspace) != "" {
+		if isTildeHomePath(target) {
+			return "", fmt.Errorf("pathguard: home-relative path %q is not allowed while bound to workspace %q", target, workspace)
+		}
+		return g.ResolveRead(workspace, target)
+	}
+	return g.ResolveStandaloneRead(homeDir, target)
+}
+
+// ResolveModeWrite resolves a write target strictly within workspace when
+// workspace is non-empty (bound mode), or rooted under homeDir (defaulting to
+// os.UserHomeDir()) when workspace is empty (unbound standalone mode), always
+// enforcing AssertNotPluginRoot and the sensitive-path denylist.
+func (g *Guard) ResolveModeWrite(workspace, homeDir, target string) (string, error) {
+	if strings.TrimSpace(workspace) != "" {
+		if isTildeHomePath(target) {
+			return "", fmt.Errorf("pathguard: home-relative path %q is not allowed while bound to workspace %q", target, workspace)
+		}
+		return g.ResolveWrite(workspace, target)
+	}
+	return g.ResolveStandaloneWrite(homeDir, target)
+}
+
+func isTildeHomePath(target string) bool {
+	norm := strings.ReplaceAll(strings.TrimSpace(target), "\\", "/")
+	return norm == "~" || strings.HasPrefix(norm, "~/")
+}
+
+func (g *Guard) resolveHomeRoot(homeDir string) (string, error) {
+	if g == nil {
+		return "", errors.New("pathguard: guard is nil")
+	}
+	raw := strings.TrimSpace(homeDir)
+	if raw == "" {
+		detected, err := os.UserHomeDir()
+		if err != nil {
+			return "", fmt.Errorf("pathguard: determine user home directory: %w", err)
+		}
+		raw = detected
+	}
+	return g.ResolveRoot(raw)
+}
+
+func resolveTargetUnderHome(resolvedHome, target string) (string, error) {
+	if target == "" {
+		return "", errors.New("pathguard: standalone path must not be empty")
+	}
+	if strings.ContainsRune(target, 0) {
+		return "", errors.New("pathguard: standalone path contains null byte")
+	}
+
+	normalized := strings.ReplaceAll(target, "\\", "/")
+	if normalized == "~" {
+		return "", errors.New("pathguard: standalone file path must point to a file inside home directory, not home root")
+	}
+	if strings.HasPrefix(normalized, "~/") {
+		rel := strings.TrimPrefix(normalized, "~/")
+		if rel == "" {
+			return "", errors.New("pathguard: standalone file path must not be empty after ~/")
+		}
+		return filepath.Join(resolvedHome, filepath.FromSlash(rel)), nil
+	}
+
+	if filepath.IsAbs(target) || hasDrivePrefix(normalized) {
+		return filepath.Clean(target), nil
+	}
+	return filepath.Join(resolvedHome, filepath.FromSlash(normalized)), nil
+}
+
 // AssertNotPluginRoot returns an error when PluginRoot is configured and path
 // resolves equal to or inside PluginRoot.
 func (g *Guard) AssertNotPluginRoot(path string) error {

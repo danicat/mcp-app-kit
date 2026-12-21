@@ -34,6 +34,16 @@
   max-width: 100%;
 }
 
+.sp-bind-error-slot {
+  padding: var(--ui-space-2) var(--ui-space-3);
+  border-bottom: var(--ui-border-width) solid var(--ui-border-subtle);
+  background-color: var(--ui-card-bg);
+}
+
+.sp-bind-error-slot[hidden] {
+  display: none !important;
+}
+
 .sp-strip-row {
   display: flex;
   align-items: center;

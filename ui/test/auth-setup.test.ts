@@ -17,7 +17,10 @@ import { describe, it } from "node:test";
 import {
   API_KEY_ENV_SNIPPET,
   AuthSetupController,
+  createConfigureAISupportDialog,
   createConfigureAISupportView,
+  ensureAIAuth,
+  openConfigureAISupport,
   type AuthStatusSnapshot,
 } from "../dist/auth-setup.js";
 
@@ -36,12 +39,143 @@ describe("auth-setup anti-auto-close guard", () => {
     assert.match(API_KEY_ENV_SNIPPET, /GEMINI_API_KEY=/);
   });
 
+  it("defaults to Lazy AI Auth: starts closed on unconfigured launch and allows clean dismiss back to non-AI mode", async () => {
+    const controller = new AuthSetupController({
+      status: UNCONFIGURED_STATUS,
+      bridge: {
+        async configureEnterpriseAuth() {
+          throw new Error("unexpected configureEnterpriseAuth");
+        },
+        async refreshAuth() {
+          return {
+            ok: true,
+            status: {
+              configured: true,
+              backend: "gemini_api",
+              envPath: UNCONFIGURED_STATUS.envPath,
+              envExists: true,
+            },
+          };
+        },
+      },
+    });
+
+    // Zero blocking first-launch wall!
+    assert.equal(controller.getSnapshot().authSetupOpen, false);
+    assert.equal(controller.getSnapshot().allowDismiss, true);
+
+    // Build a lightweight fake document for createConfigureAISupportDialog
+    const makeEl = (tag: string): Record<string, unknown> => {
+      const attrs = new Map<string, string>();
+      const listeners = new Map<string, Array<(ev: unknown) => void>>();
+      const children: unknown[] = [];
+      const el: Record<string, unknown> = {
+        tagName: tag.toUpperCase(),
+        id: "",
+        className: "",
+        type: "",
+        value: "",
+        placeholder: "",
+        autocomplete: "",
+        textContent: "",
+        hidden: false,
+        disabled: false,
+        open: false,
+        children,
+        setAttribute(k: string, v: string) {
+          attrs.set(k, v);
+        },
+        getAttribute(k: string) {
+          return attrs.get(k) ?? null;
+        },
+        removeAttribute(k: string) {
+          attrs.delete(k);
+        },
+        appendChild(child: unknown) {
+          children.push(child);
+          return child;
+        },
+        addEventListener(type: string, fn: (ev: unknown) => void) {
+          const list = listeners.get(type) ?? [];
+          list.push(fn);
+          listeners.set(type, list);
+        },
+        removeEventListener(type: string, fn: (ev: unknown) => void) {
+          const list = listeners.get(type) ?? [];
+          const idx = list.indexOf(fn);
+          if (idx >= 0) list.splice(idx, 1);
+        },
+        showModal() {
+          this.open = true;
+        },
+        close() {
+          if (this.open) {
+            this.open = false;
+            for (const fn of listeners.get("close") ?? []) {
+              fn({});
+            }
+          }
+        },
+        getBoundingClientRect() {
+          return { top: 0, left: 0, width: 400, height: 300 };
+        },
+        remove() {},
+      };
+      return el;
+    };
+    const fakeDoc = {
+      documentElement: makeEl("html"),
+      body: makeEl("body"),
+      createElement: (tag: string) => makeEl(tag),
+      createElementNS: (_ns: string, tag: string) => makeEl(tag),
+    } as unknown as Document;
+
+    const dialog = createConfigureAISupportDialog({
+      controller,
+      document: fakeDoc,
+    });
+    assert.equal(dialog.isOpen(), false);
+
+    // 1. Trigger AI feature -> ensureAIAuth opens modal on demand; cancelling resolves null cleanly
+    const cancelPromise = ensureAIAuth(dialog, {
+      reason: "Configure App AI to run AI Refine.",
+    });
+    assert.equal(dialog.isOpen(), true);
+    assert.equal(controller.getSnapshot().reason, "Configure App AI to run AI Refine.");
+    controller.dismiss();
+    const cancelResult = await cancelPromise;
+    assert.equal(cancelResult, null);
+    assert.equal(dialog.isOpen(), false);
+
+    // 2. Open via openConfigureAISupport -> Refresh green + Continue resolves verified status
+    const okPromise = openConfigureAISupport(dialog, { tab: "api_key" });
+    assert.equal(dialog.isOpen(), true);
+    await controller.refreshApiKey();
+    assert.equal(dialog.isOpen(), true); // Anti-auto-close guard still holds!
+    assert.equal(controller.continueSetup(), true);
+    const verified = await okPromise;
+    assert.ok(verified);
+    assert.equal(verified.configured, true);
+    assert.equal(verified.backend, "gemini_api");
+    assert.equal(dialog.isOpen(), false);
+
+    // 3. Subsequent ensureAIAuth resolves immediately without opening the dialog
+    const instant = await ensureAIAuth(dialog);
+    assert.ok(instant);
+    assert.equal(instant.configured, true);
+    assert.equal(dialog.isOpen(), false);
+
+    dialog.destroy();
+  });
+
   it("keeps authSetupOpen true across Save, Test, incoming configured status, and closes ONLY on Continue", async () => {
     const calls: string[] = [];
     const continued: AuthStatusSnapshot[] = [];
 
     const controller = new AuthSetupController({
       status: UNCONFIGURED_STATUS,
+      open: true,
+      mandatory: true,
       bridge: {
         async configureEnterpriseAuth(params) {
           calls.push(`save:${params.project}:${params.location}`);
@@ -128,6 +262,7 @@ describe("auth-setup anti-auto-close guard", () => {
     const calls: string[] = [];
     const controller = new AuthSetupController({
       status: UNCONFIGURED_STATUS,
+      open: true,
       initialTab: "api_key",
       bridge: {
         async configureEnterpriseAuth() {
@@ -203,7 +338,7 @@ describe("auth-setup anti-auto-close guard", () => {
     unsubscribe();
   });
 
-  it("forces allowDismiss to false whenever refreshed status flips to configured: false", async () => {
+  it("forces allowDismiss to false in mandatory mode whenever refreshed status flips to configured: false", async () => {
     let dismissedCount = 0;
     const controller = new AuthSetupController({
       status: {
@@ -212,6 +347,7 @@ describe("auth-setup anti-auto-close guard", () => {
         envPath: "/home/user/.plugin_data/example/.env",
         envExists: true,
       },
+      mandatory: true,
       bridge: {
         async configureEnterpriseAuth() {
           throw new Error("unexpected configureEnterpriseAuth call");
@@ -394,6 +530,7 @@ describe("auth-setup anti-auto-close guard", () => {
   it("mounts createConfigureAISupportView inside open Shadow DOM with theme sync and fallback without attachShadow", () => {
     const controller = new AuthSetupController({
       status: UNCONFIGURED_STATUS,
+      open: true,
       bridge: {
         async configureEnterpriseAuth() {
           throw new Error("unused");
