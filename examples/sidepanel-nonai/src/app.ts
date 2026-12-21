@@ -17,6 +17,7 @@ import {
   applySettingsPatch,
   applyTheme,
   connectAndBindTheme,
+  createInlineNoticeBanner,
   createSettingsDialog,
   createWorkspaceBindControl,
   formatUnboundEnvelope,
@@ -26,6 +27,7 @@ import {
   renderWorkspaceOverrideIndicator,
   resetWorkspaceOverrideKey,
   resolveEffectiveSettings,
+  showDraftRecoveryBanner,
   type BindWaitBurstResult,
   type BoundWorkspacePayload,
   type SettingsScope,
@@ -35,7 +37,7 @@ import {
 } from "@danicat/mcp-app-kit-ui";
 
 const APP_NAME = "Sidepanel Example";
-const APP_VERSION = "0.2.1";
+const APP_VERSION = "0.2.2";
 const ENTRYPOINT_TOOL = "open_sidepanel";
 const RESOURCE_URI = "ui://sidepanel-nonai-example/app.html";
 const DEFAULT_SCRATCH_FILE = "notes.md";
@@ -153,6 +155,7 @@ const appShellEl = requireEl<HTMLDivElement>("app-shell");
 const workspaceTitleEl = requireEl<HTMLSpanElement>("workspace-title");
 const bindControlMountEl = requireEl<HTMLDivElement>("bind-control-mount");
 const bindErrorSlotEl = requireEl<HTMLDivElement>("bind-error-slot");
+const noticeBannerMountEl = requireEl<HTMLDivElement>("notice-banner-mount");
 const refreshBtnEl = requireEl<HTMLButtonElement>("refresh-btn");
 const settingsBtnEl = requireEl<HTMLButtonElement>("settings-btn");
 
@@ -1046,11 +1049,15 @@ settingsDisconnectBtnEl.addEventListener("click", () => {
   render();
 });
 
+const noticeBanner = createInlineNoticeBanner();
+noticeBannerMountEl.appendChild(noticeBanner.element);
+
 // Expose demo hooks for deterministic real-Chromium visual QA state capture
 (
   globalThis as unknown as {
     __sidepanelDemo?: {
       simulateBindRejected: (reason?: string) => void;
+      simulateDraftRecoveryBanner: () => void;
       simulateWorkspaceOverrideSettings: () => void;
     };
   }
@@ -1059,6 +1066,24 @@ settingsDisconnectBtnEl.addEventListener("click", () => {
     reason = "No active workspace is attached to this conversation. Open a project folder or continue in unbound scratchpad mode.",
   ) => {
     bindControl.failBind(reason);
+  },
+  simulateDraftRecoveryBanner: () => {
+    showDraftRecoveryBanner(
+      noticeBanner,
+      {
+        name: "notes.md",
+        scope: state.workspace ? "workspace" : "unbound",
+        workspace: state.workspace || undefined,
+      },
+      {
+        onOpen: () => {
+          setScratchStatus("info", "Recovered unsaved draft (notes.md).");
+        },
+        onDismiss: () => {
+          setScratchStatus("", "");
+        },
+      },
+    );
   },
   simulateWorkspaceOverrideSettings: () => {
     state.workspace = "/workspace/demo-repo";

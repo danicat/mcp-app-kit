@@ -930,4 +930,55 @@ describe("smoke", () => {
       `Expected DOWNLOAD_ATTR_SWALLOWED warning, got: ${JSON.stringify(report.issues)}`,
     );
   });
+
+  it("real Chromium (requireBrowser: true) records QA video via recordVideo option and --video-dir CLI flag", async () => {
+    const html = buildShadowIsolatedHostileResetHtml();
+    const tmpDir = await mkdtemp(join(tmpdir(), "mcp-app-kit-smoke-video-"));
+    const videoDir = join(tmpDir, "videos");
+
+    try {
+      const htmlPath = join(tmpDir, "video-app.html");
+      await writeFile(htmlPath, html, "utf8");
+
+      const report = await runSmokeChecks(htmlPath, {
+        requireBrowser: true,
+        viewportWidths: [380],
+        themes: ["light"],
+        recordVideo: { dir: videoDir, format: "webm" },
+        screenshotPrefix: "qa",
+        interactions: [
+          {
+            name: "shadow-probe-button",
+            click: "#shadow-action-btn",
+            expectVisible: "#probe-result",
+            expectText: "Probe Succeeded",
+          },
+        ],
+      });
+
+      assert.equal(report.ok, true, JSON.stringify(report.browser.details, null, 2));
+      assert.ok(
+        report.browser.videos.length >= 2,
+        `Expected >= 2 recorded video files (sweep + interactions), got: ${JSON.stringify(report.browser.videos)}`,
+      );
+      for (const vidPath of report.browser.videos) {
+        assert.equal(existsSync(vidPath), true, `Missing video file ${vidPath}`);
+        const bytes = await readFile(vidPath);
+        assert.ok(bytes.byteLength > 0, `Video file ${vidPath} is empty`);
+      }
+
+      const parsed = parseSmokeCliArgs([
+        "--html",
+        htmlPath,
+        "--video-dir",
+        videoDir,
+        "--video-format",
+        "webm",
+      ]);
+      assert.equal(parsed.videoDir, videoDir);
+      assert.equal(parsed.videoFormat, "webm");
+    } finally {
+      await rm(tmpDir, { recursive: true, force: true });
+    }
+  });
 });

@@ -890,6 +890,91 @@ body {
   padding: 0;
 }
 
+/* Reusable non-intrusive inline toolbar notice & recovery banner */
+.kit-notice-banner-slot {
+  box-sizing: border-box;
+  margin: 0;
+  padding: var(--ui-space-2) var(--ui-space-3);
+  border: 0;
+  border-bottom: var(--ui-border-width) solid var(--ui-border-subtle);
+  background-color: var(--ui-card-bg);
+  min-width: 0;
+}
+
+.kit-notice-banner-slot[hidden] {
+  display: none !important;
+}
+
+.kit-notice-banner {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0;
+  padding: 8px 12px;
+  border-radius: 8px;
+  border: var(--ui-border-width) solid var(--ui-border);
+  background-color: var(--ui-surface);
+  color: var(--ui-text);
+  font-family: var(--ui-font-sans);
+  font-size: 12px;
+  line-height: 1.4;
+  max-width: 100%;
+  min-width: 0;
+}
+
+.kit-notice-banner-info {
+  background-color: var(--ui-info-bg);
+  color: var(--ui-info-fg);
+  border-color: var(--ui-info-border);
+}
+
+.kit-notice-banner-warning {
+  background-color: var(--ui-warning-bg);
+  color: var(--ui-warning-fg);
+  border-color: var(--ui-warning-border);
+}
+
+.kit-notice-banner-danger {
+  background-color: var(--ui-danger-bg);
+  color: var(--ui-danger-fg);
+  border-color: var(--ui-danger-border);
+}
+
+.kit-notice-banner-success {
+  background-color: var(--ui-success-bg);
+  color: var(--ui-success-fg);
+  border-color: var(--ui-success-border);
+}
+
+.kit-notice-banner-text {
+  box-sizing: border-box;
+  flex: 1 1 180px;
+  margin: 0;
+  padding: 0;
+  overflow-wrap: anywhere;
+}
+
+.kit-notice-banner-actions {
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin: 0;
+  padding: 0;
+}
+
+.kit-notice-banner-btn {
+  min-height: 28px;
+  padding: 4px 10px;
+  border-radius: 7px;
+  font-size: 12px;
+  font-weight: 500;
+}
+
 /* Shadow-DOM-isolated workspace binding lock overlay */
 .kit-bind-lock-overlay {
   box-sizing: border-box;
@@ -2763,6 +2848,91 @@ body {
   padding: 0;
 }
 
+/* Reusable non-intrusive inline toolbar notice & recovery banner */
+.kit-notice-banner-slot {
+  box-sizing: border-box;
+  margin: 0;
+  padding: var(--ui-space-2) var(--ui-space-3);
+  border: 0;
+  border-bottom: var(--ui-border-width) solid var(--ui-border-subtle);
+  background-color: var(--ui-card-bg);
+  min-width: 0;
+}
+
+.kit-notice-banner-slot[hidden] {
+  display: none !important;
+}
+
+.kit-notice-banner {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0;
+  padding: 8px 12px;
+  border-radius: 8px;
+  border: var(--ui-border-width) solid var(--ui-border);
+  background-color: var(--ui-surface);
+  color: var(--ui-text);
+  font-family: var(--ui-font-sans);
+  font-size: 12px;
+  line-height: 1.4;
+  max-width: 100%;
+  min-width: 0;
+}
+
+.kit-notice-banner-info {
+  background-color: var(--ui-info-bg);
+  color: var(--ui-info-fg);
+  border-color: var(--ui-info-border);
+}
+
+.kit-notice-banner-warning {
+  background-color: var(--ui-warning-bg);
+  color: var(--ui-warning-fg);
+  border-color: var(--ui-warning-border);
+}
+
+.kit-notice-banner-danger {
+  background-color: var(--ui-danger-bg);
+  color: var(--ui-danger-fg);
+  border-color: var(--ui-danger-border);
+}
+
+.kit-notice-banner-success {
+  background-color: var(--ui-success-bg);
+  color: var(--ui-success-fg);
+  border-color: var(--ui-success-border);
+}
+
+.kit-notice-banner-text {
+  box-sizing: border-box;
+  flex: 1 1 180px;
+  margin: 0;
+  padding: 0;
+  overflow-wrap: anywhere;
+}
+
+.kit-notice-banner-actions {
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin: 0;
+  padding: 0;
+}
+
+.kit-notice-banner-btn {
+  min-height: 28px;
+  padding: 4px 10px;
+  border-radius: 7px;
+  font-size: 12px;
+  font-weight: 500;
+}
+
 /* Shadow-DOM-isolated workspace binding lock overlay */
 .kit-bind-lock-overlay {
   box-sizing: border-box;
@@ -3782,7 +3952,7 @@ GEMINI_API_KEY=<your-api-key>`,ff="global";function wl(e){let t=(e??"").trim();r
 ${za}
 ${pf}`,s.appendChild(I)}let i=hr(r,t),c=t.createElement("dialog");c.className="kit-auth-dialog",c.setAttribute("closedby","any"),c.setAttribute("aria-labelledby",o);let{root:l,render:p}=B_(t,n,e.copyText,o,"Cancel");c.appendChild(l),s?s.appendChild(c):r.appendChild(c),(e.mountParent!==void 0?e.mountParent:typeof t.body<"u"?t.body:null)?.appendChild(r);let h=wa(c),g=[],f=I=>{if(g.length===0)return;let O=g;g=[];for(let B of O)B(I)},b=n.getSnapshot().authSetupOpen,x=()=>{let I=n.getSnapshot();if(p(),I.authSetupOpen)!c.open&&typeof c.showModal=="function"&&c.showModal();else{if(b){let O=I.status.configured&&n.canContinue();f(O?{...I.status}:null)}c.open&&typeof c.close=="function"&&c.close()}b=I.authSetupOpen},_=()=>{n.getSnapshot().authSetupOpen&&n.dismiss(),f(null)};c.addEventListener("close",_);let y=n.subscribe(()=>{x()});x();let k=(I={})=>new Promise(O=>{g.push(O),n.open({tab:I.tab,allowDismiss:!0,reason:I.reason})});return{element:r,dialog:c,shadowRoot:s,openConfigureAISupport:k,ensureAIAuth:(I={})=>{let O=n.getSnapshot().status;return O.configured?Promise.resolve({...O}):k(I)},close:()=>{n.getSnapshot().authSetupOpen&&n.dismiss(),c.open&&typeof c.close=="function"&&c.close(),f(null)},isOpen:()=>!!(c.open||n.getSnapshot().authSetupOpen),render:x,destroy:()=>{y(),c.removeEventListener("close",_),h(),i(),f(null),c.open&&typeof c.close=="function"&&c.close(),c.remove?.(),r.remove?.()}}}var V_=400,J_=8;function K_(e){return e==="gemini_enterprise"||e==="gemini_api"||e==="none"}function ka(e,t){if(!e||typeof e!="object")return t;let n=e.auth??{},o=K_(n.backend)?n.backend:t.backend;return{configured:!!n.configured,backend:o,envPath:typeof e.env_path=="string"&&e.env_path.length>0?e.env_path:t.envPath,envExists:typeof e.env_exists=="boolean"?e.env_exists:t.envExists,source:typeof n.source=="string"?n.source:void 0,project:typeof n.project=="string"?n.project:t.project,location:typeof n.location=="string"&&n.location.length>0?n.location:t.location??"global",detail:typeof n.detail=="string"&&n.detail.length>0?n.detail:t.detail}}function Xn(e){return!e||!Array.isArray(e.content)?"":e.content.filter(t=>t&&t.type==="text"&&typeof t.text=="string").map(t=>t.text??"").join(`
 `).trim()}function W_(e){return e.configured&&e.backend==="gemini_enterprise"?{label:"Enterprise / ADC",tone:"success"}:e.configured&&e.backend==="gemini_api"?{label:"API Key",tone:"success"}:{label:"Not configured",tone:"warning"}}function gf(e){if(!e)return{label:"Idle",tone:"neutral"};switch(e.state){case"running":return{label:"Running",tone:"warning"};case"succeeded":return{label:"Succeeded",tone:"success"};case"cancelled":return{label:"Cancelled",tone:"neutral"};case"failed":return{label:"Failed",tone:"danger"};default:return{label:e.state||"Idle",tone:"neutral"}}}function G_(e){return!Array.isArray(e)||e.length===0?"Waiting for job output...":e.map(t=>`[${t.timestamp?new Date(t.timestamp).toLocaleTimeString():"--:--:--"}] ${t.message??""}`).join(`
-`)}function Y_(){return typeof window<"u"&&typeof window.matchMedia=="function"&&window.matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light"}function He(e){let t=document.getElementById(e);if(!t)throw new Error(`Missing required element #${e}`);return t}function X_(){let e=He("header-auth-pill"),t=He("open-settings-btn"),n=He("workspace-auth-summary"),o=He("btn-workspace-settings"),r=He("job-state-pill"),s=He("job-task-input"),i=He("btn-start-job"),c=He("btn-cancel-job"),l=He("job-feedback"),p=He("job-id-label"),m=He("job-log-count"),h=He("job-log-viewer"),g=He("recent-jobs-section"),f=He("recent-jobs-list"),b=new xa({name:"global-ai-example",version:"0.2.1"},{},{autoResize:!1}),x=window.parent!==null&&window.parent!==window,_=!1,y=null,k=null,A=[],N={kind:"idle",message:""},I=null,O=!1,B="host",ue,D=J_,V=!0,te={configured:!1,backend:"none",envPath:"Pending host connection...",envExists:!1,project:"",location:"global",detail:"App AI is not configured yet. Non-AI features work immediately."};async function q(z,C={}){if(!_)throw new Error("Host connection is unavailable outside an MCP Apps host.");return await b.callServerTool({name:z,arguments:C})}let K=new fr({status:te,bridge:{configureEnterpriseAuth:async({project:z,location:C})=>{let F=await q("app_configure_enterprise_auth",{project:z,location:C});if(F.isError)throw new Error(Xn(F)||"Could not save Enterprise settings.");return{status:ka(F.structuredContent,K.getSnapshot().status),message:"Saved project and location. Select Test to verify access."}},refreshAuth:async({expected_backend:z})=>{let C=await q("app_refresh_auth",{expected_backend:z});if(C.isError){let Y=Xn(C)||"Authentication verification failed.",Pe=K.getSnapshot().status;try{let Qe=await q("app_get_settings");!Qe.isError&&Qe.structuredContent&&(Pe=ka(Qe.structuredContent,Pe))}catch{}return{ok:!1,status:Pe,message:Y}}return{ok:!0,status:ka(C.structuredContent,K.getSnapshot().status),message:z==="gemini_enterprise"?"Connection verified. Select Continue to proceed.":"API key verified. Select Continue to proceed."}}},onContinue:()=>{ut()},onDismiss:()=>{ut()}}),ye=kl({controller:K,mountParent:document.body});function _e(z){let C=K.getSnapshot().status;ye.openConfigureAISupport({tab:C.backend==="gemini_api"?"api_key":"enterprise",reason:z})}let ce=Rl({title:"Settings",mountParent:null,onConfigureAuth:()=>_e()});document.body.appendChild(ce.element);let ve=document.createElement("section");ve.className="kit-settings-card",ve.setAttribute("aria-label","Workspace Preferences");let M=document.createElement("div");M.className="kit-settings-card-header";let H=document.createElement("h3");H.className="kit-settings-card-title",H.textContent="Workspace Preferences",M.appendChild(H),ve.appendChild(M);let ge=document.createElement("div");ge.className="pref-list";let re=document.createElement("div");re.className="pref-row";let xe=document.createElement("div");xe.className="pref-label-stack";let ze=document.createElement("span");ze.id="pref-theme-label",ze.className="pref-label",ze.textContent="Appearance";let ke=document.createElement("p");ke.className="pref-hint",ke.textContent="Follow the host theme or force Light or Dark mode.",xe.appendChild(ze),xe.appendChild(ke);let je=document.createElement("div");je.className="pref-segmented",je.setAttribute("role","group"),je.setAttribute("aria-labelledby","pref-theme-label");let W=new Map,Re=[{value:"host",label:"Host",id:"pref-theme-host"},{value:"light",label:"Light",id:"pref-theme-light"},{value:"dark",label:"Dark",id:"pref-theme-dark"}];function be(z){B=z;for(let[C,F]of W)F.setAttribute("aria-pressed",String(C===z));z==="light"||z==="dark"?Yn(z):Yn(ue??Y_())}for(let z of Re){let C=document.createElement("button");C.type="button",C.id=z.id,C.className="pref-segment-btn",C.textContent=z.label,C.setAttribute("aria-pressed",String(z.value===B)),C.addEventListener("click",()=>{be(z.value)}),W.set(z.value,C),je.appendChild(C)}re.appendChild(xe),re.appendChild(je),ge.appendChild(re);let We=document.createElement("div");We.className="pref-row";let at=document.createElement("div");at.className="pref-label-stack";let ct=document.createElement("label");ct.className="pref-label",ct.htmlFor="pref-job-steps",ct.textContent="Default job steps";let ft=document.createElement("p");ft.className="pref-hint",ft.textContent="Number of progress steps executed by Start Job.",at.appendChild(ct),at.appendChild(ft);let Oe=document.createElement("select");Oe.id="pref-job-steps",Oe.className="kit-input pref-select";for(let z of[{value:4,label:"Quick (4 steps)"},{value:8,label:"Standard (8 steps)"},{value:16,label:"Thorough (16 steps)"}]){let C=document.createElement("option");C.value=String(z.value),C.textContent=z.label,C.selected=z.value===D,Oe.appendChild(C)}Oe.addEventListener("change",()=>{let z=Number(Oe.value);Number.isInteger(z)&&z>=1&&z<=50&&(D=z)}),We.appendChild(at),We.appendChild(Oe),ge.appendChild(We);let Ge=document.createElement("label");Ge.className="pref-toggle-row",Ge.htmlFor="pref-autoscroll";let Ye=document.createElement("div");Ye.className="pref-label-stack";let gt=document.createElement("span");gt.className="pref-label",gt.textContent="Auto-scroll job logs";let bt=document.createElement("p");bt.className="pref-hint",bt.textContent="Keep the latest log line visible while jobs stream.",Ye.appendChild(gt),Ye.appendChild(bt);let Fe=document.createElement("input");Fe.id="pref-autoscroll",Fe.type="checkbox",Fe.className="pref-checkbox",Fe.checked=V,Fe.addEventListener("change",()=>{V=Fe.checked}),Ge.appendChild(Ye),Ge.appendChild(Fe),ge.appendChild(Ge),ve.appendChild(ge);let tt=document.createElement("section");tt.className="kit-settings-card",tt.setAttribute("aria-label","Credentials File");let St=document.createElement("div");St.className="kit-settings-card-header";let _t=document.createElement("h3");_t.className="kit-settings-card-title",_t.textContent="Credentials File",St.appendChild(_t);let lt=document.createElement("code");lt.className="kit-code",lt.textContent=te.envPath,tt.appendChild(St),tt.appendChild(lt),ce.body.appendChild(ve),ce.body.appendChild(tt);function Jt(z){ce.setAuthStatus(z,()=>_e()),lt.textContent=z.envPath||"Pending host connection..."}function ut(){let z=K.getSnapshot(),C=W_(z.status);e.className=`kit-pill kit-pill-${C.tone}`,e.textContent=C.label,n.textContent=z.status.detail||(z.status.configured?"App AI credentials ready.":"App AI is not configured yet. Non-AI features work immediately."),Jt(z.status)}function Te(){let z=gf(k);r.className=`kit-pill kit-pill-${z.tone}`,r.textContent=z.label;let C=k?.state==="running";if(i.disabled=C,c.disabled=!k||!C,N.kind==="idle"||!N.message?(l.hidden=!0,l.textContent=""):(l.hidden=!1,l.className=`kit-status kit-status-${N.kind}`,l.textContent=N.message),k){let F=k.dropped_logs&&k.dropped_logs>0?` (${k.dropped_logs} dropped)`:"",Y=Array.isArray(k.logs)?k.logs.length:0;p.textContent=`${k.kind||"Background job"} (${k.id})`,m.textContent=`${Y} line${Y===1?"":"s"}${F}`,h.textContent=G_(k.logs),V&&(h.scrollTop=h.scrollHeight)}else p.textContent="No job selected",m.textContent="0 lines",h.textContent="Select Start Job to run a cancellable background task and stream its logs here.";if(f.textContent="",A.length>0){g.hidden=!1;for(let F of A){let Y=document.createElement("button");Y.type="button",Y.className="job-history-item",F.id===y&&Y.setAttribute("aria-current","true");let Pe=document.createElement("span");Pe.className="job-history-label",Pe.textContent=`${F.kind||"Job"} (${F.id})`;let Qe=document.createElement("span"),Ne=gf(F);Qe.className=`kit-pill kit-pill-${Ne.tone}`,Qe.textContent=Ne.label,Y.appendChild(Pe),Y.appendChild(Qe),Y.addEventListener("click",()=>{y=F.id,nt()}),f.appendChild(Y)}}else g.hidden=!0}function $t(z){if(!z||typeof z!="object")return;let C=K.getSnapshot(),F=ka(z,C.status);K.receiveStatusUpdate(F)}function dt(){I!==null&&(window.clearInterval(I),I=null)}function pt(){let z=k?.state==="running"||A.some(C=>C.state==="running");z&&I===null?I=window.setInterval(()=>{nt()},V_):z||dt()}async function nt(){if(!(!_||O)){O=!0;try{let z=await q("app_list_jobs");if(z.isError)throw new Error(Xn(z)||"Failed to list background jobs.");let C=z.structuredContent?.jobs;if(A=Array.isArray(C)?C:[],!y&&A.length>0&&(y=A[0].id),y){let F=await q("app_job_status",{id:y});if(F.isError)throw new Error(Xn(F)||"Failed to read job status.");let Y=F.structuredContent;Y&&typeof Y.id=="string"&&(k=Y)}Te(),pt()}catch(z){N={kind:"error",message:z instanceof Error?z.message:String(z)},Te(),dt()}finally{O=!1}}}async function Kt(){if(!await ye.ensureAIAuth({reason:"Configure App AI to run background AI jobs."}))return;let C=s.value.trim()||"Summarize workspace insights";N={kind:"info",message:`Starting "${C}"...`},Te();try{let F=await q("app_start_job",{task:C,steps:D,step_delay_ms:450});if(F.isError)throw new Error(Xn(F)||"Could not start background job.");let Y=F.structuredContent;Y&&typeof Y.id=="string"&&(y=Y.id,k=Y),N={kind:"idle",message:""},Te(),pt(),await nt()}catch(F){N={kind:"error",message:F instanceof Error?F.message:String(F)},Te()}}async function Wt(){if(y){N={kind:"info",message:`Cancelling ${y}...`},Te();try{let z=await q("app_cancel_job",{id:y});if(z.isError)throw new Error(Xn(z)||"Could not cancel background job.");let C=z.structuredContent;C&&typeof C.id=="string"&&(k=C),N={kind:"info",message:`Cancellation requested for ${y}.`},Te(),pt(),await nt()}catch(z){N={kind:"error",message:z instanceof Error?z.message:String(z)},Te()}}}K.subscribe(()=>{ut()}),t.addEventListener("click",()=>{ce.open()}),o.addEventListener("click",()=>{ce.open()}),i.addEventListener("click",()=>{Kt()}),c.addEventListener("click",()=>{Wt()}),b.addEventListener("toolresult",z=>{let C=z?.structuredContent;C&&("settings"in C&&C.settings&&$t(C.settings),"jobs"in C&&Array.isArray(C.jobs)&&(A=C.jobs,!y&&A.length>0&&(y=A[0].id),Te(),pt()))}),b.onteardown=async()=>(dt(),{}),window.addEventListener("beforeunload",()=>{dt()}),ut(),Te(),zl(b,{skipConnect:!x,onChange:z=>{(z.theme==="light"||z.theme==="dark")&&(ue=z.theme),B!=="host"&&Yn(B)}}).then(async()=>{if(!x)return;_=!0;let z=await q("app_get_settings");!z.isError&&z.structuredContent&&$t(z.structuredContent),await nt()}).catch(z=>{N={kind:"error",message:z instanceof Error?z.message:String(z)},Te()})}X_();})();
+`)}function Y_(){return typeof window<"u"&&typeof window.matchMedia=="function"&&window.matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light"}function He(e){let t=document.getElementById(e);if(!t)throw new Error(`Missing required element #${e}`);return t}function X_(){let e=He("header-auth-pill"),t=He("open-settings-btn"),n=He("workspace-auth-summary"),o=He("btn-workspace-settings"),r=He("job-state-pill"),s=He("job-task-input"),i=He("btn-start-job"),c=He("btn-cancel-job"),l=He("job-feedback"),p=He("job-id-label"),m=He("job-log-count"),h=He("job-log-viewer"),g=He("recent-jobs-section"),f=He("recent-jobs-list"),b=new xa({name:"global-ai-example",version:"0.2.2"},{},{autoResize:!1}),x=window.parent!==null&&window.parent!==window,_=!1,y=null,k=null,A=[],N={kind:"idle",message:""},I=null,O=!1,B="host",ue,D=J_,V=!0,te={configured:!1,backend:"none",envPath:"Pending host connection...",envExists:!1,project:"",location:"global",detail:"App AI is not configured yet. Non-AI features work immediately."};async function q(z,C={}){if(!_)throw new Error("Host connection is unavailable outside an MCP Apps host.");return await b.callServerTool({name:z,arguments:C})}let K=new fr({status:te,bridge:{configureEnterpriseAuth:async({project:z,location:C})=>{let F=await q("app_configure_enterprise_auth",{project:z,location:C});if(F.isError)throw new Error(Xn(F)||"Could not save Enterprise settings.");return{status:ka(F.structuredContent,K.getSnapshot().status),message:"Saved project and location. Select Test to verify access."}},refreshAuth:async({expected_backend:z})=>{let C=await q("app_refresh_auth",{expected_backend:z});if(C.isError){let Y=Xn(C)||"Authentication verification failed.",Pe=K.getSnapshot().status;try{let Qe=await q("app_get_settings");!Qe.isError&&Qe.structuredContent&&(Pe=ka(Qe.structuredContent,Pe))}catch{}return{ok:!1,status:Pe,message:Y}}return{ok:!0,status:ka(C.structuredContent,K.getSnapshot().status),message:z==="gemini_enterprise"?"Connection verified. Select Continue to proceed.":"API key verified. Select Continue to proceed."}}},onContinue:()=>{ut()},onDismiss:()=>{ut()}}),ye=kl({controller:K,mountParent:document.body});function _e(z){let C=K.getSnapshot().status;ye.openConfigureAISupport({tab:C.backend==="gemini_api"?"api_key":"enterprise",reason:z})}let ce=Rl({title:"Settings",mountParent:null,onConfigureAuth:()=>_e()});document.body.appendChild(ce.element);let ve=document.createElement("section");ve.className="kit-settings-card",ve.setAttribute("aria-label","Workspace Preferences");let M=document.createElement("div");M.className="kit-settings-card-header";let H=document.createElement("h3");H.className="kit-settings-card-title",H.textContent="Workspace Preferences",M.appendChild(H),ve.appendChild(M);let ge=document.createElement("div");ge.className="pref-list";let re=document.createElement("div");re.className="pref-row";let xe=document.createElement("div");xe.className="pref-label-stack";let ze=document.createElement("span");ze.id="pref-theme-label",ze.className="pref-label",ze.textContent="Appearance";let ke=document.createElement("p");ke.className="pref-hint",ke.textContent="Follow the host theme or force Light or Dark mode.",xe.appendChild(ze),xe.appendChild(ke);let je=document.createElement("div");je.className="pref-segmented",je.setAttribute("role","group"),je.setAttribute("aria-labelledby","pref-theme-label");let W=new Map,Re=[{value:"host",label:"Host",id:"pref-theme-host"},{value:"light",label:"Light",id:"pref-theme-light"},{value:"dark",label:"Dark",id:"pref-theme-dark"}];function be(z){B=z;for(let[C,F]of W)F.setAttribute("aria-pressed",String(C===z));z==="light"||z==="dark"?Yn(z):Yn(ue??Y_())}for(let z of Re){let C=document.createElement("button");C.type="button",C.id=z.id,C.className="pref-segment-btn",C.textContent=z.label,C.setAttribute("aria-pressed",String(z.value===B)),C.addEventListener("click",()=>{be(z.value)}),W.set(z.value,C),je.appendChild(C)}re.appendChild(xe),re.appendChild(je),ge.appendChild(re);let We=document.createElement("div");We.className="pref-row";let at=document.createElement("div");at.className="pref-label-stack";let ct=document.createElement("label");ct.className="pref-label",ct.htmlFor="pref-job-steps",ct.textContent="Default job steps";let ft=document.createElement("p");ft.className="pref-hint",ft.textContent="Number of progress steps executed by Start Job.",at.appendChild(ct),at.appendChild(ft);let Oe=document.createElement("select");Oe.id="pref-job-steps",Oe.className="kit-input pref-select";for(let z of[{value:4,label:"Quick (4 steps)"},{value:8,label:"Standard (8 steps)"},{value:16,label:"Thorough (16 steps)"}]){let C=document.createElement("option");C.value=String(z.value),C.textContent=z.label,C.selected=z.value===D,Oe.appendChild(C)}Oe.addEventListener("change",()=>{let z=Number(Oe.value);Number.isInteger(z)&&z>=1&&z<=50&&(D=z)}),We.appendChild(at),We.appendChild(Oe),ge.appendChild(We);let Ge=document.createElement("label");Ge.className="pref-toggle-row",Ge.htmlFor="pref-autoscroll";let Ye=document.createElement("div");Ye.className="pref-label-stack";let gt=document.createElement("span");gt.className="pref-label",gt.textContent="Auto-scroll job logs";let bt=document.createElement("p");bt.className="pref-hint",bt.textContent="Keep the latest log line visible while jobs stream.",Ye.appendChild(gt),Ye.appendChild(bt);let Fe=document.createElement("input");Fe.id="pref-autoscroll",Fe.type="checkbox",Fe.className="pref-checkbox",Fe.checked=V,Fe.addEventListener("change",()=>{V=Fe.checked}),Ge.appendChild(Ye),Ge.appendChild(Fe),ge.appendChild(Ge),ve.appendChild(ge);let tt=document.createElement("section");tt.className="kit-settings-card",tt.setAttribute("aria-label","Credentials File");let St=document.createElement("div");St.className="kit-settings-card-header";let _t=document.createElement("h3");_t.className="kit-settings-card-title",_t.textContent="Credentials File",St.appendChild(_t);let lt=document.createElement("code");lt.className="kit-code",lt.textContent=te.envPath,tt.appendChild(St),tt.appendChild(lt),ce.body.appendChild(ve),ce.body.appendChild(tt);function Jt(z){ce.setAuthStatus(z,()=>_e()),lt.textContent=z.envPath||"Pending host connection..."}function ut(){let z=K.getSnapshot(),C=W_(z.status);e.className=`kit-pill kit-pill-${C.tone}`,e.textContent=C.label,n.textContent=z.status.detail||(z.status.configured?"App AI credentials ready.":"App AI is not configured yet. Non-AI features work immediately."),Jt(z.status)}function Te(){let z=gf(k);r.className=`kit-pill kit-pill-${z.tone}`,r.textContent=z.label;let C=k?.state==="running";if(i.disabled=C,c.disabled=!k||!C,N.kind==="idle"||!N.message?(l.hidden=!0,l.textContent=""):(l.hidden=!1,l.className=`kit-status kit-status-${N.kind}`,l.textContent=N.message),k){let F=k.dropped_logs&&k.dropped_logs>0?` (${k.dropped_logs} dropped)`:"",Y=Array.isArray(k.logs)?k.logs.length:0;p.textContent=`${k.kind||"Background job"} (${k.id})`,m.textContent=`${Y} line${Y===1?"":"s"}${F}`,h.textContent=G_(k.logs),V&&(h.scrollTop=h.scrollHeight)}else p.textContent="No job selected",m.textContent="0 lines",h.textContent="Select Start Job to run a cancellable background task and stream its logs here.";if(f.textContent="",A.length>0){g.hidden=!1;for(let F of A){let Y=document.createElement("button");Y.type="button",Y.className="job-history-item",F.id===y&&Y.setAttribute("aria-current","true");let Pe=document.createElement("span");Pe.className="job-history-label",Pe.textContent=`${F.kind||"Job"} (${F.id})`;let Qe=document.createElement("span"),Ne=gf(F);Qe.className=`kit-pill kit-pill-${Ne.tone}`,Qe.textContent=Ne.label,Y.appendChild(Pe),Y.appendChild(Qe),Y.addEventListener("click",()=>{y=F.id,nt()}),f.appendChild(Y)}}else g.hidden=!0}function $t(z){if(!z||typeof z!="object")return;let C=K.getSnapshot(),F=ka(z,C.status);K.receiveStatusUpdate(F)}function dt(){I!==null&&(window.clearInterval(I),I=null)}function pt(){let z=k?.state==="running"||A.some(C=>C.state==="running");z&&I===null?I=window.setInterval(()=>{nt()},V_):z||dt()}async function nt(){if(!(!_||O)){O=!0;try{let z=await q("app_list_jobs");if(z.isError)throw new Error(Xn(z)||"Failed to list background jobs.");let C=z.structuredContent?.jobs;if(A=Array.isArray(C)?C:[],!y&&A.length>0&&(y=A[0].id),y){let F=await q("app_job_status",{id:y});if(F.isError)throw new Error(Xn(F)||"Failed to read job status.");let Y=F.structuredContent;Y&&typeof Y.id=="string"&&(k=Y)}Te(),pt()}catch(z){N={kind:"error",message:z instanceof Error?z.message:String(z)},Te(),dt()}finally{O=!1}}}async function Kt(){if(!await ye.ensureAIAuth({reason:"Configure App AI to run background AI jobs."}))return;let C=s.value.trim()||"Summarize workspace insights";N={kind:"info",message:`Starting "${C}"...`},Te();try{let F=await q("app_start_job",{task:C,steps:D,step_delay_ms:450});if(F.isError)throw new Error(Xn(F)||"Could not start background job.");let Y=F.structuredContent;Y&&typeof Y.id=="string"&&(y=Y.id,k=Y),N={kind:"idle",message:""},Te(),pt(),await nt()}catch(F){N={kind:"error",message:F instanceof Error?F.message:String(F)},Te()}}async function Wt(){if(y){N={kind:"info",message:`Cancelling ${y}...`},Te();try{let z=await q("app_cancel_job",{id:y});if(z.isError)throw new Error(Xn(z)||"Could not cancel background job.");let C=z.structuredContent;C&&typeof C.id=="string"&&(k=C),N={kind:"info",message:`Cancellation requested for ${y}.`},Te(),pt(),await nt()}catch(z){N={kind:"error",message:z instanceof Error?z.message:String(z)},Te()}}}K.subscribe(()=>{ut()}),t.addEventListener("click",()=>{ce.open()}),o.addEventListener("click",()=>{ce.open()}),i.addEventListener("click",()=>{Kt()}),c.addEventListener("click",()=>{Wt()}),b.addEventListener("toolresult",z=>{let C=z?.structuredContent;C&&("settings"in C&&C.settings&&$t(C.settings),"jobs"in C&&Array.isArray(C.jobs)&&(A=C.jobs,!y&&A.length>0&&(y=A[0].id),Te(),pt()))}),b.onteardown=async()=>(dt(),{}),window.addEventListener("beforeunload",()=>{dt()}),ut(),Te(),zl(b,{skipConnect:!x,onChange:z=>{(z.theme==="light"||z.theme==="dark")&&(ue=z.theme),B!=="host"&&Yn(B)}}).then(async()=>{if(!x)return;_=!0;let z=await q("app_get_settings");!z.isError&&z.structuredContent&&$t(z.structuredContent),await nt()}).catch(z=>{N={kind:"error",message:z instanceof Error?z.message:String(z)},Te()})}X_();})();
 /*! Bundled license information:
 
 @modelcontextprotocol/client/dist/src-CwK0oHtt.mjs:

@@ -124,7 +124,7 @@ jobs:
             echo "Playwright browser smoke requires playwright-core or playwright installed in repository root. Install with: npm install -D playwright-core" >&2
             exit 1
           fi
-          npx --no-install "$PW_BIN" install chromium --with-deps
+          npx --no-install "$PW_BIN" install chromium ffmpeg --with-deps
 
       - name: Run browser smoke command (fail-closed)
         if: runner.os == 'Linux' && inputs.smoke-cmd != ''

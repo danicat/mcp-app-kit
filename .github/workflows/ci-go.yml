@@ -60,7 +60,7 @@ on:
       kit-ref:
         description: 'Pinned git tag or commit SHA for canonical launcher check'
         type: string
-        default: 'v0.2.1'
+        default: 'v0.2.2'
       go-test-args:
         description: 'Optional extra flags appended to go test -race -count=1'
         type: string
@@ -160,7 +160,7 @@ jobs:
             echo "Playwright browser smoke requires playwright-core or playwright installed in '${UI_DIR:-.}' or repository root. Install with: npm install -D playwright-core" >&2
             exit 1
           fi
-          (cd "$PW_DIR" && npx --no-install "$PW_BIN" install chromium --with-deps)
+          (cd "$PW_DIR" && npx --no-install "$PW_BIN" install chromium ffmpeg --with-deps)
 
       - name: Run browser smoke command (fail-closed)
         if: runner.os == 'Linux' && inputs.smoke-cmd != ''

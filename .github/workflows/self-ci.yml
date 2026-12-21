@@ -121,6 +121,11 @@ jobs:
           npx --no-install tsc --noEmit
           npx --no-install tsc -p tsconfig.test.json --noEmit
 
+          # Install Playwright's lightweight ffmpeg binary outside CLEAN_HOME so
+          # real-Chromium video recording tests pass on both Linux and Windows.
+          export PLAYWRIGHT_BROWSERS_PATH="${RUNNER_TEMP}/ms-playwright"
+          npx --no-install playwright-core install ffmpeg
+
           CLEAN_HOME="${RUNNER_TEMP}/clean-home-ui"
           rm -rf "$CLEAN_HOME"
           mkdir -p "$CLEAN_HOME/.config" "$CLEAN_HOME/.cache" "$CLEAN_HOME/AppData/Local" "$CLEAN_HOME/AppData/Roaming"
@@ -183,13 +188,13 @@ jobs:
           restore-keys: |
             playwright-${{ runner.os }}-
 
-      - name: Install Playwright Chromium
+      - name: Install Playwright Chromium and ffmpeg
         if: runner.os == 'Linux'
         shell: bash
         working-directory: ui
         run: |
           set -euo pipefail
-          npx --no-install playwright-core install chromium --with-deps
+          npx --no-install playwright-core install chromium ffmpeg --with-deps
 
       - name: Run fail-closed real-Chromium example smoke tests
         if: runner.os == 'Linux'

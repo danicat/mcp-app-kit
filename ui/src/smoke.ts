@@ -12,7 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import { existsSync, mkdirSync, readdirSync, statSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, readdirSync, renameSync, statSync, unlinkSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, extname, join, resolve } from "node:path";
@@ -70,6 +71,15 @@ export interface SmokeCaptureState {
   viewport?: SmokeViewport;
 }
 
+export interface SmokeRecordVideoOptions {
+  /** Directory where recorded Playwright QA videos will be saved. */
+  dir: string;
+  /** Optional video dimensions override. Defaults to the active page viewport. */
+  size?: SmokeViewport;
+  /** Output container format. `"auto"` (default) converts `.webm` to `.mp4` if `ffmpeg` is on PATH, else saves `.webm`. */
+  format?: "auto" | "webm" | "mp4";
+}
+
 export interface SmokeChecksOptions extends HtmlAuditOptions {
   /**
    * When true (or when `REQUIRE_BROWSER=1` and `requireBrowser` is omitted),
@@ -89,8 +99,12 @@ export interface SmokeChecksOptions extends HtmlAuditOptions {
   themes?: readonly ("light" | "dark")[];
   /** Optional directory where deterministic visual sign-off PNGs will be written. */
   screenshotsDir?: string;
-  /** Filename prefix for screenshots inside `screenshotsDir`. Defaults to sanitized HTML basename. */
+  /** Filename prefix for screenshots and videos. Defaults to sanitized HTML basename. */
   screenshotPrefix?: string;
+  /** Optional directory for Playwright QA video recordings (also read from `process.env.VIDEO_DIR` when omitted). */
+  videoDir?: string;
+  /** Optional Playwright-style `recordVideo` configuration (`{ dir, size?, format? }`). Overrides `videoDir`. */
+  recordVideo?: SmokeRecordVideoOptions | null;
   /** Optional app-specific click & state probes (Shadow-DOM-piercing). */
   interactions?: readonly SmokeInteraction[];
   /** Optional additional UI states to activate, audit, and screenshot when `screenshotsDir` is set. */
@@ -109,6 +123,7 @@ export interface HeadlessBrowserCheckResult {
   executablePath?: string;
   details: string[];
   screenshots: string[];
+  videos: string[];
 }
 
 export interface HeadlessSmokeReport {
@@ -121,6 +136,10 @@ export interface HeadlessSmokeReport {
 interface PlaywrightConsoleMessageLike {
   type: () => string;
   text: () => string;
+}
+
+interface PlaywrightVideoLike {
+  path: () => Promise<string>;
 }
 
 interface PlaywrightPageLike {
@@ -137,11 +156,18 @@ interface PlaywrightPageLike {
     press: (key: string) => Promise<void>;
   };
   screenshot: (opts: { path: string; fullPage?: boolean }) => Promise<unknown>;
+  video?: () => PlaywrightVideoLike | null;
+  close: () => Promise<void>;
+}
+
+interface PlaywrightContextLike {
+  newPage: () => Promise<PlaywrightPageLike>;
   close: () => Promise<void>;
 }
 
 interface PlaywrightBrowserLike {
   newPage: (opts?: Record<string, unknown>) => Promise<PlaywrightPageLike>;
+  newContext?: (opts?: Record<string, unknown>) => Promise<PlaywrightContextLike>;
   close: () => Promise<void>;
 }
 
@@ -722,7 +748,7 @@ const IN_PAGE_SMOKE_RUNTIME = `(() => {
     // 3. WCAG AA computed contrast guard
     const contrastTargets = queryAllDeep(
       root,
-      ".kit-btn, .kit-btn-primary, .kit-pill, .kit-status, .kit-tooltip, .kit-auth-tab, .kit-settings-scope-btn, .kit-bind-inline-error, h1, h2, h3, h4, h5, h6",
+      ".kit-btn, .kit-btn-primary, .kit-pill, .kit-status, .kit-tooltip, .kit-auth-tab, .kit-settings-scope-btn, .kit-bind-inline-error, .kit-notice-banner, h1, h2, h3, h4, h5, h6",
     );
     for (const el of contrastTargets) {
       if (!isElementVisible(el)) continue;
@@ -912,6 +938,150 @@ async function setupPageForThemeAndViewport(
   }, theme);
 }
 
+let cachedFfmpegAvailable: boolean | null = null;
+
+function isFfmpegAvailable(): boolean {
+  if (cachedFfmpegAvailable !== null) {
+    return cachedFfmpegAvailable;
+  }
+  try {
+    execFileSync("ffmpeg", ["-version"], { stdio: "ignore", timeout: 3000 });
+    cachedFfmpegAvailable = true;
+  } catch {
+    cachedFfmpegAvailable = false;
+  }
+  return cachedFfmpegAvailable;
+}
+
+function resolveVideoConfig(
+  opts: SmokeChecksOptions,
+): { dir: string; size?: SmokeViewport; format: "auto" | "webm" | "mp4" } | null {
+  if (opts.recordVideo === null) {
+    return null;
+  }
+  if (opts.recordVideo && opts.recordVideo.dir.trim().length > 0) {
+    return {
+      dir: resolve(opts.recordVideo.dir),
+      size: opts.recordVideo.size,
+      format: opts.recordVideo.format ?? "auto",
+    };
+  }
+  const rawDir =
+    opts.videoDir !== undefined
+      ? opts.videoDir.trim()
+      : (process.env.VIDEO_DIR ?? "").trim();
+  if (!rawDir) {
+    return null;
+  }
+  return {
+    dir: resolve(rawDir),
+    format: "auto",
+  };
+}
+
+function finalizeRecordedVideo(
+  rawWebmPath: string,
+  targetDir: string,
+  baseFilename: string,
+  format: "auto" | "webm" | "mp4",
+): string | null {
+  if (!rawWebmPath || !existsSync(rawWebmPath)) {
+    return null;
+  }
+  const wantMp4 =
+    format === "mp4" || (format === "auto" && isFfmpegAvailable());
+  if (wantMp4) {
+    if (!isFfmpegAvailable()) {
+      throw new Error(
+        `videoFormat="mp4" requested, but ffmpeg was not found on PATH. Install ffmpeg or use format: "webm" / "auto".`,
+      );
+    }
+    const mp4Path = resolve(targetDir, `${baseFilename}.mp4`);
+    execFileSync(
+      "ffmpeg",
+      [
+        "-y",
+        "-i",
+        rawWebmPath,
+        "-c:v",
+        "libx264",
+        "-pix_fmt",
+        "yuv420p",
+        "-movflags",
+        "+faststart",
+        mp4Path,
+      ],
+      { stdio: "ignore", timeout: 60_000 },
+    );
+    try {
+      unlinkSync(rawWebmPath);
+    } catch {
+      // Ignore temp cleanup failure.
+    }
+    return mp4Path;
+  }
+
+  const webmPath = resolve(targetDir, `${baseFilename}.webm`);
+  if (resolve(rawWebmPath) !== webmPath) {
+    renameSync(rawWebmPath, webmPath);
+  }
+  return webmPath;
+}
+
+async function openSmokePage(
+  browser: PlaywrightBrowserLike,
+  viewport: SmokeViewport,
+  videoConfig: { dir: string; size?: SmokeViewport; format: "auto" | "webm" | "mp4" } | null,
+  videoBaseName: string,
+  videosOut: string[],
+): Promise<{ page: PlaywrightPageLike; close: () => Promise<void> }> {
+  if (videoConfig && typeof browser.newContext === "function") {
+    const context = await browser.newContext({
+      viewport,
+      recordVideo: {
+        dir: videoConfig.dir,
+        size: videoConfig.size ?? viewport,
+      },
+    });
+    const page = await context.newPage();
+    return {
+      page,
+      close: async () => {
+        const video = typeof page.video === "function" ? page.video() : null;
+        await page.close();
+        let rawPath = "";
+        if (video) {
+          try {
+            rawPath = await video.path();
+          } catch {
+            rawPath = "";
+          }
+        }
+        await context.close();
+        if (rawPath) {
+          const saved = finalizeRecordedVideo(
+            rawPath,
+            videoConfig.dir,
+            videoBaseName,
+            videoConfig.format,
+          );
+          if (saved) {
+            videosOut.push(saved);
+          }
+        }
+      },
+    };
+  }
+
+  const page = await browser.newPage({ viewport });
+  return {
+    page,
+    close: async () => {
+      await page.close();
+    },
+  };
+}
+
 async function runPlaywrightSmoke(
   pw: PlaywrightModuleLike,
   executablePath: string,
@@ -920,15 +1090,20 @@ async function runPlaywrightSmoke(
 ): Promise<HeadlessBrowserCheckResult> {
   const details: string[] = [];
   const screenshots: string[] = [];
+  const videos: string[] = [];
   const viewports = resolveViewports(opts);
   const themes = opts.themes ?? (["light", "dark"] as const);
   const screenshotsDir = opts.screenshotsDir ? resolve(opts.screenshotsDir) : null;
+  const videoConfig = resolveVideoConfig(opts);
   const prefix = sanitizeSegment(
     opts.screenshotPrefix ?? basename(htmlPath, extname(htmlPath)),
   );
 
   if (screenshotsDir) {
     mkdirSync(screenshotsDir, { recursive: true });
+  }
+  if (videoConfig) {
+    mkdirSync(videoConfig.dir, { recursive: true });
   }
 
   const browser = await pw.chromium.launch({
@@ -949,7 +1124,14 @@ async function runPlaywrightSmoke(
     for (const viewport of viewports) {
       for (const theme of themes) {
         const label = `${theme}@${viewport.width}x${viewport.height}`;
-        const page = await browser.newPage({ viewport });
+        const session = await openSmokePage(
+          browser,
+          viewport,
+          videoConfig,
+          `${prefix}-${theme}-${viewport.width}`,
+          videos,
+        );
+        const page = session.page;
         const runtimeErrors: string[] = [];
 
         page.on("pageerror", (err) => {
@@ -1235,7 +1417,7 @@ async function runPlaywrightSmoke(
             details.push(`[${label}] Runtime error: ${err}`);
           }
         } finally {
-          await page.close();
+          await session.close();
         }
       }
     }
@@ -1243,7 +1425,14 @@ async function runPlaywrightSmoke(
     // 5: Optional app interaction probes
     if (opts.interactions && opts.interactions.length > 0) {
       const probeTheme = themes[0] ?? "light";
-      const page = await browser.newPage({ viewport: widestViewport });
+      const session = await openSmokePage(
+        browser,
+        widestViewport,
+        videoConfig,
+        `${prefix}-interactions`,
+        videos,
+      );
+      const page = session.page;
       const probeErrors: string[] = [];
       page.on("pageerror", (err) => probeErrors.push(`pageerror: ${String(err)}`));
       page.on("console", (rawMsg) => {
@@ -1342,7 +1531,7 @@ async function runPlaywrightSmoke(
           details.push(`[interactions] Runtime error: ${err}`);
         }
       } finally {
-        await page.close();
+        await session.close();
       }
     }
 
@@ -1354,7 +1543,14 @@ async function runPlaywrightSmoke(
         const stateSlug = sanitizeSegment(state.name);
 
         for (const theme of stateThemes) {
-          const page = await browser.newPage({ viewport: stateViewport });
+          const session = await openSmokePage(
+            browser,
+            stateViewport,
+            videoConfig,
+            `${prefix}-${theme}-${stateSlug}`,
+            videos,
+          );
+          const page = session.page;
           const stateErrors: string[] = [];
           page.on("pageerror", (err) => stateErrors.push(`pageerror: ${String(err)}`));
           page.on("console", (rawMsg) => {
@@ -1433,7 +1629,7 @@ async function runPlaywrightSmoke(
               screenshots.push(shotPath);
             }
           } finally {
-            await page.close();
+            await session.close();
           }
         }
       }
@@ -1449,6 +1645,7 @@ async function runPlaywrightSmoke(
     executablePath,
     details,
     screenshots,
+    videos,
   };
 }
 
@@ -1514,6 +1711,7 @@ export async function runSmokeChecks(
       reason,
       details: [reason],
       screenshots: [],
+      videos: [],
     };
   }
 

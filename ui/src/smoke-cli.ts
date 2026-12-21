@@ -22,6 +22,8 @@ export interface SmokeCliParsedArgs {
   help: boolean;
   htmlPath?: string;
   screenshotsDir?: string;
+  videoDir?: string;
+  videoFormat?: "auto" | "webm" | "mp4";
   prefix?: string;
   requireBrowser?: boolean;
   requireSettingsDialog: boolean;
@@ -34,7 +36,9 @@ const USAGE = `Usage: mcp-app-kit-smoke --html <path> [options]
 Options:
   --html <path>              Path to the single-file MCP App HTML bundle (required)
   --screenshots-dir <dir>    Directory to save Light/Dark/Settings PNG screenshots
-  --prefix <name>            Filename prefix for saved screenshots
+  --video-dir <dir>          Directory to save Playwright QA videos (.webm, or .mp4 if ffmpeg is on PATH)
+  --video-format <fmt>       Video format: auto (default), webm, or mp4
+  --prefix <name>            Filename prefix for saved screenshots and videos
   --require-browser          Fail closed if Playwright or Chromium is unavailable
   --no-require-browser       Allow skipping Tier 2 browser checks if Chromium is absent
   --require-settings-dialog  Fail Tier 1 static audit if no Settings <dialog> is present
@@ -74,6 +78,22 @@ export function parseSmokeCliArgs(argv: readonly string[]): SmokeCliParsedArgs {
           throw new Error("Missing value for --screenshots-dir <dir>.");
         }
         parsed.screenshotsDir = next;
+        break;
+      }
+      case "--video-dir": {
+        const next = argv[++i];
+        if (!next || next.startsWith("-")) {
+          throw new Error("Missing value for --video-dir <dir>.");
+        }
+        parsed.videoDir = next;
+        break;
+      }
+      case "--video-format": {
+        const next = argv[++i];
+        if (next !== "auto" && next !== "webm" && next !== "mp4") {
+          throw new Error("Invalid --video-format value (expected auto, webm, or mp4).");
+        }
+        parsed.videoFormat = next;
         break;
       }
       case "--prefix": {
@@ -139,6 +159,9 @@ export async function runSmokeCli(argv: readonly string[]): Promise<number> {
     forbidLayeredKit: args.forbidLayeredKit,
     screenshotsDir: args.screenshotsDir,
     screenshotPrefix: args.prefix,
+    recordVideo: args.videoDir
+      ? { dir: args.videoDir, format: args.videoFormat ?? "auto" }
+      : undefined,
   };
 
   try {
@@ -173,6 +196,12 @@ export async function runSmokeCli(argv: readonly string[]): Promise<number> {
         lines.push(`Screenshots (${report.browser.screenshots.length}):`);
         for (const shot of report.browser.screenshots) {
           lines.push(`  ${shot}`);
+        }
+      }
+      if (report.browser.videos.length > 0) {
+        lines.push(`Videos (${report.browser.videos.length}):`);
+        for (const vid of report.browser.videos) {
+          lines.push(`  ${vid}`);
         }
       }
       process.stdout.write(`${lines.join("\n")}\n`);

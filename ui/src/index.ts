@@ -106,3 +106,22 @@ export {
   type LoopbackFetchErrorOptions,
   type LoopbackFetchOptions,
 } from "./loopback.js";
+
+export {
+  createInlineNoticeBanner,
+  type InlineNoticeTone,
+  type InlineNoticeAction,
+  type InlineNoticeState,
+  type InlineNoticeBannerOptions,
+  type InlineNoticeBannerHandle,
+} from "./notice-banner.js";
+
+export {
+  resolveDraftScope,
+  formatWorkspaceDraftsDir,
+  filterDraftsForScope,
+  showDraftRecoveryBanner,
+  type DraftScope,
+  type DraftSummary,
+  type DraftRecoveryBannerCallbacks,
+} from "./drafts.js";

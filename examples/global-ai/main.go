@@ -38,7 +38,7 @@ import (
 
 const (
 	serverName     = "global-ai-example"
-	serverVersion  = "0.2.1"
+	serverVersion  = "0.2.2"
 	appResourceURI = "ui://global-ai-example/app.html"
 )
 

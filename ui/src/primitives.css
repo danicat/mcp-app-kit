@@ -613,6 +613,91 @@ body {
   padding: 0;
 }
 
+/* Reusable non-intrusive inline toolbar notice & recovery banner */
+.kit-notice-banner-slot {
+  box-sizing: border-box;
+  margin: 0;
+  padding: var(--ui-space-2) var(--ui-space-3);
+  border: 0;
+  border-bottom: var(--ui-border-width) solid var(--ui-border-subtle);
+  background-color: var(--ui-card-bg);
+  min-width: 0;
+}
+
+.kit-notice-banner-slot[hidden] {
+  display: none !important;
+}
+
+.kit-notice-banner {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0;
+  padding: 8px 12px;
+  border-radius: 8px;
+  border: var(--ui-border-width) solid var(--ui-border);
+  background-color: var(--ui-surface);
+  color: var(--ui-text);
+  font-family: var(--ui-font-sans);
+  font-size: 12px;
+  line-height: 1.4;
+  max-width: 100%;
+  min-width: 0;
+}
+
+.kit-notice-banner-info {
+  background-color: var(--ui-info-bg);
+  color: var(--ui-info-fg);
+  border-color: var(--ui-info-border);
+}
+
+.kit-notice-banner-warning {
+  background-color: var(--ui-warning-bg);
+  color: var(--ui-warning-fg);
+  border-color: var(--ui-warning-border);
+}
+
+.kit-notice-banner-danger {
+  background-color: var(--ui-danger-bg);
+  color: var(--ui-danger-fg);
+  border-color: var(--ui-danger-border);
+}
+
+.kit-notice-banner-success {
+  background-color: var(--ui-success-bg);
+  color: var(--ui-success-fg);
+  border-color: var(--ui-success-border);
+}
+
+.kit-notice-banner-text {
+  box-sizing: border-box;
+  flex: 1 1 180px;
+  margin: 0;
+  padding: 0;
+  overflow-wrap: anywhere;
+}
+
+.kit-notice-banner-actions {
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin: 0;
+  padding: 0;
+}
+
+.kit-notice-banner-btn {
+  min-height: 28px;
+  padding: 4px 10px;
+  border-radius: 7px;
+  font-size: 12px;
+  font-weight: 500;
+}
+
 /* Shadow-DOM-isolated workspace binding lock overlay */
 .kit-bind-lock-overlay {
   box-sizing: border-box;

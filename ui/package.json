@@ -1,6 +1,6 @@
 {
   "name": "@danicat/mcp-app-kit-ui",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "Shared TypeScript and CSS UI primitives for MCP Apps",
   "license": "Apache-2.0",
   "type": "module",
@@ -49,6 +49,14 @@
     "./loopback": {
       "types": "./dist/loopback.d.ts",
       "import": "./dist/loopback.js"
+    },
+    "./notice-banner": {
+      "types": "./dist/notice-banner.d.ts",
+      "import": "./dist/notice-banner.js"
+    },
+    "./drafts": {
+      "types": "./dist/drafts.d.ts",
+      "import": "./dist/drafts.js"
     },
     "./smoke": {
       "types": "./dist/smoke.d.ts",

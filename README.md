@@ -80,6 +80,7 @@ go get github.com/danicat/mcp-app-kit
 | `worktree` | Primary and linked Git worktree detection via a single sanitized `git rev-parse` call, plus stable cross-worktree repository keys. | `Detect`, `RepoKey`, `Info`, `Kind` (`KindNone`, `KindPrimary`, `KindLinked`) |
 | `bind` | Zero-dependency, bounded, concurrency-safe generic rendezvous store (`24..64` char URL-safe tokens aligned with `@danicat/mcp-app-kit-ui/bind`), including immediate agent-callable bind rejection. | `NewStore`, `Store[T]` (`Fulfill`, `Fail`, `Wait`), `FailBind`, `ErrRejected`, `RejectedError`, `DefaultRejectReason`, `Options`, `ValidateToken`, `MinTokenLen`, `MaxTokenLen` |
 | `scratch` | Isolated per-session ephemeral scratch directories under `<DataDir>/scratch/<session-id>/` with `pathguard` confinement, TTL and session-count pruning, and native MCP Resource / `resource_link` exposure. | `NewStore`, `Store` (`BaseDir`, `NewSession`, `WriteFile`, `ReadFile`, `ListFiles`, `DeleteSession`, `Prune`, `ValidateSessionID`, `URI`, `ParseURI`, `ResourceLink`, `RegisterResourceTemplate`), `Options`, `Session`, `FileMeta`, `DefaultTTL`, `DefaultMaxSessions`, `ErrInvalidSession`, `ErrInvalidScheme`, `ErrNotFound` |
+| `drafts` | Workspace-scoped unsaved draft storage (`<workspace>/.<app>/drafts/` when bound, `<DataDir>/drafts/` when unbound) with strict isolation, `os.Root` reads, atomic `0600` writes, and `PLUGIN_ROOT` protection. | `NewStore`, `Store` (`Dir`, `Save`, `Load`, `List`, `Latest`, `Delete`, `Clear`), `Options`, `DraftMeta`, `Scope` (`ScopeUnbound`, `ScopeWorkspace`), `ErrNotFound` |
 | `settings` | Two-tier non-secret UI/UX preference persistence: General (`<DataDir>/settings.json`) + optional workspace overrides (`<workspace>/.<app>/settings.json`) with `defaults <- global <- workspace` resolution and per-key reset. | `NewStore`, `Store` (`Load`, `Save`, `ResetWorkspaceKey`, `ResetWorkspace`, `GlobalPath`, `WorkspacePath`), `Options`, `Snapshot`, `Scope` (`ScopeGlobal`, `ScopeWorkspace`) |
 | `mcpui` | MCP Apps metadata builders (including legacy `ui/resourceUri` backwards compatibility), UI capability gating, static and dynamic `ui://` HTML resource registration, and bounded/app-only tool results. | `ToolMeta`, `ResourceMeta`, `Bool`, `AddAppTool`, `AddUIResource`, `AddUIResourceFunc`, `HasUICapability`, `TextResult`, `ErrorResult`, `StructuredResult`, `AppStructuredResult` |
 | `auth` | Isolated `<DataDir>/.env` credential store with monotonic snapshot revisions, secret-free status reporting, terminal setup CLI, and app-only settings tools. | `NewStore`, `Store`, `StoreOptions` (`EnvTemplate`, `OnReload`), `Snapshot` (`Revision`), `Provider`, `StaticProvider`, `ClassifyGemini`, `DefaultGeminiManagedKeys`, `RegisterAuthTools`, `RunSetupCLI` |
@@ -109,12 +110,12 @@ go get github.com/danicat/mcp-app-kit/auth/gemini
 The `ui/` directory packages `@danicat/mcp-app-kit-ui`, a zero-runtime-dependency TypeScript and CSS package with tree-shakeable subpath exports and an optional peer dependency on `@modelcontextprotocol/ext-apps`. Install directly from the GitHub Release tarball with zero npm registry authentication:
 
 ```bash
-npm install https://github.com/danicat/mcp-app-kit/releases/download/v0.2.1/mcp-app-kit-ui-0.2.1.tgz
+npm install https://github.com/danicat/mcp-app-kit/releases/download/v0.2.2/mcp-app-kit-ui-0.2.2.tgz
 ```
 
 | Subpath | Purpose | Key Exports |
 | --- | --- | --- |
-| `@danicat/mcp-app-kit-ui` | Main browser barrel export (free of `smoke-audit` and Node smoke tooling). | Re-exports from `./theme`, `./bind`, `./auth-setup`, `./settings`, `./settings-dialog`, and `./loopback` |
+| `@danicat/mcp-app-kit-ui` | Main browser barrel export (free of `smoke-audit` and Node smoke tooling). | Re-exports from `./theme`, `./bind`, `./auth-setup`, `./settings`, `./settings-dialog`, `./loopback`, `./notice-banner`, and `./drafts` |
 | `@danicat/mcp-app-kit-ui/tokens.css` | Light and Dark CSS custom properties mapped to standard MCP host variables, opaque elevated surfaces, and inverse tooltip tokens including `--ui-tooltip-kbd-bg`. | `--ui-*` tokens |
 | `@danicat/mcp-app-kit-ui/primitives.css` | Unlayered four-zone layout, container-query responsive rules, `[hidden] { display: none !important; }`, buttons, inputs, status banners, toolbar bind controls, two-tier scope switcher, and `<dialog>` styling. | `.kit-*` classes |
 | `@danicat/mcp-app-kit-ui/auth-setup.css` | Opt-in unlayered stylesheet for Configure App AI (also embedded automatically inside the Shadow DOM dialog/view), keeping non-AI bundles free of auth CSS. | `.kit-auth-*` classes |
@@ -124,6 +125,8 @@ npm install https://github.com/danicat/mcp-app-kit/releases/download/v0.2.1/mcp-
 | `@danicat/mcp-app-kit-ui/settings` | Two-tier non-secret preference resolution (`defaults <- global <- workspace`), scoped reads, patches, and per-key workspace override reset helpers. | `resolveEffectiveSettings`, `getScopedSettingValue`, `isWorkspaceOverridden`, `applySettingsPatch`, `resetWorkspaceOverrideKey`, `SettingsScope`, `TwoTierSettingsSnapshot` |
 | `@danicat/mcp-app-kit-ui/settings-dialog` | Shadow-DOM-isolated native `<dialog closedby="any">` Settings modal with optional two-tier `General` / `This Workspace` scope switcher, slotted `body`, `Cmd/Ctrl+,` shortcut, light-dismiss fallback, override indicator helper, and **App AI** status card. | `createSettingsDialog` (`shadowRoot`, `body`, `getScope`, `setScope`, `setWorkspaceBound`, `setAuthStatus`), `renderAIAuthCard`, `renderWorkspaceOverrideIndicator`, `attachDialogLightDismissFallback` |
 | `@danicat/mcp-app-kit-ui/loopback` | Local loopback HTTP fetch helper with bearer token injection, bounded timeouts (`15000ms` default), and actionable plain-English error classification. | `fetchLoopback`, `LoopbackFetchError`, `LoopbackFetchCauseKind` |
+| `@danicat/mcp-app-kit-ui/notice-banner` | Reusable non-intrusive inline toolbar banner (`info`, `warning`, `danger`, `success`) with right-aligned actions and Dismiss, sharing the bind-rejection visual language. | `createInlineNoticeBanner`, `InlineNoticeTone`, `InlineNoticeAction`, `InlineNoticeState`, `InlineNoticeBannerHandle` |
+| `@danicat/mcp-app-kit-ui/drafts` | Workspace-scoped draft scope helpers (`unbound` vs `workspace`), strict cross-scope filter, and `showDraftRecoveryBanner` glue for `"Unsaved draft found"` notices. | `resolveDraftScope`, `formatWorkspaceDraftsDir`, `filterDraftsForScope`, `showDraftRecoveryBanner`, `DraftScope`, `DraftSummary` |
 | `@danicat/mcp-app-kit-ui/smoke` | Two-tier single-file HTML bundle verification for local tests and CI, plus the `mcp-app-kit-smoke` CLI binary. | `auditHtmlBundle`, `runSmokeChecks`, `runHeadlessSmoke`, `detectHeadlessBrowser`, `detectChromiumExecutable` |
 
 ### Two-Tier UI Smoke Testing & `mcp-app-kit-smoke` CLI
@@ -139,7 +142,7 @@ Run the bundled CLI directly in local checks or CI:
 npx mcp-app-kit-smoke --html dist/app.html --require-browser --screenshots-dir test-artifacts/smoke
 ```
 
-Supported CLI flags: `--html <path>`, `--screenshots-dir <dir>`, `--prefix <name>`, `--require-browser`, `--no-require-browser`, `--require-settings-dialog`, `--forbid-layered-kit`, and `--json`.
+Supported CLI flags: `--html <path>`, `--screenshots-dir <dir>`, `--video-dir <dir>` (or `VIDEO_DIR` env var; requires `npx playwright-core install ffmpeg` and saves `.webm`, or `.mp4` when `ffmpeg` is on `PATH`), `--video-format <auto|webm|mp4>`, `--prefix <name>`, `--require-browser`, `--no-require-browser`, `--require-settings-dialog`, `--forbid-layered-kit`, and `--json`.
 
 ## Distribution and CI
 
