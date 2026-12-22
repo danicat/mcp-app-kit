@@ -1,7 +1,7 @@
 {
   "name": "global-ai-example",
-  "version": "0.2.2",
-  "description": "Global AI MCP App example with isolated credentials, Configure AI support, and cancellable background jobs.",
+  "version": "0.3.0",
+  "description": "Global AI MCP App example with isolated credentials, App AI model picker, stacked task modal, top-layer tooltips/toasts, and cancellable background jobs.",
   "author": {
     "name": "Daniela Petruzalek"
   },

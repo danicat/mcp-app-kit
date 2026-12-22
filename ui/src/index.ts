@@ -30,6 +30,7 @@ export {
   DEFAULT_BIND_REJECT_REASON,
   UNBOUND_AGENT_SAFETY_NOTICE,
   isValidBindToken,
+  isScratchWorkspacePath,
   generateBindToken,
   formatConnectMessage,
   formatUnboundEnvelope,
@@ -125,3 +126,78 @@ export {
   type DraftSummary,
   type DraftRecoveryBannerCallbacks,
 } from "./drafts.js";
+
+export {
+  ModalStack,
+  getDefaultModalStack,
+  attachStackedDialogDismiss,
+  createFormModal,
+  type ModalStackEntry,
+  type StackedDialogDismissOptions,
+  type FormModalMode,
+  type FormModalRunImmediatelyConfig,
+  type FormModalSubmitContext,
+  type FormModalOptions,
+  type FormModalHandle,
+} from "./modal.js";
+
+export {
+  KIT_DISMISS_TOOLTIPS_EVENT,
+  dismissKitTooltips,
+  initKitTooltips,
+  createToastRegion,
+  showToast,
+  type KitTooltipPlacement,
+  type KitTooltipsOptions,
+  type KitTooltipsHandle,
+  type ToastTone,
+  type ToastAction,
+  type ToastOptions,
+  type ToastItemHandle,
+  type ToastRegionOptions,
+  type ToastRegionHandle,
+} from "./feedback.js";
+
+export {
+  splitPathBreakSegments,
+  formatPathWithSlashBreaks,
+  createZone1FileActions,
+  createFilePickerDialog,
+  type ModalStackEntryLike,
+  type ModalStackLike,
+  type Zone1FileActionsShortcuts,
+  type Zone1FileActionsDisabledPatch,
+  type Zone1FileActionsOptions,
+  type Zone1FileActionsHandle,
+  type FilePickerMode,
+  type FilePickerEntry,
+  type FilePickerDirectoryListing,
+  type FilePickerConfirmMeta,
+  type FilePickerConfirmResult,
+  type FilePickerOpenOptions,
+  type FilePickerDialogOptions,
+  type FilePickerDialogHandle,
+} from "./file-picker.js";
+
+export {
+  normalizeModelId,
+  isValidModelId,
+  createModelSelector,
+  type ModelPreset,
+  type ModelTestResult,
+  type ModelSelectorSnapshot,
+  type ModelSelectorOptions,
+  type ModelSelectorHandle,
+} from "./model-picker.js";
+
+export {
+  isToolbarLayout,
+  createResponsiveToolbar,
+  createToolbarLayoutSetting,
+  type ToolbarLayout,
+  type ResponsiveToolbarOptions,
+  type ResponsiveToolbarHandle,
+  type ToolbarLayoutSnapshot,
+  type ToolbarLayoutSettingOptions,
+  type ToolbarLayoutSettingHandle,
+} from "./toolbar.js";

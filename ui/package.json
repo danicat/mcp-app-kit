@@ -1,6 +1,6 @@
 {
   "name": "@danicat/mcp-app-kit-ui",
-  "version": "0.2.2",
+  "version": "0.3.0",
   "description": "Shared TypeScript and CSS UI primitives for MCP Apps",
   "license": "Apache-2.0",
   "type": "module",
@@ -57,6 +57,26 @@
     "./drafts": {
       "types": "./dist/drafts.d.ts",
       "import": "./dist/drafts.js"
+    },
+    "./modal": {
+      "types": "./dist/modal.d.ts",
+      "import": "./dist/modal.js"
+    },
+    "./feedback": {
+      "types": "./dist/feedback.d.ts",
+      "import": "./dist/feedback.js"
+    },
+    "./file-picker": {
+      "types": "./dist/file-picker.d.ts",
+      "import": "./dist/file-picker.js"
+    },
+    "./model-picker": {
+      "types": "./dist/model-picker.d.ts",
+      "import": "./dist/model-picker.js"
+    },
+    "./toolbar": {
+      "types": "./dist/toolbar.d.ts",
+      "import": "./dist/toolbar.js"
     },
     "./smoke": {
       "types": "./dist/smoke.d.ts",

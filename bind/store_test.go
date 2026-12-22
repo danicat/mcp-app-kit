@@ -18,6 +18,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -508,5 +511,166 @@ func TestStoreFailValidationAndNilGuard(t *testing.T) {
 	s := NewStore[string](Options{})
 	if err := s.Fail("short", "no workspace"); err == nil {
 		t.Fatal("Fail(short) = nil, want error")
+	}
+}
+
+func TestValidateWorkspacePathAndRejectScratchPath(t *testing.T) {
+	t.Parallel()
+
+	dataDir := t.TempDir()
+	workspaceDir := t.TempDir()
+	scratchRoot := filepath.Join(dataDir, "scratch")
+	namedSession := filepath.Join(scratchRoot, "fkIGqt_abc123")
+	deepNested := filepath.Join(namedSession, "sub", "dir")
+	siblingDir := filepath.Join(dataDir, "scratch-other")
+
+	if err := os.MkdirAll(deepNested, 0o700); err != nil {
+		t.Fatalf("mkdir deepNested: %v", err)
+	}
+	if err := os.MkdirAll(siblingDir, 0o700); err != nil {
+		t.Fatalf("mkdir siblingDir: %v", err)
+	}
+
+	rejected := []struct {
+		name string
+		dir  string
+	}{
+		{name: "exact_scratch_root", dir: scratchRoot},
+		{name: "session_subdir", dir: namedSession},
+		{name: "deep_nested", dir: deepNested},
+		{name: "nonexistent_child", dir: filepath.Join(scratchRoot, "future-sess", "leaf")},
+	}
+	if resolvedRoot, err := filepath.EvalSymlinks(scratchRoot); err == nil && resolvedRoot != scratchRoot {
+		rejected = append(rejected, struct {
+			name string
+			dir  string
+		}{name: "resolved_symlink_ancestor", dir: filepath.Join(resolvedRoot, "fkIGqt_abc123")})
+	}
+
+	for _, tc := range rejected {
+		t.Run("reject_"+tc.name, func(t *testing.T) {
+			err := ValidateWorkspacePath(tc.dir, scratchRoot)
+			if !errors.Is(err, ErrScratchWorkspace) {
+				t.Errorf("ValidateWorkspacePath(%q, %q) = %v, want ErrScratchWorkspace", tc.dir, scratchRoot, err)
+			}
+			err = RejectScratchPath(dataDir, tc.dir)
+			if !errors.Is(err, ErrScratchWorkspace) {
+				t.Errorf("RejectScratchPath(%q, %q) = %v, want ErrScratchWorkspace", dataDir, tc.dir, err)
+			}
+		})
+	}
+
+	for _, allowed := range []string{siblingDir, workspaceDir, dataDir} {
+		if err := ValidateWorkspacePath(allowed, scratchRoot); err != nil {
+			t.Errorf("ValidateWorkspacePath(%q, %q) = %v, want nil", allowed, scratchRoot, err)
+		}
+		if err := RejectScratchPath(dataDir, allowed); err != nil {
+			t.Errorf("RejectScratchPath(%q, %q) = %v, want nil", dataDir, allowed, err)
+		}
+	}
+
+	// Blank or null inputs fail fast.
+	for _, bad := range []string{"", "   ", "bad\x00workspace"} {
+		if err := ValidateWorkspacePath(bad, scratchRoot); err == nil {
+			t.Errorf("ValidateWorkspacePath(%q) = nil, want error", bad)
+		}
+	}
+	if err := ValidateWorkspacePath(workspaceDir, "bad\x00root"); err == nil {
+		t.Error("ValidateWorkspacePath(null scratchRoot) = nil, want error")
+	}
+	if err := RejectScratchPath("", workspaceDir); err == nil {
+		t.Error("RejectScratchPath(empty dataDir) = nil, want error")
+	}
+
+	if runtime.GOOS != "windows" {
+		linkDir := filepath.Join(workspaceDir, "symlink-to-scratch")
+		if err := os.Symlink(namedSession, linkDir); err != nil {
+			t.Fatalf("symlink: %v", err)
+		}
+		if err := ValidateWorkspacePath(linkDir, scratchRoot); !errors.Is(err, ErrScratchWorkspace) {
+			t.Errorf("ValidateWorkspacePath(symlink) = %v, want ErrScratchWorkspace", err)
+		}
+		if err := ValidateWorkspacePath(filepath.Join(linkDir, "nonexistent"), scratchRoot); !errors.Is(err, ErrScratchWorkspace) {
+			t.Errorf("ValidateWorkspacePath(symlink child) = %v, want ErrScratchWorkspace", err)
+		}
+	}
+}
+
+func TestStoreValidatorRejectsScratchWorkspaceOnFulfill(t *testing.T) {
+	t.Parallel()
+
+	type binding struct {
+		Workspace string
+		Target    string
+	}
+
+	dataDir := t.TempDir()
+	workspaceDir := t.TempDir()
+	scratchRoot := filepath.Join(dataDir, "scratch")
+	sessionDir := filepath.Join(scratchRoot, "fkIGqt_abc123")
+	if err := os.MkdirAll(sessionDir, 0o700); err != nil {
+		t.Fatalf("mkdir sessionDir: %v", err)
+	}
+
+	s := NewStoreWithValidator[binding](
+		Options{MaxWait: 5 * time.Second},
+		RejectScratchWorkspace(scratchRoot, func(b binding) string { return b.Workspace }),
+	)
+
+	token := "token_guard_scratch_000001"
+	err := s.Fulfill(token, binding{Workspace: sessionDir, Target: "draft.md"})
+	if !errors.Is(err, ErrScratchWorkspace) {
+		t.Fatalf("Fulfill(scratch session) = %v, want ErrScratchWorkspace", err)
+	}
+	if got := activeSlots(s); got != 0 {
+		t.Fatalf("activeSlots() after rejected Fulfill = %d, want 0", got)
+	}
+
+	// Blocked Wait must NOT be woken by a rejected scratch Fulfill, and must still
+	// receive a subsequent valid workspace Fulfill.
+	type waitOut struct {
+		val binding
+		ok  bool
+		err error
+	}
+	ch := make(chan waitOut, 1)
+	go func() {
+		v, ok, werr := s.Wait(context.Background(), token, 5*time.Second)
+		ch <- waitOut{val: v, ok: ok, err: werr}
+	}()
+
+	deadline := time.Now().Add(time.Second)
+	for activeSlots(s) == 0 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+
+	if err := s.Fulfill(token, binding{Workspace: scratchRoot}); !errors.Is(err, ErrScratchWorkspace) {
+		t.Fatalf("Fulfill(scratch root while waiter blocked) = %v, want ErrScratchWorkspace", err)
+	}
+
+	select {
+	case out := <-ch:
+		t.Fatalf("waiter unexpectedly woke up after rejected Fulfill: %+v", out)
+	case <-time.After(25 * time.Millisecond):
+	}
+
+	want := binding{Workspace: workspaceDir, Target: "README.md"}
+	if err := s.Fulfill(token, want); err != nil {
+		t.Fatalf("Fulfill(valid workspace) = %v, want nil", err)
+	}
+
+	out := <-ch
+	if out.err != nil || !out.ok || out.val != want {
+		t.Fatalf("Wait() = (%+v, %v, %v), want (%+v, true, nil)", out.val, out.ok, out.err, want)
+	}
+
+	// SetValidator can also be attached dynamically to a Store created via NewStore.
+	s2 := NewStore[string](Options{})
+	s2.SetValidator(RejectScratchWorkspace(scratchRoot, func(dir string) string { return dir }))
+	if err := s2.Fulfill("token_set_validator_000001", sessionDir); !errors.Is(err, ErrScratchWorkspace) {
+		t.Fatalf("SetValidator Fulfill(scratch) = %v, want ErrScratchWorkspace", err)
+	}
+	if err := s2.Fulfill("token_set_validator_000001", filepath.Join(dataDir, "scratch-other")); err != nil {
+		t.Fatalf("SetValidator Fulfill(sibling) = %v, want nil", err)
 	}
 }

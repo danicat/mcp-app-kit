@@ -16,6 +16,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -40,10 +41,6 @@ func connectTestServer(t *testing.T, caps *mcp.ClientCapabilities) (*mcp.ClientS
 	if err != nil {
 		t.Fatalf("pathguard.New() error = %v", err)
 	}
-	bindStore := bind.NewStore[workspaceBinding](bind.Options{
-		TTL:     5 * time.Second,
-		MaxWait: 2 * time.Second,
-	})
 	dataDir := t.TempDir()
 	scratchStore, err := scratch.NewStore(scratch.Options{
 		DataDir:   dataDir,
@@ -53,12 +50,22 @@ func connectTestServer(t *testing.T, caps *mcp.ClientCapabilities) (*mcp.ClientS
 	if err != nil {
 		t.Fatalf("scratch.NewStore() error = %v", err)
 	}
+	bindStore := bind.NewStoreWithValidator[workspaceBinding](
+		bind.Options{
+			TTL:     5 * time.Second,
+			MaxWait: 2 * time.Second,
+		},
+		bind.RejectScratchWorkspace(scratchStore.RootDir(), func(b workspaceBinding) string {
+			return b.Workspace
+		}),
+	)
 	settingsStore, err := settings.NewStore(settings.Options{
 		AppName: "sidepanel-example",
 		DataDir: dataDir,
 		Defaults: map[string]any{
-			"show_hidden": false,
-			"theme":       "host",
+			"show_hidden":    false,
+			"theme":          "host",
+			"toolbar_layout": "wrap",
 		},
 	})
 	if err != nil {
@@ -81,7 +88,7 @@ func connectTestServer(t *testing.T, caps *mcp.ClientCapabilities) (*mcp.ClientS
 
 	client := mcp.NewClient(&mcp.Implementation{
 		Name:    "sidepanel-test-client",
-		Version: "0.2.0",
+		Version: "0.3.0",
 	}, &mcp.ClientOptions{
 		Capabilities: caps,
 	})
@@ -760,5 +767,194 @@ func TestBindErrorRejectionAndTwoTierSettingsTools(t *testing.T) {
 	resetEff, _ := resetSnap["effective"].(map[string]any)
 	if resetEff["theme"] != "dark" {
 		t.Fatalf("effective theme after reset = %v, want dark (General)", resetEff["theme"])
+	}
+}
+
+func TestScratchWorkspaceRejection(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	cs, bindStore, scratchStore := connectTestServer(t, uiExtensionsCaps())
+
+	sess, err := scratchStore.NewSession()
+	if err != nil {
+		t.Fatalf("scratchStore.NewSession() error = %v", err)
+	}
+
+	// 1. open_sidepanel must reject both the scratch root and any scratch session directory.
+	for _, tc := range []struct {
+		name string
+		dir  string
+	}{
+		{name: "scratch_root", dir: scratchStore.RootDir()},
+		{name: "scratch_session_dir", dir: sess.Dir},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			res, callErr := cs.CallTool(ctx, &mcp.CallToolParams{
+				Name: "open_sidepanel",
+				Arguments: map[string]any{
+					"workspace":  tc.dir,
+					"bind_token": "tok_scratch_reject_0123456789ab",
+				},
+			})
+			if callErr != nil {
+				t.Fatalf("CallTool(open_sidepanel %s) protocol error = %v", tc.name, callErr)
+			}
+			if !res.IsError {
+				t.Fatalf("open_sidepanel(%s) IsError = false, want true", tc.dir)
+			}
+			tcText, ok := res.Content[0].(*mcp.TextContent)
+			if !ok || !strings.Contains(tcText.Text, bind.ErrScratchWorkspace.Error()) {
+				t.Fatalf("open_sidepanel(%s) error = %#v, want substring %q", tc.dir, res.Content[0], bind.ErrScratchWorkspace.Error())
+			}
+		})
+	}
+
+	// 2. bindStore.Fulfill directly enforces bind.RejectScratchWorkspace with bind.ErrScratchWorkspace.
+	if err := bindStore.Fulfill("tok_direct_scratch_0123456789ab", workspaceBinding{Workspace: sess.Dir}); !errors.Is(err, bind.ErrScratchWorkspace) {
+		t.Fatalf("bindStore.Fulfill(scratch dir) error = %v, want errors.Is(_, bind.ErrScratchWorkspace)", err)
+	}
+}
+
+func TestFilePickerToolsUnboundBoundAndScratchGuard(t *testing.T) {
+	homeDir := t.TempDir()
+	t.Setenv("HOME", homeDir)
+
+	ctx := context.Background()
+	cs, _, scratchStore := connectTestServer(t, uiExtensionsCaps())
+	ws := makeSampleWorkspace(t)
+
+	// 1. Unbound ($HOME) save -> list -> open round-trip.
+	unboundSaveRes, err := cs.CallTool(ctx, &mcp.CallToolParams{
+		Name: "save_picker_file",
+		Arguments: map[string]any{
+			"path":    filepath.Join(homeDir, "draft.md"),
+			"content": "# Home Draft\n",
+		},
+	})
+	if err != nil || unboundSaveRes.IsError {
+		t.Fatalf("save_picker_file(unbound) = (%#v, %v)", unboundSaveRes, err)
+	}
+	unboundSaveSC := unboundSaveRes.StructuredContent.(map[string]any)
+	savedHomePath, _ := unboundSaveSC["saved_path"].(string)
+	if !strings.HasSuffix(savedHomePath, "draft.md") {
+		t.Fatalf("unbound saved_path = %q, want suffix draft.md", savedHomePath)
+	}
+
+	unboundListRes, err := cs.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "list_picker_dir",
+		Arguments: map[string]any{},
+	})
+	if err != nil || unboundListRes.IsError {
+		t.Fatalf("list_picker_dir(unbound) = (%#v, %v)", unboundListRes, err)
+	}
+	unboundListSC := unboundListRes.StructuredContent.(map[string]any)
+	if unboundListSC["root_label"] != "Home ($HOME)" {
+		t.Fatalf("unbound root_label = %#v, want Home ($HOME)", unboundListSC["root_label"])
+	}
+
+	unboundOpenRes, err := cs.CallTool(ctx, &mcp.CallToolParams{
+		Name: "open_picker_file",
+		Arguments: map[string]any{
+			"path": savedHomePath,
+		},
+	})
+	if err != nil || unboundOpenRes.IsError {
+		t.Fatalf("open_picker_file(unbound) = (%#v, %v)", unboundOpenRes, err)
+	}
+	unboundOpenSC := unboundOpenRes.StructuredContent.(map[string]any)
+	if unboundOpenSC["content"] != "# Home Draft\n" {
+		t.Fatalf("unbound opened content = %#v, want # Home Draft\\n", unboundOpenSC["content"])
+	}
+
+	// 2. Bound (workspace) list -> save -> open round-trip.
+	boundListRes, err := cs.CallTool(ctx, &mcp.CallToolParams{
+		Name: "list_picker_dir",
+		Arguments: map[string]any{
+			"workspace": ws,
+			"dir":       "docs",
+		},
+	})
+	if err != nil || boundListRes.IsError {
+		t.Fatalf("list_picker_dir(bound docs) = (%#v, %v)", boundListRes, err)
+	}
+	boundListSC := boundListRes.StructuredContent.(map[string]any)
+	if boundListSC["root_label"] != "Workspace" {
+		t.Fatalf("bound root_label = %#v, want Workspace", boundListSC["root_label"])
+	}
+	docsDir, _ := boundListSC["current_dir"].(string)
+
+	boundSaveRes, err := cs.CallTool(ctx, &mcp.CallToolParams{
+		Name: "save_picker_file",
+		Arguments: map[string]any{
+			"workspace": ws,
+			"path":      filepath.Join(docsDir, "saved.md"),
+			"content":   "# Workspace Saved\n",
+		},
+	})
+	if err != nil || boundSaveRes.IsError {
+		t.Fatalf("save_picker_file(bound) = (%#v, %v)", boundSaveRes, err)
+	}
+	boundSavedPath, _ := boundSaveRes.StructuredContent.(map[string]any)["saved_path"].(string)
+
+	boundOpenRes, err := cs.CallTool(ctx, &mcp.CallToolParams{
+		Name: "open_picker_file",
+		Arguments: map[string]any{
+			"workspace": ws,
+			"path":      boundSavedPath,
+		},
+	})
+	if err != nil || boundOpenRes.IsError {
+		t.Fatalf("open_picker_file(bound) = (%#v, %v)", boundOpenRes, err)
+	}
+	if boundOpenRes.StructuredContent.(map[string]any)["content"] != "# Workspace Saved\n" {
+		t.Fatalf("bound opened content = %#v, want # Workspace Saved\\n", boundOpenRes.StructuredContent)
+	}
+
+	// 3. Reject saving into scratch directory or escaping workspace.
+	sess, err := scratchStore.NewSession()
+	if err != nil {
+		t.Fatalf("scratchStore.NewSession() error = %v", err)
+	}
+	scratchSaveRes, err := cs.CallTool(ctx, &mcp.CallToolParams{
+		Name: "save_picker_file",
+		Arguments: map[string]any{
+			"path":    filepath.Join(sess.Dir, "illegal.md"),
+			"content": "blocked",
+		},
+	})
+	if err != nil {
+		t.Fatalf("save_picker_file(scratch) protocol error = %v", err)
+	}
+	if !scratchSaveRes.IsError {
+		t.Fatalf("save_picker_file(scratch) IsError = false, want true")
+	}
+
+	escapeRes, err := cs.CallTool(ctx, &mcp.CallToolParams{
+		Name: "save_picker_file",
+		Arguments: map[string]any{
+			"workspace": ws,
+			"path":      "../escape.md",
+			"content":   "blocked",
+		},
+	})
+	if err != nil {
+		t.Fatalf("save_picker_file(escape) protocol error = %v", err)
+	}
+	if !escapeRes.IsError {
+		t.Fatalf("save_picker_file(escape) IsError = false, want true")
+	}
+
+	// 4. Non-UI client is rejected for picker tools.
+	nonUI, _, _ := connectTestServer(t, &mcp.ClientCapabilities{})
+	nonUIRes, err := nonUI.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "list_picker_dir",
+		Arguments: map[string]any{},
+	})
+	if err != nil {
+		t.Fatalf("non-UI list_picker_dir protocol error = %v", err)
+	}
+	if !nonUIRes.IsError {
+		t.Fatalf("non-UI list_picker_dir IsError = false, want true")
 	}
 }

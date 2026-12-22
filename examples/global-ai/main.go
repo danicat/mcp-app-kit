@@ -27,19 +27,24 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/danicat/mcp-app-kit/auth"
 	"github.com/danicat/mcp-app-kit/jobs"
 	"github.com/danicat/mcp-app-kit/mcpui"
 	"github.com/danicat/mcp-app-kit/pathguard"
+	"github.com/danicat/mcp-app-kit/settings"
 	"github.com/danicat/mcp-app-kit/stdio"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 const (
-	serverName     = "global-ai-example"
-	serverVersion  = "0.2.2"
-	appResourceURI = "ui://global-ai-example/app.html"
+	serverName        = "global-ai-example"
+	serverVersion     = "0.3.0"
+	appResourceURI    = "ui://global-ai-example/app.html"
+	defaultAIModel    = "gemini-2.5-flash"
+	aiModelSettingKey = "ai_model"
+	maxModelIDLength  = 256
 )
 
 //go:embed app.html
@@ -56,8 +61,38 @@ type runConfig struct {
 type openGlobalAIInput struct{}
 
 type openGlobalAIOutput struct {
-	Settings auth.SettingsPayload `json:"settings"`
-	Jobs     []jobs.Snapshot      `json:"jobs,omitempty"`
+	Settings    auth.SettingsPayload `json:"settings"`
+	Preferences *settings.Snapshot   `json:"preferences,omitempty"`
+	Jobs        []jobs.Snapshot      `json:"jobs,omitempty"`
+}
+
+type getPreferencesInput struct {
+	Workspace string `json:"workspace,omitempty"`
+}
+
+type saveAIModelInput struct {
+	Model     string         `json:"model,omitempty"`
+	Scope     settings.Scope `json:"scope,omitempty"`
+	Workspace string         `json:"workspace,omitempty"`
+	Reset     bool           `json:"reset,omitempty"`
+}
+
+type saveAIModelOutput struct {
+	Model       string             `json:"model"`
+	Scope       settings.Scope     `json:"scope"`
+	Reset       bool               `json:"reset,omitempty"`
+	Preferences *settings.Snapshot `json:"preferences"`
+}
+
+type testAIModelInput struct {
+	Model string `json:"model"`
+}
+
+type testAIModelOutput struct {
+	OK        bool   `json:"ok"`
+	Model     string `json:"model"`
+	LatencyMS int64  `json:"latency_ms"`
+	Message   string `json:"message"`
 }
 
 type startJobInput struct {
@@ -141,7 +176,56 @@ func newStore(dataDir, pluginRoot string, provider auth.Provider) (*auth.Store, 
 	return store, nil
 }
 
-func newServer(serverCtx context.Context, store *auth.Store, jobMgr *jobs.Manager) (*mcp.Server, error) {
+func newSettingsStore(dataDir, pluginRoot string) (*settings.Store, error) {
+	store, err := settings.NewStore(settings.Options{
+		AppName:    serverName,
+		DataDir:    dataDir,
+		PluginRoot: pluginRoot,
+		Defaults: map[string]any{
+			aiModelSettingKey: defaultAIModel,
+		},
+	})
+	if err != nil {
+		return nil, fmt.Errorf("initialize settings store: %w", err)
+	}
+	return store, nil
+}
+
+func validateModelID(raw string) (string, error) {
+	id := strings.TrimSpace(raw)
+	if id == "" {
+		return "", errors.New("model ID is required")
+	}
+	if len(id) > maxModelIDLength {
+		return "", fmt.Errorf("model ID must be %d characters or fewer", maxModelIDLength)
+	}
+	for _, r := range id {
+		if unicode.IsSpace(r) {
+			return "", errors.New("model ID cannot contain whitespace")
+		}
+		if r <= 0x1f || r == 0x7f {
+			return "", errors.New("model ID cannot contain control characters")
+		}
+	}
+	if strings.ContainsAny(id, "?#") {
+		return "", errors.New("model ID cannot contain '?' or '#'")
+	}
+	if strings.Contains(id, "..") {
+		return "", errors.New("model ID cannot contain '..'")
+	}
+	return id, nil
+}
+
+func effectiveAIModel(snap *settings.Snapshot) string {
+	if snap != nil {
+		if v, ok := snap.Effective[aiModelSettingKey].(string); ok && strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v)
+		}
+	}
+	return defaultAIModel
+}
+
+func newServer(serverCtx context.Context, store *auth.Store, prefStore *settings.Store, jobMgr *jobs.Manager) (*mcp.Server, error) {
 	server := mcp.NewServer(&mcp.Implementation{
 		Name:    serverName,
 		Version: serverVersion,
@@ -173,19 +257,139 @@ func newServer(serverCtx context.Context, store *auth.Store, jobMgr *jobs.Manage
 		Description: "Launch the full-page Global AI workspace with current authentication status and recent background jobs.",
 		Meta:        openMeta,
 	}, func(_ context.Context, _ *mcp.CallToolRequest, _ openGlobalAIInput) (*mcp.CallToolResult, openGlobalAIOutput, error) {
-		settings := store.Settings()
+		authSettings := store.Settings()
+		var prefs *settings.Snapshot
+		if prefStore != nil {
+			if loaded, err := prefStore.Load(""); err == nil {
+				prefs = loaded
+			}
+		}
 		recent := jobMgr.List()
-		summary := "Global AI workspace opened. Configure AI support to enable AI features."
-		if settings.Auth.Configured {
-			summary = fmt.Sprintf("Global AI workspace ready (%s). %s", settings.Auth.Backend, settings.Auth.Detail)
+		summary := "Global AI workspace opened. Configure App AI to enable AI features."
+		if authSettings.Auth.Configured {
+			summary = fmt.Sprintf("Global AI workspace ready (%s). %s", authSettings.Auth.Backend, authSettings.Auth.Detail)
 		}
 		return mcpui.StructuredResult(summary, openGlobalAIOutput{
-			Settings: settings,
-			Jobs:     recent,
+			Settings:    authSettings,
+			Preferences: prefs,
+			Jobs:        recent,
 		})
 	})
 
 	auth.RegisterAuthTools(server, store)
+
+	mcpui.AddAppTool(server, &mcp.Tool{
+		Name:        "app_get_preferences",
+		Title:       "Get App Preferences",
+		Description: "Return the resolved two-tier non-secret preferences snapshot (defaults, global, workspace, effective).",
+	}, func(_ context.Context, _ *mcp.CallToolRequest, in getPreferencesInput) (*mcp.CallToolResult, *settings.Snapshot, error) {
+		if prefStore == nil {
+			return mcpui.ErrorResult("settings store is not configured"), nil, nil
+		}
+		snap, err := prefStore.Load(in.Workspace)
+		if err != nil {
+			return mcpui.ErrorResult("load preferences: %v", err), nil, nil
+		}
+		return mcpui.StructuredResult(fmt.Sprintf("Loaded preferences (effective model: %s).", effectiveAIModel(snap)), snap)
+	})
+
+	mcpui.AddAppTool(server, &mcp.Tool{
+		Name:        "save_ai_model",
+		Title:       "Save App AI Model",
+		Description: "Persist the App AI model ID in the two-tier settings store (global or workspace) or reset a workspace override back to General.",
+	}, func(_ context.Context, _ *mcp.CallToolRequest, in saveAIModelInput) (*mcp.CallToolResult, saveAIModelOutput, error) {
+		if prefStore == nil {
+			return mcpui.ErrorResult("settings store is not configured"), saveAIModelOutput{}, nil
+		}
+		scope := in.Scope
+		if scope == "" {
+			if in.Reset && strings.TrimSpace(in.Workspace) != "" {
+				scope = settings.ScopeWorkspace
+			} else {
+				scope = settings.ScopeGlobal
+			}
+		}
+		if scope != settings.ScopeGlobal && scope != settings.ScopeWorkspace {
+			return mcpui.ErrorResult("invalid scope %q (want %q or %q)", scope, settings.ScopeGlobal, settings.ScopeWorkspace), saveAIModelOutput{}, nil
+		}
+
+		if in.Reset {
+			var (
+				snap *settings.Snapshot
+				err  error
+			)
+			if scope == settings.ScopeWorkspace {
+				snap, err = prefStore.ResetWorkspaceKey(in.Workspace, aiModelSettingKey)
+			} else {
+				snap, err = prefStore.Save(settings.ScopeGlobal, in.Workspace, map[string]any{
+					aiModelSettingKey: nil,
+				})
+			}
+			if err != nil {
+				return mcpui.ErrorResult("reset AI model: %v", err), saveAIModelOutput{}, nil
+			}
+			eff := effectiveAIModel(snap)
+			return mcpui.StructuredResult(
+				fmt.Sprintf("Reset AI model override for %s tier (effective: %s).", scope, eff),
+				saveAIModelOutput{
+					Model:       eff,
+					Scope:       scope,
+					Reset:       true,
+					Preferences: snap,
+				},
+			)
+		}
+
+		model, err := validateModelID(in.Model)
+		if err != nil {
+			return mcpui.ErrorResult("invalid model ID: %v", err), saveAIModelOutput{}, nil
+		}
+		snap, err := prefStore.Save(scope, in.Workspace, map[string]any{
+			aiModelSettingKey: model,
+		})
+		if err != nil {
+			return mcpui.ErrorResult("save AI model: %v", err), saveAIModelOutput{}, nil
+		}
+		return mcpui.StructuredResult(
+			fmt.Sprintf("Saved AI model %s for %s tier.", model, scope),
+			saveAIModelOutput{
+				Model:       model,
+				Scope:       scope,
+				Preferences: snap,
+			},
+		)
+	})
+
+	mcpui.AddAppTool(server, &mcp.Tool{
+		Name:        "test_ai_model",
+		Title:       "Test App AI Model",
+		Description: "Validate the exact requested App AI model ID against the active authentication backend with zero silent fallback.",
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in testAIModelInput) (*mcp.CallToolResult, testAIModelOutput, error) {
+		start := time.Now()
+		model, err := validateModelID(in.Model)
+		if err != nil {
+			return mcpui.ErrorResult("invalid model ID: %v", err), testAIModelOutput{}, nil
+		}
+		if store == nil {
+			return mcpui.ErrorResult("authentication store is not configured"), testAIModelOutput{}, nil
+		}
+		authSettings := store.Settings()
+		if !authSettings.Auth.Configured {
+			return mcpui.ErrorResult("App AI is not configured: %s", authSettings.Auth.Detail), testAIModelOutput{}, nil
+		}
+		payload, err := store.RefreshAndProbe(ctx, authSettings.Auth.Backend)
+		if err != nil {
+			return mcpui.ErrorResult("model test failed for %s: %v", model, err), testAIModelOutput{}, nil
+		}
+		latencyMS := time.Since(start).Milliseconds()
+		msg := fmt.Sprintf("Verified %s via %s (%d ms).", model, payload.Auth.Backend, latencyMS)
+		return mcpui.StructuredResult(msg, testAIModelOutput{
+			OK:        true,
+			Model:     model,
+			LatencyMS: latencyMS,
+			Message:   msg,
+		})
+	})
 
 	mcpui.AddAppTool(server, &mcp.Tool{
 		Name:        "app_start_job",
@@ -212,8 +416,14 @@ func newServer(serverCtx context.Context, store *auth.Store, jobMgr *jobs.Manage
 		}
 
 		authStatus := store.Status()
+		activeModel := defaultAIModel
+		if prefStore != nil {
+			if snap, err := prefStore.Load(""); err == nil {
+				activeModel = effectiveAIModel(snap)
+			}
+		}
 		snap, err := jobMgr.Start(serverCtx, task, func(jobCtx context.Context, rep *jobs.Reporter) (any, error) {
-			rep.Logf("Started task %q (backend: %s).", task, authStatus.Backend)
+			rep.Logf("Started task %q (backend: %s, model: %s).", task, authStatus.Backend, activeModel)
 			for step := 1; step <= steps; step++ {
 				timer := time.NewTimer(time.Duration(delayMS) * time.Millisecond)
 				select {
@@ -230,6 +440,7 @@ func newServer(serverCtx context.Context, store *auth.Store, jobMgr *jobs.Manage
 				"task":    task,
 				"steps":   steps,
 				"backend": authStatus.Backend,
+				"model":   activeModel,
 			}, nil
 		})
 		if err != nil {
@@ -325,10 +536,15 @@ func run(ctx context.Context, args []string, cfg runConfig) error {
 		return fmt.Errorf("unknown command %q; expected no subcommand or \"setup auth ...\"", strings.Join(rt.RemainingArgs, " "))
 	}
 
+	prefStore, err := newSettingsStore(dataDir, cfg.PluginRoot)
+	if err != nil {
+		return err
+	}
+
 	jobMgr := jobs.NewManager(jobs.Options{})
 	defer jobMgr.Close()
 
-	server, err := newServer(ctx, store, jobMgr)
+	server, err := newServer(ctx, store, prefStore, jobMgr)
 	if err != nil {
 		return err
 	}

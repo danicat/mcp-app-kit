@@ -41,12 +41,13 @@ import (
 
 const (
 	serverName             = "sidepanel-nonai-example"
-	serverVersion          = "0.2.2"
+	serverVersion          = "0.3.0"
 	appName                = "Sidepanel Example"
 	resourceURI            = "ui://sidepanel-nonai-example/app.html"
 	scratchScheme          = "sidepanel"
 	defaultScratchFileName = "notes.md"
 	maxDirEntries          = 500
+	maxPickerReadBytes     = 2 << 20
 	initialScratchNote     = "# Scratchpad\n\nStart drafting notes here — no workspace binding required.\n\nClick **Bind to Workspace** in the header whenever you want to browse files in a repository.\n"
 )
 
@@ -140,6 +141,51 @@ type listFilesOutput struct {
 	Entries   []fileEntry   `json:"entries"`
 }
 
+type pickerEntry struct {
+	Name       string `json:"name"`
+	Path       string `json:"path"`
+	Kind       string `json:"kind"`
+	Size       int64  `json:"size,omitempty"`
+	ModifiedAt string `json:"modified_at,omitempty"`
+}
+
+type listPickerDirInput struct {
+	Workspace     string `json:"workspace,omitempty" jsonschema:"Active bound workspace path (omit when unbound to browse $HOME)"`
+	Dir           string `json:"dir,omitempty" jsonschema:"Optional directory path to list within the bound workspace or $HOME"`
+	IncludeHidden bool   `json:"include_hidden,omitempty" jsonschema:"Include dotfiles and dot-directories when true"`
+}
+
+type listPickerDirOutput struct {
+	CurrentDir string        `json:"current_dir"`
+	ParentDir  string        `json:"parent_dir,omitempty"`
+	RootLabel  string        `json:"root_label"`
+	Entries    []pickerEntry `json:"entries"`
+}
+
+type openPickerFileInput struct {
+	Workspace string `json:"workspace,omitempty" jsonschema:"Active bound workspace path (omit when unbound to open under $HOME)"`
+	Path      string `json:"path" jsonschema:"File path to open within the bound workspace or $HOME"`
+}
+
+type openPickerFileOutput struct {
+	Path    string `json:"path"`
+	Name    string `json:"name"`
+	Content string `json:"content"`
+	Size    int64  `json:"size"`
+}
+
+type savePickerFileInput struct {
+	Workspace string `json:"workspace,omitempty" jsonschema:"Active bound workspace path (omit when unbound to save under $HOME)"`
+	Path      string `json:"path" jsonschema:"Target file path within the bound workspace or $HOME"`
+	Content   string `json:"content" jsonschema:"Text content to write atomically"`
+}
+
+type savePickerFileOutput struct {
+	SavedPath string `json:"saved_path"`
+	Name      string `json:"name"`
+	Size      int64  `json:"size"`
+}
+
 func canonicalWorkspace(dir string) (string, error) {
 	abs, err := filepath.Abs(dir)
 	if err != nil {
@@ -229,6 +275,207 @@ func listWorkspaceDir(guard *pathguard.Guard, workspace, relPath string, include
 	}
 
 	return cleanRel, entries, nil
+}
+
+func normalizePickerBoundTarget(rawWorkspace, resolvedRoot, rawTarget string) string {
+	trimmed := strings.TrimSpace(rawTarget)
+	if trimmed == "" || trimmed == "." {
+		return "."
+	}
+	if !filepath.IsAbs(trimmed) {
+		return trimmed
+	}
+	cleanTarget := filepath.Clean(trimmed)
+	if rel, err := filepath.Rel(resolvedRoot, cleanTarget); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return filepath.ToSlash(rel)
+	}
+	if absWS, err := filepath.Abs(rawWorkspace); err == nil {
+		if rel, err := filepath.Rel(filepath.Clean(absWS), cleanTarget); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return filepath.ToSlash(rel)
+		}
+	}
+	return trimmed
+}
+
+func resolvePickerPath(
+	guard *pathguard.Guard,
+	scratchStore *scratch.Store,
+	workspace string,
+	rawTarget string,
+	forWrite bool,
+	allowRoot bool,
+) (resolvedRoot string, resolvedTarget string, rootLabel string, err error) {
+	ws := strings.TrimSpace(workspace)
+	target := strings.TrimSpace(rawTarget)
+	scratchRoot := scratchStore.RootDir()
+
+	if ws != "" {
+		if err := mcpui.ValidateWorkspaceBinding(ws, scratchRoot); err != nil {
+			return "", "", "", err
+		}
+		resolvedRoot, err = guard.ResolveRoot(ws)
+		if err != nil {
+			return "", "", "", err
+		}
+		if err := mcpui.ValidateWorkspaceBinding(resolvedRoot, scratchRoot); err != nil {
+			return "", "", "", err
+		}
+		rootLabel = "Workspace"
+		relTarget := normalizePickerBoundTarget(ws, resolvedRoot, target)
+		if allowRoot && (relTarget == "" || relTarget == ".") {
+			resolvedTarget = resolvedRoot
+		} else if forWrite {
+			resolvedTarget, err = guard.ResolveModeWrite(resolvedRoot, "", relTarget)
+			if err != nil {
+				return "", "", "", err
+			}
+		} else {
+			resolvedTarget, err = guard.ResolveModeRead(resolvedRoot, "", relTarget)
+			if err != nil {
+				return "", "", "", err
+			}
+		}
+	} else {
+		homeDir, homeErr := os.UserHomeDir()
+		if homeErr != nil {
+			return "", "", "", fmt.Errorf("determine user home directory: %w", homeErr)
+		}
+		resolvedRoot, err = guard.ResolveRoot(homeDir)
+		if err != nil {
+			return "", "", "", err
+		}
+		rootLabel = "Home ($HOME)"
+		cleanTarget := filepath.Clean(target)
+		isHomeRoot := target == "" || target == "." || target == "~" || cleanTarget == resolvedRoot || cleanTarget == filepath.Clean(homeDir)
+		if allowRoot && isHomeRoot {
+			resolvedTarget = resolvedRoot
+		} else if forWrite {
+			resolvedTarget, err = guard.ResolveModeWrite("", homeDir, target)
+			if err != nil {
+				return "", "", "", err
+			}
+		} else {
+			resolvedTarget, err = guard.ResolveModeRead("", homeDir, target)
+			if err != nil {
+				return "", "", "", err
+			}
+		}
+	}
+
+	if err := mcpui.ValidateWorkspaceBinding(resolvedTarget, scratchRoot); err != nil {
+		return "", "", "", err
+	}
+	return resolvedRoot, resolvedTarget, rootLabel, nil
+}
+
+func listPickerDirectory(
+	guard *pathguard.Guard,
+	scratchStore *scratch.Store,
+	workspace string,
+	dir string,
+	includeHidden bool,
+) (listPickerDirOutput, error) {
+	resolvedRoot, resolvedDir, rootLabel, err := resolvePickerPath(guard, scratchStore, workspace, dir, false, true)
+	if err != nil {
+		return listPickerDirOutput{}, err
+	}
+
+	root, err := guard.OpenRoot(resolvedRoot)
+	if err != nil {
+		return listPickerDirOutput{}, err
+	}
+	defer root.Close()
+
+	relDir, err := filepath.Rel(resolvedRoot, resolvedDir)
+	if err != nil {
+		return listPickerDirOutput{}, fmt.Errorf("resolve relative directory: %w", err)
+	}
+	relDir = filepath.ToSlash(relDir)
+	if relDir == "" {
+		relDir = "."
+	}
+
+	dirFile, err := root.Open(relDir)
+	if err != nil {
+		return listPickerDirOutput{}, fmt.Errorf("open directory %q: %w", resolvedDir, err)
+	}
+	defer dirFile.Close()
+
+	stat, err := dirFile.Stat()
+	if err != nil {
+		return listPickerDirOutput{}, fmt.Errorf("stat directory %q: %w", resolvedDir, err)
+	}
+	if !stat.IsDir() {
+		return listPickerDirOutput{}, fmt.Errorf("path %q is not a directory", resolvedDir)
+	}
+
+	dirEntries, err := dirFile.ReadDir(-1)
+	if err != nil {
+		return listPickerDirOutput{}, fmt.Errorf("read directory %q: %w", resolvedDir, err)
+	}
+
+	entries := make([]pickerEntry, 0, len(dirEntries))
+	for _, de := range dirEntries {
+		name := de.Name()
+		if !includeHidden && strings.HasPrefix(name, ".") {
+			continue
+		}
+		entryRel := name
+		if relDir != "." {
+			entryRel = path.Join(relDir, name)
+		}
+		if err := guard.ValidateLocal(entryRel); err != nil {
+			continue
+		}
+		entryAbs := filepath.Join(resolvedDir, name)
+		if scratchStore.IsScratchPath(entryAbs) {
+			continue
+		}
+
+		kind := "file"
+		if de.IsDir() {
+			kind = "directory"
+		}
+		var size int64
+		var modifiedAt string
+		if info, infoErr := de.Info(); infoErr == nil {
+			if !de.IsDir() {
+				size = info.Size()
+			}
+			modifiedAt = info.ModTime().UTC().Format(time.RFC3339)
+		}
+
+		entries = append(entries, pickerEntry{
+			Name:       name,
+			Path:       entryAbs,
+			Kind:       kind,
+			Size:       size,
+			ModifiedAt: modifiedAt,
+		})
+	}
+
+	sort.Slice(entries, func(i, j int) bool {
+		if (entries[i].Kind == "directory") != (entries[j].Kind == "directory") {
+			return entries[i].Kind == "directory"
+		}
+		return strings.ToLower(entries[i].Name) < strings.ToLower(entries[j].Name)
+	})
+
+	if len(entries) > maxDirEntries {
+		entries = entries[:maxDirEntries]
+	}
+
+	parentDir := ""
+	if resolvedDir != resolvedRoot {
+		parentDir = filepath.Dir(resolvedDir)
+	}
+
+	return listPickerDirOutput{
+		CurrentDir: resolvedDir,
+		ParentDir:  parentDir,
+		RootLabel:  rootLabel,
+		Entries:    entries,
+	}, nil
 }
 
 func newServer(
@@ -341,6 +588,11 @@ func newServer(
 			)
 		}
 
+		// Reject any ephemeral scratch directory before opening or binding.
+		if err := mcpui.ValidateWorkspaceBinding(ws, scratchStore.RootDir()); err != nil {
+			return mcpui.ErrorResult("invalid workspace %q: %v", ws, err), openSidepanelOutput{}, nil
+		}
+
 		// Validate workspace via pathguard kernel-enforced root before resolving.
 		root, err := guard.OpenRoot(ws)
 		if err != nil {
@@ -351,6 +603,9 @@ func newServer(
 		resolvedWS, err := canonicalWorkspace(ws)
 		if err != nil {
 			return mcpui.ErrorResult("resolve workspace %q: %v", ws, err), openSidepanelOutput{}, nil
+		}
+		if err := mcpui.ValidateWorkspaceBinding(resolvedWS, scratchStore.RootDir()); err != nil {
+			return mcpui.ErrorResult("invalid workspace %q: %v", ws, err), openSidepanelOutput{}, nil
 		}
 
 		target := strings.TrimSpace(in.Target)
@@ -534,6 +789,89 @@ func newServer(
 		return mcpui.StructuredResult(fmt.Sprintf("Reset %q to General preference.", in.Key), *snap)
 	})
 
+	mcpui.AddAppTool(server, &mcp.Tool{
+		Name:        "list_picker_dir",
+		Description: "List a directory for the shared file picker, rooted in $HOME when unbound or the active workspace when bound.",
+	}, func(_ context.Context, _ *mcp.CallToolRequest, in listPickerDirInput) (*mcp.CallToolResult, listPickerDirOutput, error) {
+		out, err := listPickerDirectory(guard, scratchStore, in.Workspace, in.Dir, in.IncludeHidden)
+		if err != nil {
+			return mcpui.ErrorResult("list picker directory: %v", err), listPickerDirOutput{}, nil
+		}
+		return mcpui.StructuredResult(
+			fmt.Sprintf("Listed %d entries in %s.", len(out.Entries), out.CurrentDir),
+			out,
+		)
+	})
+
+	mcpui.AddAppTool(server, &mcp.Tool{
+		Name:        "open_picker_file",
+		Description: "Read a file selected in the shared file picker using pathguard mode-scoped read validation.",
+	}, func(_ context.Context, _ *mcp.CallToolRequest, in openPickerFileInput) (*mcp.CallToolResult, openPickerFileOutput, error) {
+		if strings.TrimSpace(in.Path) == "" {
+			return mcpui.ErrorResult("path is required"), openPickerFileOutput{}, nil
+		}
+		_, resolvedTarget, _, err := resolvePickerPath(guard, scratchStore, in.Workspace, in.Path, false, false)
+		if err != nil {
+			return mcpui.ErrorResult("open file: %v", err), openPickerFileOutput{}, nil
+		}
+		info, err := os.Stat(resolvedTarget)
+		if err != nil {
+			return mcpui.ErrorResult("stat file %q: %v", resolvedTarget, err), openPickerFileOutput{}, nil
+		}
+		if info.IsDir() {
+			return mcpui.ErrorResult("path %q is a directory, not a file", resolvedTarget), openPickerFileOutput{}, nil
+		}
+		if info.Size() > maxPickerReadBytes {
+			return mcpui.ErrorResult("file %q exceeds %d byte read limit", resolvedTarget, maxPickerReadBytes), openPickerFileOutput{}, nil
+		}
+		data, err := os.ReadFile(resolvedTarget)
+		if err != nil {
+			return mcpui.ErrorResult("read file %q: %v", resolvedTarget, err), openPickerFileOutput{}, nil
+		}
+		out := openPickerFileOutput{
+			Path:    resolvedTarget,
+			Name:    filepath.Base(resolvedTarget),
+			Content: string(data),
+			Size:    int64(len(data)),
+		}
+		return mcpui.StructuredResult(
+			fmt.Sprintf("Opened %s (%d bytes).", out.Path, out.Size),
+			out,
+		)
+	})
+
+	mcpui.AddAppTool(server, &mcp.Tool{
+		Name:        "save_picker_file",
+		Description: "Atomically save text content to a path chosen in the shared file picker using pathguard mode-scoped write validation.",
+	}, func(_ context.Context, _ *mcp.CallToolRequest, in savePickerFileInput) (*mcp.CallToolResult, savePickerFileOutput, error) {
+		if strings.TrimSpace(in.Path) == "" {
+			return mcpui.ErrorResult("path is required"), savePickerFileOutput{}, nil
+		}
+		resolvedRoot, resolvedTarget, _, err := resolvePickerPath(guard, scratchStore, in.Workspace, in.Path, true, false)
+		if err != nil {
+			return mcpui.ErrorResult("save file: %v", err), savePickerFileOutput{}, nil
+		}
+		if resolvedTarget == resolvedRoot {
+			return mcpui.ErrorResult("save path must point to a file, not the root directory"), savePickerFileOutput{}, nil
+		}
+		if info, statErr := os.Stat(resolvedTarget); statErr == nil && info.IsDir() {
+			return mcpui.ErrorResult("save path %q is a directory", resolvedTarget), savePickerFileOutput{}, nil
+		}
+		data := []byte(in.Content)
+		if err := pathguard.WriteFileAtomic(resolvedTarget, data, 0o600); err != nil {
+			return mcpui.ErrorResult("write file %q: %v", resolvedTarget, err), savePickerFileOutput{}, nil
+		}
+		out := savePickerFileOutput{
+			SavedPath: resolvedTarget,
+			Name:      filepath.Base(resolvedTarget),
+			Size:      int64(len(data)),
+		}
+		return mcpui.StructuredResult(
+			fmt.Sprintf("Saved %s (%d bytes).", out.SavedPath, out.Size),
+			out,
+		)
+	})
+
 	return server, nil
 }
 
@@ -570,8 +908,9 @@ func main() {
 		AppName: "sidepanel-example",
 		DataDir: rt.DataDir,
 		Defaults: map[string]any{
-			"show_hidden": false,
-			"theme":       "host",
+			"show_hidden":    false,
+			"theme":          "host",
+			"toolbar_layout": "wrap",
 		},
 	})
 	if err != nil {
@@ -579,7 +918,12 @@ func main() {
 		os.Exit(1)
 	}
 
-	bindStore := bind.NewStore[workspaceBinding](bind.Options{})
+	bindStore := bind.NewStoreWithValidator[workspaceBinding](
+		bind.Options{},
+		bind.RejectScratchWorkspace(scratchStore.RootDir(), func(b workspaceBinding) string {
+			return b.Workspace
+		}),
+	)
 	server, err := newServer(guard, bindStore, scratchStore, settingsStore, rt.Logger)
 	if err != nil {
 		rt.Logger.Error("initialize MCP server failed", "error", err)

@@ -461,3 +461,285 @@ func TestClassifyError(t *testing.T) {
 		})
 	}
 }
+
+func TestValidateModelID(t *testing.T) {
+	valid := []struct {
+		in   string
+		want string
+	}{
+		{"gemini-2.5-flash", "gemini-2.5-flash"},
+		{"  models/gemini-2.5-pro  ", "models/gemini-2.5-pro"},
+		{"publishers/google/models/gemini-2.5-flash", "publishers/google/models/gemini-2.5-flash"},
+		{"tunedModels/my-custom-model-v1.2", "tunedModels/my-custom-model-v1.2"},
+		{"projects/demo-proj/locations/us-central1/models/custom_model@001", "projects/demo-proj/locations/us-central1/models/custom_model@001"},
+	}
+	for _, tc := range valid {
+		got, err := gemini.ValidateModelID(tc.in)
+		if err != nil {
+			t.Errorf("ValidateModelID(%q) error = %v, want nil", tc.in, err)
+		}
+		if got != tc.want {
+			t.Errorf("ValidateModelID(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+
+	invalid := []string{
+		"",
+		"   ",
+		"gemini 2.5 flash",
+		"gemini\tflash",
+		"gemini\nflash",
+		"gemini\x00flash",
+		"gemini\x7fflash",
+		"gemini-2.5-flash?key=test",
+		"gemini-2.5-flash#frag",
+		"models/../secret",
+		"gemini..flash",
+		strings.Repeat("a", 257),
+	}
+	for _, raw := range invalid {
+		if got, err := gemini.ValidateModelID(raw); err == nil {
+			t.Errorf("ValidateModelID(%q) = %q, want error", raw, got)
+		}
+	}
+}
+
+func TestProviderTestModel(t *testing.T) {
+	t.Run("valid API key and 200 response verifies exact model path", func(t *testing.T) {
+		const secret = "test-secret-value"
+		var gotAPIKey string
+		var gotPath string
+
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			gotAPIKey = r.Header.Get("x-goog-api-key")
+			gotPath = r.URL.Path
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"name":"models/gemini-2.5-flash"}`))
+		}))
+		defer srv.Close()
+
+		opts := []gemini.Option{
+			gemini.WithBaseURL(srv.URL + "/"),
+			gemini.WithHTTPClient(srv.Client()),
+		}
+		snap := auth.NewSnapshot(map[string]string{
+			auth.EnvGeminiAPIKey: secret,
+		}, gemini.NewProvider(opts...))
+
+		res, err := gemini.TestModel(context.Background(), snap, "  gemini-2.5-flash  ", opts...)
+		if err != nil {
+			t.Fatalf("TestModel failed: %v", err)
+		}
+		if !res.Verified {
+			t.Fatalf("res.Verified = false, want true: %+v", res)
+		}
+		if res.Model != "gemini-2.5-flash" {
+			t.Fatalf("res.Model = %q, want gemini-2.5-flash", res.Model)
+		}
+		if res.Backend != auth.BackendAPIKey {
+			t.Fatalf("res.Backend = %q, want %q", res.Backend, auth.BackendAPIKey)
+		}
+		if res.LatencyMS < 0 {
+			t.Fatalf("res.LatencyMS = %d, want >= 0", res.LatencyMS)
+		}
+		if gotAPIKey != secret {
+			t.Fatalf("x-goog-api-key = %q, want %q", gotAPIKey, secret)
+		}
+		if !strings.HasSuffix(gotPath, "/models/gemini-2.5-flash") {
+			t.Fatalf("request path = %q, want suffix /models/gemini-2.5-flash", gotPath)
+		}
+	})
+
+	t.Run("custom model ID preserved verbatim with zero fallback", func(t *testing.T) {
+		const customID = "tunedModels/custom-alpha-2026.1"
+		var gotPath string
+
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			gotPath = r.URL.Path
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"name":"tunedModels/custom-alpha-2026.1"}`))
+		}))
+		defer srv.Close()
+
+		p := gemini.NewProvider(
+			gemini.WithBaseURL(srv.URL+"/"),
+			gemini.WithHTTPClient(srv.Client()),
+		)
+		snap := auth.NewSnapshot(map[string]string{
+			auth.EnvGeminiAPIKey: "test-secret-value",
+		}, p)
+
+		res, err := p.TestModel(context.Background(), snap, customID)
+		if err != nil {
+			t.Fatalf("TestModel(custom) failed: %v", err)
+		}
+		if !res.Verified || res.Model != customID {
+			t.Fatalf("res = %+v, want Verified=true Model=%q", res, customID)
+		}
+		if !strings.HasSuffix(gotPath, "/"+customID) {
+			t.Fatalf("request path = %q, want suffix /%s", gotPath, customID)
+		}
+
+		// Also confirm WithTestModelFunc receives the exact verbatim model ID.
+		var seenModel string
+		p2 := gemini.NewProvider(
+			gemini.WithTestModelFunc(func(_ context.Context, _ *genai.Client, model string) error {
+				seenModel = model
+				return nil
+			}),
+		)
+		res2, err := p2.TestModel(context.Background(), snap, "  "+customID+"  ")
+		if err != nil {
+			t.Fatalf("TestModel(WithTestModelFunc) failed: %v", err)
+		}
+		if seenModel != customID || res2.Model != customID || !res2.Verified {
+			t.Fatalf("seenModel=%q res2=%+v, want %q", seenModel, res2, customID)
+		}
+	})
+
+	t.Run("HTTP 404 wraps ErrModelNotFound naming model without leaking secrets", func(t *testing.T) {
+		const secret = "test-secret-value"
+		const missingModel = "gemini-does-not-exist-99"
+
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"error":{"code":404,"status":"NOT_FOUND","message":"secret body with test-secret-value and ?key=another-secret"}}`))
+		}))
+		defer srv.Close()
+
+		p := gemini.NewProvider(
+			gemini.WithBaseURL(srv.URL+"/"),
+			gemini.WithHTTPClient(srv.Client()),
+		)
+		snap := auth.NewSnapshot(map[string]string{
+			auth.EnvGeminiAPIKey: secret,
+		}, p)
+
+		res, err := p.TestModel(context.Background(), snap, missingModel)
+		if !errors.Is(err, gemini.ErrModelNotFound) {
+			t.Fatalf("TestModel(404) err = %v, want ErrModelNotFound", err)
+		}
+		if res.Verified {
+			t.Fatalf("res.Verified = true on 404, want false")
+		}
+		msg := err.Error()
+		if !strings.Contains(msg, missingModel) {
+			t.Fatalf("error %q does not mention model ID %q", msg, missingModel)
+		}
+		for _, leaked := range []string{secret, "another-secret", "secret body", "?key="} {
+			if strings.Contains(msg, leaked) {
+				t.Fatalf("404 error leaked %q: %s", leaked, msg)
+			}
+		}
+	})
+
+	t.Run("NOT_FOUND status without HTTP code wraps ErrModelNotFound", func(t *testing.T) {
+		const missingModel = "publishers/google/models/unknown-model"
+		p := gemini.NewProvider(
+			gemini.WithTestModelFunc(func(context.Context, *genai.Client, string) error {
+				return genai.APIError{Status: "NOT_FOUND", Message: "leaked-upstream-detail"}
+			}),
+		)
+		snap := auth.NewSnapshot(map[string]string{
+			auth.EnvUseEnterprise: "true",
+			auth.EnvCloudProject:  "demo-project",
+		}, p)
+
+		_, err := p.TestModel(context.Background(), snap, missingModel)
+		if !errors.Is(err, gemini.ErrModelNotFound) {
+			t.Fatalf("TestModel(NOT_FOUND) err = %v, want ErrModelNotFound", err)
+		}
+		if !strings.Contains(err.Error(), missingModel) {
+			t.Fatalf("error %q missing model ID %q", err.Error(), missingModel)
+		}
+		if strings.Contains(err.Error(), "leaked-upstream-detail") {
+			t.Fatalf("error leaked upstream message: %s", err.Error())
+		}
+	})
+
+	t.Run("HTTP 401 403 429 mapped cleanly without leaking API key", func(t *testing.T) {
+		const secret = "test-secret-value"
+		cases := []struct {
+			name       string
+			code       int
+			status     string
+			wantTarget error
+			wantSubstr string
+		}{
+			{name: "401", code: http.StatusUnauthorized, status: "UNAUTHENTICATED", wantSubstr: "401"},
+			{name: "403", code: http.StatusForbidden, status: "PERMISSION_DENIED", wantSubstr: "403"},
+			{name: "429", code: http.StatusTooManyRequests, status: "RESOURCE_EXHAUSTED", wantTarget: gemini.ErrRateLimited, wantSubstr: "429"},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(tc.code)
+					_, _ = w.Write([]byte(`{"error":{"code":` + tc.name + `,"status":"` + tc.status + `","message":"raw secret test-secret-value ?key=extra-secret"}}`))
+				}))
+				defer srv.Close()
+
+				p := gemini.NewProvider(
+					gemini.WithBaseURL(srv.URL+"/"),
+					gemini.WithHTTPClient(srv.Client()),
+				)
+				snap := auth.NewSnapshot(map[string]string{
+					auth.EnvGeminiAPIKey: secret,
+				}, p)
+
+				res, err := p.TestModel(context.Background(), snap, "gemini-2.5-flash")
+				if err == nil {
+					t.Fatalf("TestModel(%s) = nil, want error", tc.name)
+				}
+				if res.Verified {
+					t.Fatalf("res.Verified = true on %s, want false", tc.name)
+				}
+				if tc.wantTarget != nil && !errors.Is(err, tc.wantTarget) {
+					t.Fatalf("TestModel(%s) err = %v, want errors.Is(..., %v)", tc.name, err, tc.wantTarget)
+				}
+				msg := err.Error()
+				if !strings.Contains(msg, tc.wantSubstr) {
+					t.Fatalf("error %q missing %q", msg, tc.wantSubstr)
+				}
+				for _, leaked := range []string{secret, "extra-secret", "raw secret", "?key="} {
+					if strings.Contains(msg, leaked) {
+						t.Fatalf("error leaked %q: %s", leaked, msg)
+					}
+				}
+			})
+		}
+	})
+
+	t.Run("invalid model ID and unconfigured auth fail fast without HTTP call", func(t *testing.T) {
+		called := false
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			called = true
+			w.WriteHeader(http.StatusOK)
+		}))
+		defer srv.Close()
+
+		p := gemini.NewProvider(
+			gemini.WithBaseURL(srv.URL+"/"),
+			gemini.WithHTTPClient(srv.Client()),
+		)
+		configuredSnap := auth.NewSnapshot(map[string]string{
+			auth.EnvGeminiAPIKey: "test-secret-value",
+		}, p)
+
+		for _, badID := range []string{"", "   ", "bad model", "models/../x", "m?key=1"} {
+			if _, err := p.TestModel(context.Background(), configuredSnap, badID); err == nil {
+				t.Errorf("TestModel(%q) = nil, want error", badID)
+			}
+		}
+
+		unconfiguredSnap := auth.NewSnapshot(nil, p)
+		if _, err := p.TestModel(context.Background(), unconfiguredSnap, "gemini-2.5-flash"); err == nil {
+			t.Error("TestModel(unconfigured) = nil, want error")
+		}
+
+		if called {
+			t.Fatal("expected zero HTTP calls for invalid model ID or unconfigured auth")
+		}
+	})
+}

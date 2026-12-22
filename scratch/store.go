@@ -29,6 +29,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -63,6 +64,10 @@ var (
 
 	// ErrNotFound indicates a requested session or file does not exist.
 	ErrNotFound = errors.New("scratch: not found")
+
+	// ErrScratchPath indicates a path resolves to or inside the ephemeral
+	// scratch directory and cannot be used as a project workspace.
+	ErrScratchPath = errors.New("scratch: path is inside scratch directory")
 )
 
 // Options configures a scratch Store.
@@ -181,6 +186,84 @@ func (s *Store) BaseDir() string {
 		return ""
 	}
 	return s.baseDir
+}
+
+// RootDir returns the store's scratch root directory (<DataDir>/scratch).
+func (s *Store) RootDir() string {
+	if s == nil {
+		return ""
+	}
+	return s.baseDir
+}
+
+// IsScratchPath reports whether dir resolves to this store's scratch root
+// directory or any descendant inside it.
+func (s *Store) IsScratchPath(dir string) bool {
+	if s == nil || s.baseDir == "" {
+		return false
+	}
+	return IsPathUnderRoot(s.baseDir, dir)
+}
+
+// RootDir returns the canonical scratch root directory (<absDataDir>/scratch)
+// for dataDir.
+func RootDir(dataDir string) (string, error) {
+	if strings.TrimSpace(dataDir) == "" {
+		return "", errors.New("scratch: data directory must not be empty")
+	}
+	if strings.ContainsRune(dataDir, 0) {
+		return "", errors.New("scratch: data directory contains null byte")
+	}
+	absDataDir, err := filepath.Abs(dataDir)
+	if err != nil {
+		return "", fmt.Errorf("scratch: resolve data directory %q: %w", dataDir, err)
+	}
+	return filepath.Join(absDataDir, scratchHostLabel), nil
+}
+
+// IsPathUnderRoot reports whether dir resolves (via filepath.Abs and
+// best-effort symlink resolution walking up to the deepest existing ancestor)
+// to scratchRoot or any descendant inside scratchRoot.
+func IsPathUnderRoot(scratchRoot, dir string) bool {
+	canonRoot, ok := canonicalizePath(scratchRoot)
+	if !ok {
+		return false
+	}
+	canonDir, ok := canonicalizePath(dir)
+	if !ok {
+		return false
+	}
+	return isSameOrDescendant(canonRoot, canonDir)
+}
+
+// IsScratchPath reports whether dir resolves to <dataDir>/scratch or any
+// descendant inside it.
+func IsScratchPath(dataDir, dir string) bool {
+	root, err := RootDir(dataDir)
+	if err != nil {
+		return false
+	}
+	return IsPathUnderRoot(root, dir)
+}
+
+// ValidateWorkspaceDir verifies that dir is non-empty, contains no null bytes,
+// and does not resolve to or inside <dataDir>/scratch. Paths inside the scratch
+// directory fail with an error wrapping ErrScratchPath.
+func ValidateWorkspaceDir(dataDir, dir string) error {
+	if strings.TrimSpace(dir) == "" {
+		return errors.New("scratch: workspace directory must not be empty")
+	}
+	if strings.ContainsRune(dir, 0) {
+		return errors.New("scratch: workspace directory contains null byte")
+	}
+	root, err := RootDir(dataDir)
+	if err != nil {
+		return err
+	}
+	if IsPathUnderRoot(root, dir) {
+		return fmt.Errorf("%w: %q cannot be used as a workspace directory (inside %q)", ErrScratchPath, dir, root)
+	}
+	return nil
 }
 
 // ValidateSessionID verifies that id consists solely of URL-safe characters
@@ -761,4 +844,99 @@ func normalizeScheme(raw string) (string, error) {
 		}
 	}
 	return scheme, nil
+}
+
+const maxCanonicalSymlinkHops = 40
+
+func canonicalizePath(p string) (string, bool) {
+	if strings.TrimSpace(p) == "" || strings.ContainsRune(p, 0) {
+		return "", false
+	}
+	abs, err := filepath.Abs(p)
+	if err != nil {
+		return "", false
+	}
+	cur := filepath.Clean(abs)
+
+	for hops := 0; hops < maxCanonicalSymlinkHops; hops++ {
+		if resolved, err := filepath.EvalSymlinks(cur); err == nil {
+			return filepath.Clean(resolved), true
+		}
+
+		walk := cur
+		var tail []string
+		followedSymlink := false
+
+		for {
+			info, lerr := os.Lstat(walk)
+			if lerr == nil {
+				if info.Mode()&os.ModeSymlink != 0 {
+					if resolved, err := filepath.EvalSymlinks(walk); err == nil {
+						return joinWithTail(resolved, tail), true
+					}
+					target, rerr := os.Readlink(walk)
+					if rerr != nil {
+						return joinWithTail(walk, tail), true
+					}
+					if !filepath.IsAbs(target) {
+						target = filepath.Join(filepath.Dir(walk), target)
+					}
+					cur = joinWithTail(target, tail)
+					followedSymlink = true
+					break
+				}
+				if resolved, err := filepath.EvalSymlinks(walk); err == nil {
+					return joinWithTail(resolved, tail), true
+				}
+				return joinWithTail(walk, tail), true
+			}
+
+			parent := filepath.Dir(walk)
+			if parent == walk {
+				return filepath.Clean(cur), true
+			}
+			tail = append(tail, filepath.Base(walk))
+			walk = parent
+		}
+
+		if !followedSymlink {
+			break
+		}
+	}
+
+	return filepath.Clean(cur), true
+}
+
+func joinWithTail(base string, reversedTail []string) string {
+	if len(reversedTail) == 0 {
+		return filepath.Clean(base)
+	}
+	parts := make([]string, 0, 1+len(reversedTail))
+	parts = append(parts, base)
+	for i := len(reversedTail) - 1; i >= 0; i-- {
+		parts = append(parts, reversedTail[i])
+	}
+	return filepath.Clean(filepath.Join(parts...))
+}
+
+func isSameOrDescendant(root, dir string) bool {
+	root = filepath.Clean(root)
+	dir = filepath.Clean(dir)
+	for {
+		if pathsEqual(dir, root) {
+			return true
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return false
+		}
+		dir = parent
+	}
+}
+
+func pathsEqual(a, b string) bool {
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(a, b)
+	}
+	return a == b
 }

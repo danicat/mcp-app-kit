@@ -12,7 +12,17 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import {
+  showDraftRecoveryBanner,
+  type DraftRecoveryBannerCallbacks,
+  type DraftSummary,
+} from "./drafts.js";
 import { KIT_PRIMITIVES_CSS, KIT_SHADOW_BASE_CSS } from "./embedded-styles.js";
+import {
+  createInlineNoticeBanner,
+  type InlineNoticeBannerHandle,
+  type InlineNoticeState,
+} from "./notice-banner.js";
 import { syncHostThemeAttribute } from "./theme.js";
 
 export type UnboundMode = "scratch-resource" | "readonly-preview";
@@ -135,8 +145,14 @@ export interface WorkspaceBindControlOptions<TWorkspace = BoundWorkspacePayload>
   lockTarget?: HTMLElement | null;
   /** Optional mount parent for the Shadow-DOM-isolated lock overlay. Defaults to `document.body`. */
   overlayParent?: HTMLElement | null;
-  /** Optional external container where the inline bind error/rejection banner renders instead of inside the Zone 1 toolbar. */
+  /** Optional external container where the inline bind error/rejection banner renders instead of the auto-mounted Zone 1 notice slot. */
   errorContainer?: HTMLElement | null;
+  /** Optional existing inline notice banner handle to reuse for Zone 1 bind rejections and draft recovery notices. */
+  noticeBanner?: InlineNoticeBannerHandle;
+  /** Optional mount parent for the built-in Zone 1 notice banner slot (defaults to inserting directly after the nearest `.kit-zone-header`). */
+  noticeMountParent?: HTMLElement | null;
+  /** Automatically mount a Zone 1 notice banner slot right below `.kit-zone-header` when `errorContainer` is omitted. Defaults to `true`. */
+  autoMountNoticeSlot?: boolean;
   /** Allow clicking the bound workspace pill to trigger a rebind/switch handshake. Defaults to `false`. */
   allowRebind?: boolean;
   /** Sends a plain-text message turn via `ui/message`. Invoked strictly inside a user action. */
@@ -166,6 +182,17 @@ export interface WorkspaceBindControlHandle<TWorkspace = BoundWorkspacePayload> 
   readonly overlay: HTMLElement;
   /** Open Shadow Root of the lock overlay, or `null` in non-Shadow-DOM mocks. */
   readonly overlayShadowRoot: ShadowRoot | null;
+  /** Built-in Zone 1 inline notice banner handle (auto-mounted right below `.kit-zone-header` for bind rejections and draft recovery). */
+  readonly noticeBanner: InlineNoticeBannerHandle;
+  /** Displays a notice in the built-in Zone 1 notice slot (auto-mounting below `.kit-zone-header` if needed). */
+  showNotice: (notice: InlineNoticeState) => void;
+  /** Hides the built-in Zone 1 notice slot. */
+  hideNotice: () => void;
+  /** Displays a workspace-scoped `"Unsaved draft found"` recovery banner in the built-in Zone 1 notice slot. */
+  showDraftRecovery: (
+    draft: DraftSummary,
+    callbacks: DraftRecoveryBannerCallbacks,
+  ) => void;
   /** Updates the displayed workspace state (unbound or bound repo/worktree metadata). */
   setState: (state: WorkspaceBindState) => void;
   /** Updates whether the host supports `ui/message` (e.g. after async `app.connect()` resolves). */
@@ -559,12 +586,45 @@ function basenameOfPath(workspacePath?: string): string {
   return segments[segments.length - 1] || trimmed;
 }
 
+/**
+ * Mechanical client-side guard recognizing ephemeral plugin scratch directories
+ * (e.g. `<PLUGIN_DATA>/scratch/<session-id>`) so a scratch session ID can never
+ * render as a bound workspace pill or replace the Zone 1 Bind button.
+ */
+export function isScratchWorkspacePath(workspacePath?: string): boolean {
+  if (!workspacePath) {
+    return false;
+  }
+  const normalized = workspacePath.trim().replace(/\\/g, "/").replace(/\/+$/, "");
+  if (!normalized) {
+    return false;
+  }
+  return /(?:^|\/)scratch(?:\/[^/]+)?$/i.test(normalized) || /\/scratch\//i.test(normalized);
+}
+
+function sanitizeBindState(raw: WorkspaceBindState): WorkspaceBindState {
+  if (raw.bound && isScratchWorkspacePath(raw.workspace)) {
+    return {
+      bound: false,
+      errorMessage: raw.errorMessage,
+    };
+  }
+  return { ...raw };
+}
+
 function stateFromBoundPayload(payload: unknown): WorkspaceBindState {
   if (!payload || typeof payload !== "object") {
     return { bound: true, repoName: "Workspace" };
   }
   const p = payload as Partial<BoundWorkspacePayload>;
   const workspace = typeof p.workspace === "string" ? p.workspace : undefined;
+  if (isScratchWorkspacePath(workspace)) {
+    return {
+      bound: false,
+      errorMessage:
+        "Scratch directories cannot be bound as a workspace. Open a project folder instead.",
+    };
+  }
   const wt = p.worktree;
   const repoName =
     (wt?.repo && wt.repo.trim()) || basenameOfPath(workspace);
@@ -602,11 +662,67 @@ export function createWorkspaceBindControl<TWorkspace = BoundWorkspacePayload>(
   let activeAbort: AbortController | null = null;
   let handshakeId = 0;
   let state: WorkspaceBindState = opts.initialState
-    ? { ...opts.initialState }
+    ? sanitizeBindState(opts.initialState)
     : { bound: false };
   let preBindState: WorkspaceBindState = { ...state };
   let prevLockInert = false;
   let lockApplied = false;
+
+  // Built-in Zone 1 inline notice banner slot (auto-mounted directly below .kit-zone-header)
+  const ownsNoticeBanner = !opts.noticeBanner;
+  const noticeBanner: InlineNoticeBannerHandle =
+    opts.noticeBanner ??
+    createInlineNoticeBanner({
+      document: doc,
+    });
+  const autoMountNoticeSlot = opts.autoMountNoticeSlot ?? !opts.errorContainer;
+  if (opts.noticeMountParent && noticeBanner.element.parentNode !== opts.noticeMountParent) {
+    opts.noticeMountParent.appendChild(noticeBanner.element);
+  }
+
+  const ensureNoticeSlotMounted = (): boolean => {
+    if (opts.noticeMountParent) {
+      if (noticeBanner.element.parentNode !== opts.noticeMountParent) {
+        opts.noticeMountParent.appendChild(noticeBanner.element);
+      }
+      return true;
+    }
+    if (!autoMountNoticeSlot) {
+      return Boolean(noticeBanner.element.parentNode);
+    }
+    if (noticeBanner.element.parentNode) {
+      return true;
+    }
+    const header =
+      typeof toolbar.closest === "function"
+        ? toolbar.closest(".kit-zone-header")
+        : null;
+    if (header && header.parentNode && typeof header.parentNode.insertBefore === "function") {
+      header.parentNode.insertBefore(noticeBanner.element, header.nextSibling);
+      return true;
+    }
+    if (typeof doc.querySelector === "function") {
+      const docHeader = doc.querySelector(".kit-zone-header");
+      if (
+        docHeader &&
+        docHeader.parentNode &&
+        typeof docHeader.parentNode.insertBefore === "function"
+      ) {
+        docHeader.parentNode.insertBefore(noticeBanner.element, docHeader.nextSibling);
+        return true;
+      }
+    }
+    return false;
+  };
+
+  const showNotice = (notice: InlineNoticeState): void => {
+    ensureNoticeSlotMounted();
+    noticeBanner.show(notice);
+  };
+
+  const hideNotice = (): void => {
+    noticeBanner.hide();
+  };
 
   // Zone 1 toolbar root
   const toolbar = doc.createElement("div");
@@ -847,46 +963,75 @@ export function createWorkspaceBindControl<TWorkspace = BoundWorkspacePayload>(
     }
 
     if (state.errorMessage && !binding) {
-      const errBox = doc.createElement("div");
-      errBox.className = "kit-bind-inline-error";
-      errBox.setAttribute("role", "alert");
+      const errorText = state.errorMessage;
+      const canUseNoticeSlot =
+        !opts.errorContainer && (Boolean(opts.noticeBanner) || ensureNoticeSlotMounted());
 
-      const errText = doc.createElement("span");
-      errText.className = "kit-bind-inline-error-text";
-      errText.textContent = state.errorMessage;
-      errBox.appendChild(errText);
-
-      const errActions = doc.createElement("div");
-      errActions.className = "kit-bind-inline-error-actions";
-
-      if (canSendMessage) {
-        const retryBtn = doc.createElement("button");
-        retryBtn.type = "button";
-        retryBtn.className = "kit-btn kit-bind-btn";
-        retryBtn.textContent = "Retry";
-        retryBtn.addEventListener("click", () => {
-          void startBind();
+      if (canUseNoticeSlot) {
+        const actions = canSendMessage
+          ? [
+              {
+                label: "Retry",
+                onClick: () => {
+                  void startBind();
+                },
+              },
+            ]
+          : [];
+        noticeBanner.show({
+          tone: "danger",
+          message: errorText,
+          actions,
+          dismissible: true,
+          onDismiss: () => {
+            state = { ...state, errorMessage: undefined };
+            render();
+          },
         });
-        errActions.appendChild(retryBtn);
-      }
-
-      const dismissErrBtn = doc.createElement("button");
-      dismissErrBtn.type = "button";
-      dismissErrBtn.className = "kit-btn kit-btn-ghost kit-bind-btn";
-      dismissErrBtn.textContent = "Dismiss";
-      dismissErrBtn.addEventListener("click", () => {
-        state = { ...state, errorMessage: undefined };
-        render();
-      });
-      errActions.appendChild(dismissErrBtn);
-      errBox.appendChild(errActions);
-
-      if (opts.errorContainer) {
-        opts.errorContainer.appendChild(errBox);
-        opts.errorContainer.hidden = false;
       } else {
-        toolbar.appendChild(errBox);
+        const errBox = doc.createElement("div");
+        errBox.className = "kit-bind-inline-error";
+        errBox.setAttribute("role", "alert");
+
+        const errText = doc.createElement("span");
+        errText.className = "kit-bind-inline-error-text";
+        errText.textContent = errorText;
+        errBox.appendChild(errText);
+
+        const errActions = doc.createElement("div");
+        errActions.className = "kit-bind-inline-error-actions";
+
+        if (canSendMessage) {
+          const retryBtn = doc.createElement("button");
+          retryBtn.type = "button";
+          retryBtn.className = "kit-btn kit-bind-btn";
+          retryBtn.textContent = "Retry";
+          retryBtn.addEventListener("click", () => {
+            void startBind();
+          });
+          errActions.appendChild(retryBtn);
+        }
+
+        const dismissErrBtn = doc.createElement("button");
+        dismissErrBtn.type = "button";
+        dismissErrBtn.className = "kit-btn kit-btn-ghost kit-bind-btn";
+        dismissErrBtn.textContent = "Dismiss";
+        dismissErrBtn.addEventListener("click", () => {
+          state = { ...state, errorMessage: undefined };
+          render();
+        });
+        errActions.appendChild(dismissErrBtn);
+        errBox.appendChild(errActions);
+
+        if (opts.errorContainer) {
+          opts.errorContainer.appendChild(errBox);
+          opts.errorContainer.hidden = false;
+        } else {
+          toolbar.appendChild(errBox);
+        }
       }
+    } else if (!opts.errorContainer && noticeBanner.isVisible() && state.bound) {
+      noticeBanner.hide();
     }
   };
 
@@ -1042,8 +1187,15 @@ export function createWorkspaceBindControl<TWorkspace = BoundWorkspacePayload>(
     element: toolbar,
     overlay: overlayHost,
     overlayShadowRoot,
+    noticeBanner,
+    showNotice,
+    hideNotice,
+    showDraftRecovery: (draft, callbacks) => {
+      ensureNoticeSlotMounted();
+      showDraftRecoveryBanner(noticeBanner, draft, callbacks);
+    },
     setState: (nextState: WorkspaceBindState) => {
-      state = { ...nextState };
+      state = sanitizeBindState(nextState);
       if (!binding) {
         preBindState = { ...state, errorMessage: undefined };
       }
@@ -1076,6 +1228,9 @@ export function createWorkspaceBindControl<TWorkspace = BoundWorkspacePayload>(
       binding = false;
       releaseLock();
       detachThemeSync();
+      if (ownsNoticeBanner) {
+        noticeBanner.destroy();
+      }
       toolbar.remove?.();
       overlayHost.remove?.();
     },

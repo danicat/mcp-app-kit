@@ -17,6 +17,8 @@ import {
   KIT_PRIMITIVES_CSS,
   KIT_SHADOW_BASE_CSS,
 } from "./embedded-styles.js";
+import { dismissKitTooltips } from "./feedback.js";
+import { getDefaultModalStack } from "./modal.js";
 import { attachDialogLightDismissFallback } from "./settings-dialog.js";
 import { syncHostThemeAttribute } from "./theme.js";
 
@@ -972,7 +974,16 @@ export function createConfigureAISupportDialog(
         : null;
   parent?.appendChild(host);
 
+  const modalStack = getDefaultModalStack();
+  const stackEntryId = `kit-auth-dialog-${titleId}`;
   const detachFallback = attachDialogLightDismissFallback(dialog);
+
+  const onDialogCancel = (event: Event): void => {
+    if (!modalStack.isTop(stackEntryId)) {
+      event.preventDefault();
+    }
+  };
+  dialog.addEventListener("cancel", onDialogCancel);
 
   let pendingResolvers: Array<(result: AuthStatusSnapshot | null) => void> = [];
   const settlePending = (result: AuthStatusSnapshot | null): void => {
@@ -993,13 +1004,24 @@ export function createConfigureAISupportDialog(
     renderSection();
     if (snap.authSetupOpen) {
       if (!dialog.open && typeof dialog.showModal === "function") {
+        dismissKitTooltips(doc);
         dialog.showModal();
+        modalStack.push({
+          id: stackEntryId,
+          dialog,
+          close: () => {
+            if (dialog.open) {
+              dialog.close();
+            }
+          },
+        });
       }
     } else {
       if (lastKnownOpen) {
         const succeeded = snap.status.configured && controller.canContinue();
         settlePending(succeeded ? { ...snap.status } : null);
       }
+      modalStack.remove(stackEntryId);
       if (dialog.open && typeof dialog.close === "function") {
         dialog.close();
       }
@@ -1008,6 +1030,7 @@ export function createConfigureAISupportDialog(
   };
 
   const onDialogClose = (): void => {
+    modalStack.remove(stackEntryId);
     // Handle native Escape / backdrop light-dismiss cleanly back to non-AI mode.
     if (controller.getSnapshot().authSetupOpen) {
       controller.dismiss();

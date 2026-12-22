@@ -27,6 +27,13 @@
   min-width: 0;
 }
 
+.sp-file-actions-mount {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  flex: 0 0 auto;
+}
+
 .sp-bind-mount {
   display: inline-flex;
   align-items: center;
@@ -34,32 +41,26 @@
   max-width: 100%;
 }
 
-.sp-bind-error-slot {
-  padding: var(--ui-space-2) var(--ui-space-3);
-  border-bottom: var(--ui-border-width) solid var(--ui-border-subtle);
-  background-color: var(--ui-surface);
-}
-
-.sp-bind-error-slot[hidden] {
-  display: none !important;
-}
-
-.sp-strip-row {
-  display: flex;
-  align-items: center;
-  gap: var(--ui-space-2);
-  flex-wrap: wrap;
-  width: 100%;
-  min-width: 0;
-}
-
-.sp-scratch-strip {
-  justify-content: space-between;
-}
-
 .sp-strip-input {
-  flex: 1 1 180px;
-  min-width: 0;
+  flex: 1 1 160px;
+  min-width: 120px;
+}
+
+.kit-toolbar[data-layout="scroll"] .sp-strip-input {
+  flex: 0 0 180px;
+}
+
+.sp-toolbar-btn {
+  min-height: 30px;
+  padding: 5px 10px;
+  font-size: 12px;
+}
+
+.sp-toolbar-btn[aria-pressed="true"] {
+  background-color: var(--ui-info-bg);
+  color: var(--ui-info-fg);
+  border-color: var(--ui-info-border);
+  font-weight: 600;
 }
 
 .sp-uri-pill {
@@ -71,11 +72,23 @@
   flex: 0 1 auto;
 }
 
+.kit-toolbar[data-layout="scroll"] .sp-uri-pill {
+  max-width: 240px;
+}
+
 .sp-uri-text {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   min-width: 0;
+}
+
+.sp-scratch-scope {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+  max-width: 100%;
 }
 
 /* Zone 3: Unbound Scratchpad editor */
@@ -269,15 +282,6 @@
   font-size: 13px;
   color: var(--ui-text);
   cursor: pointer;
-}
-
-/* Keep header tooltips anchored below and right-aligned so they never clip */
-.kit-zone-header .kit-tooltip {
-  bottom: auto;
-  top: calc(100% + 6px);
-  left: auto;
-  right: 0;
-  transform: none;
 }
 
 @container (max-width: 440px) {

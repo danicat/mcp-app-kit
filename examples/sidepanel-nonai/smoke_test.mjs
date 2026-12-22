@@ -36,6 +36,38 @@ describe("sidepanel-nonai app.html smoke checks", () => {
           expectVisible: "#scratch-status",
           expectText: "local preview",
         },
+        {
+          name: "open-settings-dialog",
+          click: "#settings-btn",
+          expectVisible: "[data-kit-toolbar-setting=\"true\"]",
+          expectText: "Tool bar layout",
+        },
+        {
+          name: "toggle-toolbar-layout-scroll",
+          click: "[data-layout-option=\"scroll\"]",
+          expectVisible: ".kit-toolbar[data-layout=\"scroll\"]",
+        },
+        {
+          name: "toggle-toolbar-layout-wrap",
+          click: "[data-layout-option=\"wrap\"]",
+          expectVisible: ".kit-toolbar[data-layout=\"wrap\"]",
+        },
+        {
+          name: "close-settings-dialog",
+          click: "[aria-label=\"Close settings\"]",
+          expectHidden: "dialog.kit-settings-dialog[open]",
+        },
+        {
+          name: "open-file-picker-dialog",
+          click: "[data-kit-file-action=\"open\"]",
+          expectVisible: "dialog.kit-file-picker-dialog[open]",
+          expectText: "Open File",
+        },
+        {
+          name: "close-file-picker-dialog",
+          click: "[aria-label=\"Close file picker\"]",
+          expectHidden: "dialog.kit-file-picker-dialog[open]",
+        },
       ],
     });
 

@@ -33,6 +33,23 @@ describe("global-ai example app.html smoke checks", () => {
       themes: ["light", "dark"],
       interactions: [
         {
+          name: "open New Task stacked form modal and verify Run immediately hint",
+          click: "#btn-new-task",
+          expectVisible: "dialog.kit-modal-dialog",
+          expectText: "Run immediately",
+        },
+        {
+          name: "verify Run immediately checkbox is unchecked by default inside New Task modal",
+          click: ".kit-modal-title",
+          expectVisible: "input.kit-modal-run-checkbox:not(:checked)",
+        },
+        {
+          name: "cancel New Task form modal cleanly without starting a job",
+          click: 'button[data-kit-modal-action="cancel"]',
+          expectHidden: "dialog.kit-modal-dialog",
+          expectVisible: "#workspace-view",
+        },
+        {
           name: "clicking AI feature opens Lazy App AI Shadow-DOM dialog on demand",
           click: "#btn-start-job",
           expectVisible: "dialog.kit-auth-dialog",
@@ -61,6 +78,29 @@ describe("global-ai example app.html smoke checks", () => {
           click: "#open-settings-btn",
           expectVisible: "dialog.kit-settings-dialog",
           expectText: "App AI",
+        },
+        {
+          name: "verify App AI Model Picker card and Custom model ID field inside Settings",
+          click: 'section[data-kit-model-picker="true"] .kit-settings-card-title',
+          expectVisible: 'section[data-kit-model-picker="true"]',
+          expectText: "Custom model ID",
+        },
+        {
+          name: "select gemini-2.5-pro preset pill in App AI Model Picker",
+          click: 'button.kit-model-preset-btn[data-model-id="gemini-2.5-pro"]',
+          expectVisible: 'button.kit-model-preset-btn[data-model-id="gemini-2.5-pro"][aria-pressed="true"]',
+        },
+        {
+          name: "verify Custom model ID input and Test button are visible in App AI Model Picker",
+          click: "input.kit-model-input",
+          expectVisible: 'button[data-kit-model-action="test"]',
+          expectText: "Test",
+        },
+        {
+          name: "verify Save button is visible in App AI Model Picker",
+          click: ".kit-model-default-hint",
+          expectVisible: 'button[data-kit-model-action="save"]',
+          expectText: "Save",
         },
         {
           name: "toggle Dark theme preference control inside Settings body",

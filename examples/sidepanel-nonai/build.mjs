@@ -89,12 +89,14 @@ ${combinedCss}
         <span id="workspace-title" class="sp-title-text">Sidepanel Example</span>
       </div>
       <div class="kit-zone-header-actions">
+        <div id="file-actions-mount" class="sp-file-actions-mount"></div>
         <div id="bind-control-mount" class="sp-bind-mount"></div>
         <button
           id="refresh-btn"
           type="button"
           class="kit-btn kit-btn-ghost kit-btn-icon"
           aria-label="Refresh files"
+          data-kit-tooltip="Refresh files"
           hidden
         >
           <svg class="kit-icon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -107,6 +109,8 @@ ${combinedCss}
           type="button"
           class="kit-btn kit-btn-ghost kit-btn-icon"
           aria-label="Settings"
+          data-kit-tooltip="Settings"
+          data-kit-tooltip-kbd="⌘,"
           data-kit-settings-trigger="true"
         >
           <svg class="kit-icon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -117,29 +121,8 @@ ${combinedCss}
       </div>
     </header>
 
-    <!-- Full-width inline bind rejection & recovery notice banner slots -->
-    <div id="bind-error-slot" class="sp-bind-error-slot" hidden></div>
-    <div id="notice-banner-mount"></div>
-
-    <!-- Zone 2: Context strip (Scratchpad resource pill when unbound; Filter strip when bound) -->
-    <div class="kit-zone-strip">
-      <div id="scratch-strip" class="sp-strip-row sp-scratch-strip">
-        <span id="scratch-uri-pill" class="kit-pill kit-pill-neutral sp-uri-pill" title="Scratchpad MCP resource URI">
-          <span id="scratch-uri-text" class="sp-uri-text">sidepanel://scratch/local/notes.md</span>
-        </span>
-        <span id="scratch-state-pill" class="kit-pill kit-pill-success">Scratchpad</span>
-      </div>
-      <div id="bound-strip" class="sp-strip-row" role="search" hidden>
-        <input
-          id="filter-input"
-          type="search"
-          class="kit-input sp-strip-input"
-          placeholder="Filter files..."
-          aria-label="Filter files"
-        />
-        <span id="file-count-pill" class="kit-pill kit-pill-success">0 items</span>
-      </div>
-    </div>
+    <!-- Zone 2: Responsive context toolbar (mounted via createResponsiveToolbar) -->
+    <div id="zone-strip" class="kit-zone-strip"></div>
 
     <!-- Zone 3: Stage -->
     <main class="kit-zone-stage">
@@ -176,7 +159,7 @@ ${combinedCss}
         ></textarea>
         <div class="sp-scratch-footer">
           <span id="scratch-stats">0 words · 0 chars</span>
-          <span>Isolated session scratchpad</span>
+          <span id="scratch-scope-label" class="sp-scratch-scope">Isolated session scratchpad</span>
         </div>
       </section>
 

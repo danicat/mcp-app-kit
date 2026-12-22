@@ -27,6 +27,7 @@ import {
   formatConnectMessage,
   formatUnboundEnvelope,
   generateBindToken,
+  isScratchWorkspacePath,
   isValidBindToken,
   waitForBindToken,
   type BoundWorkspacePayload,
@@ -585,6 +586,57 @@ describe("bind", () => {
     assert.equal(sent.length, 1);
     assert.equal(view.getState(), "connecting");
     view.destroy();
+  });
+
+  it("refuses scratch paths as bound workspaces and auto-mounts the built-in Zone 1 notice slot", () => {
+    assert.equal(isScratchWorkspacePath("/Users/alice/.plugin-data/scratch/fkIGqt_123"), true);
+    assert.equal(isScratchWorkspacePath("C:\\data\\scratch\\sess_abc"), true);
+    assert.equal(isScratchWorkspacePath("/Users/alice/projects/demo"), false);
+
+    const { doc, makeEl, findAllText, findByTag } = createMiniDom({ withShadowDom: true });
+    const noticeMount = makeEl("div");
+    const ctrl = createWorkspaceBindControl({
+      appName: "Workbench",
+      entrypointTool: "open_workbench",
+      canSendMessage: true,
+      noticeMountParent: noticeMount as unknown as HTMLElement,
+      onBound() {},
+      document: doc,
+    });
+
+    // Scratch path must never render as a bound workspace pill
+    ctrl.setState({
+      bound: true,
+      workspace: "/tmp/plugin-data/scratch/fkIGqt_abc123",
+      repoName: "fkIGqt_abc123",
+    });
+    assert.equal(ctrl.getState().bound, false);
+    assert.match(findAllText(ctrl.element), /Bind to Workspace/);
+
+    // Bind rejection renders automatically into the built-in Zone 1 notice slot
+    ctrl.failBind("No active workspace attached.");
+    assert.equal(ctrl.noticeBanner.isVisible(), true);
+    assert.match(findAllText(noticeMount), /No active workspace attached\./);
+
+    // Draft recovery banner renders through the same built-in Zone 1 notice slot
+    let opened = "";
+    ctrl.showDraftRecovery(
+      { name: "notes.md", scope: "unbound" },
+      {
+        onOpen(d) {
+          opened = d.name;
+        },
+      },
+    );
+    assert.equal(ctrl.noticeBanner.isVisible(), true);
+    assert.match(findAllText(noticeMount), /Unsaved draft found \(notes\.md\)/);
+    const openBtn = findByTag(noticeMount, "button").find((b) => b.textContent === "Open draft");
+    assert.ok(openBtn);
+    openBtn.dispatch("click");
+    assert.equal(opened, "notes.md");
+    assert.equal(ctrl.noticeBanner.isVisible(), false);
+
+    ctrl.destroy();
   });
 });
 

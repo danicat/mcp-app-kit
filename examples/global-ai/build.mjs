@@ -92,7 +92,7 @@ ${cssCode}
       </div>
       <div class="kit-zone-header-actions">
         <span id="header-auth-pill" class="kit-pill kit-pill-warning">Not configured</span>
-        <button type="button" id="open-settings-btn" class="kit-btn kit-btn-ghost kit-btn-icon" data-kit-settings-trigger="true" aria-label="Settings" title="Settings">
+        <button type="button" id="open-settings-btn" class="kit-btn kit-btn-ghost kit-btn-icon" data-kit-settings-trigger="true" data-kit-tooltip="Settings" data-kit-tooltip-kbd="⌘," aria-label="Settings">
           <svg class="kit-icon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <circle cx="12" cy="12" r="3"></circle>
             <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.08a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
@@ -125,6 +125,13 @@ ${cssCode}
               <input id="job-task-input" class="kit-input" type="text" value="Summarize workspace insights" autocomplete="off" />
             </div>
             <div class="job-control-buttons">
+              <button type="button" id="btn-new-task" class="kit-btn" data-kit-tooltip="Create a new background task">
+                <svg class="kit-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <line x1="12" y1="5" x2="12" y2="19"></line>
+                  <line x1="5" y1="12" x2="19" y2="12"></line>
+                </svg>
+                <span>New Task</span>
+              </button>
               <button type="button" id="btn-start-job" class="kit-btn kit-btn-primary">
                 <svg class="kit-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <polygon points="6 4 20 12 6 20 6 4"></polygon>

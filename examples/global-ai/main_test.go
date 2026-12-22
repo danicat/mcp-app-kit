@@ -29,6 +29,7 @@ import (
 	"github.com/danicat/mcp-app-kit/auth"
 	"github.com/danicat/mcp-app-kit/jobs"
 	"github.com/danicat/mcp-app-kit/mcpui"
+	"github.com/danicat/mcp-app-kit/settings"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -106,13 +107,17 @@ func TestEmptyLaunchAndEnterpriseAuthFlow(t *testing.T) {
 	if err != nil {
 		t.Fatalf("newStore: %v", err)
 	}
+	prefStore, err := newSettingsStore(dataDir, "")
+	if err != nil {
+		t.Fatalf("newSettingsStore: %v", err)
+	}
 
 	serverCtx, cancelServer := context.WithCancel(context.Background())
 	defer cancelServer()
 	jobMgr := jobs.NewManager(jobs.Options{})
 	defer jobMgr.Close()
 
-	server, err := newServer(serverCtx, store, jobMgr)
+	server, err := newServer(serverCtx, store, prefStore, jobMgr)
 	if err != nil {
 		t.Fatalf("newServer: %v", err)
 	}
@@ -311,13 +316,17 @@ func TestBackgroundJobLifecycleAndUIGating(t *testing.T) {
 	if err != nil {
 		t.Fatalf("newStore: %v", err)
 	}
+	prefStore, err := newSettingsStore(dataDir, "")
+	if err != nil {
+		t.Fatalf("newSettingsStore: %v", err)
+	}
 
 	serverCtx, cancelServer := context.WithCancel(context.Background())
 	defer cancelServer()
 	jobMgr := jobs.NewManager(jobs.Options{})
 	defer jobMgr.Close()
 
-	server, err := newServer(serverCtx, store, jobMgr)
+	server, err := newServer(serverCtx, store, prefStore, jobMgr)
 	if err != nil {
 		t.Fatalf("newServer: %v", err)
 	}
@@ -328,6 +337,9 @@ func TestBackgroundJobLifecycleAndUIGating(t *testing.T) {
 	// 1. Non-UI CLI client must be rejected from all UI-gated app tools.
 	for _, toolCall := range []*mcp.CallToolParams{
 		{Name: "app_get_settings", Arguments: map[string]any{}},
+		{Name: "app_get_preferences", Arguments: map[string]any{}},
+		{Name: "save_ai_model", Arguments: map[string]any{"model": "gemini-2.5-pro"}},
+		{Name: "test_ai_model", Arguments: map[string]any{"model": "gemini-2.5-pro"}},
 		{Name: "app_start_job", Arguments: map[string]any{"task": "blocked-task"}},
 		{Name: "app_list_jobs", Arguments: map[string]any{}},
 		{Name: "app_job_status", Arguments: map[string]any{"id": "job-1"}},
@@ -448,13 +460,17 @@ func TestBackgroundJobConcurrencyLimit(t *testing.T) {
 	if err != nil {
 		t.Fatalf("newStore: %v", err)
 	}
+	prefStore, err := newSettingsStore(dataDir, "")
+	if err != nil {
+		t.Fatalf("newSettingsStore: %v", err)
+	}
 
 	serverCtx, cancelServer := context.WithCancel(context.Background())
 	defer cancelServer()
 	jobMgr := jobs.NewManager(jobs.Options{})
 	defer jobMgr.Close()
 
-	server, err := newServer(serverCtx, store, jobMgr)
+	server, err := newServer(serverCtx, store, prefStore, jobMgr)
 	if err != nil {
 		t.Fatalf("newServer: %v", err)
 	}
@@ -494,5 +510,174 @@ func TestBackgroundJobConcurrencyLimit(t *testing.T) {
 	}
 	if !overRes.IsError {
 		t.Fatal("expected IsError=true when exceeding jobs.DefaultMaxConcurrent")
+	}
+}
+
+func TestSaveAndTestAIModelTools(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	dataDir := filepath.Join(t.TempDir(), "model-data")
+	workspaceDir := filepath.Join(t.TempDir(), "bound-workspace")
+	if err := os.MkdirAll(workspaceDir, 0o700); err != nil {
+		t.Fatalf("mkdir workspaceDir: %v", err)
+	}
+
+	var probeCalls atomic.Int32
+	provider := auth.StaticProvider{
+		Classifier: auth.ClassifyGemini,
+		Prober: func(_ context.Context, snap auth.Snapshot) error {
+			probeCalls.Add(1)
+			if !auth.ClassifyGemini(snap).Configured {
+				return os.ErrInvalid
+			}
+			return nil
+		},
+	}
+
+	store, err := newStore(dataDir, "", provider)
+	if err != nil {
+		t.Fatalf("newStore: %v", err)
+	}
+	prefStore, err := newSettingsStore(dataDir, "")
+	if err != nil {
+		t.Fatalf("newSettingsStore: %v", err)
+	}
+
+	serverCtx, cancelServer := context.WithCancel(context.Background())
+	defer cancelServer()
+	jobMgr := jobs.NewManager(jobs.Options{})
+	defer jobMgr.Close()
+
+	server, err := newServer(serverCtx, store, prefStore, jobMgr)
+	if err != nil {
+		t.Fatalf("newServer: %v", err)
+	}
+
+	uiSession, _ := connectClients(t, server)
+	ctx := context.Background()
+
+	// 1. test_ai_model fails fast on invalid model IDs (zero silent fallback).
+	for _, badModel := range []string{"", "   ", "gemini 2.5 flash", "gemini?x=1", "models/../bad"} {
+		res, err := uiSession.CallTool(ctx, &mcp.CallToolParams{
+			Name:      "test_ai_model",
+			Arguments: map[string]any{"model": badModel},
+		})
+		if err != nil {
+			t.Fatalf("test_ai_model(%q) protocol error: %v", badModel, err)
+		}
+		if !res.IsError {
+			t.Fatalf("expected IsError=true for invalid model %q", badModel)
+		}
+	}
+	if got := probeCalls.Load(); got != 0 {
+		t.Fatalf("invalid model IDs should not invoke auth probe, got %d calls", got)
+	}
+
+	// 2. test_ai_model fails fast when App AI authentication is not configured.
+	unauthRes, err := uiSession.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "test_ai_model",
+		Arguments: map[string]any{"model": "gemini-2.5-flash"},
+	})
+	if err != nil {
+		t.Fatalf("test_ai_model unconfigured protocol error: %v", err)
+	}
+	if !unauthRes.IsError {
+		t.Fatal("expected IsError=true for test_ai_model when auth is unconfigured")
+	}
+
+	// 3. Configure Enterprise auth and verify test_ai_model succeeds with the exact requested custom model ID.
+	cfgRes, err := uiSession.CallTool(ctx, &mcp.CallToolParams{
+		Name: "app_configure_enterprise_auth",
+		Arguments: map[string]any{
+			"project":  "demo-model-proj",
+			"location": "global",
+		},
+	})
+	if err != nil || cfgRes.IsError {
+		t.Fatalf("app_configure_enterprise_auth failed: err=%v res=%+v", err, cfgRes)
+	}
+
+	const customModel = "publishers/google/models/gemini-2.5-pro-custom-001"
+	testRes, err := uiSession.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "test_ai_model",
+		Arguments: map[string]any{"model": "  " + customModel + "  "},
+	})
+	if err != nil {
+		t.Fatalf("test_ai_model configured protocol error: %v", err)
+	}
+	if testRes.IsError {
+		t.Fatalf("test_ai_model configured returned error: %+v", testRes)
+	}
+	testOut := decodeStructured[testAIModelOutput](t, testRes)
+	if !testOut.OK {
+		t.Fatalf("expected testOut.OK=true, got %+v", testOut)
+	}
+	if testOut.Model != customModel {
+		t.Fatalf("testOut.Model = %q, want exact %q (zero silent fallback)", testOut.Model, customModel)
+	}
+	if testOut.LatencyMS < 0 {
+		t.Fatalf("expected non-negative LatencyMS, got %d", testOut.LatencyMS)
+	}
+	if !strings.Contains(testOut.Message, customModel) {
+		t.Fatalf("expected testOut.Message %q to include exact model ID %q", testOut.Message, customModel)
+	}
+	if got := probeCalls.Load(); got != 1 {
+		t.Fatalf("expected 1 probe call on configured test_ai_model, got %d", got)
+	}
+
+	// 4. save_ai_model persists global and workspace tiers, and resets workspace override back to General.
+	saveGlobalRes, err := uiSession.CallTool(ctx, &mcp.CallToolParams{
+		Name: "save_ai_model",
+		Arguments: map[string]any{
+			"model": "gemini-2.5-pro",
+			"scope": string(settings.ScopeGlobal),
+		},
+	})
+	if err != nil || saveGlobalRes.IsError {
+		t.Fatalf("save_ai_model global failed: err=%v res=%+v", err, saveGlobalRes)
+	}
+	saveGlobalOut := decodeStructured[saveAIModelOutput](t, saveGlobalRes)
+	if saveGlobalOut.Model != "gemini-2.5-pro" || saveGlobalOut.Scope != settings.ScopeGlobal {
+		t.Fatalf("unexpected global save output: %+v", saveGlobalOut)
+	}
+	if got := effectiveAIModel(saveGlobalOut.Preferences); got != "gemini-2.5-pro" {
+		t.Fatalf("effective global model = %q, want gemini-2.5-pro", got)
+	}
+
+	saveWsRes, err := uiSession.CallTool(ctx, &mcp.CallToolParams{
+		Name: "save_ai_model",
+		Arguments: map[string]any{
+			"model":     customModel,
+			"scope":     string(settings.ScopeWorkspace),
+			"workspace": workspaceDir,
+		},
+	})
+	if err != nil || saveWsRes.IsError {
+		t.Fatalf("save_ai_model workspace failed: err=%v res=%+v", err, saveWsRes)
+	}
+	saveWsOut := decodeStructured[saveAIModelOutput](t, saveWsRes)
+	if got := effectiveAIModel(saveWsOut.Preferences); got != customModel {
+		t.Fatalf("effective workspace model = %q, want %q", got, customModel)
+	}
+	if len(saveWsOut.Preferences.Overrides) != 1 || saveWsOut.Preferences.Overrides[0] != aiModelSettingKey {
+		t.Fatalf("expected ai_model workspace override, got %+v", saveWsOut.Preferences.Overrides)
+	}
+
+	resetRes, err := uiSession.CallTool(ctx, &mcp.CallToolParams{
+		Name: "save_ai_model",
+		Arguments: map[string]any{
+			"scope":     string(settings.ScopeWorkspace),
+			"workspace": workspaceDir,
+			"reset":     true,
+		},
+	})
+	if err != nil || resetRes.IsError {
+		t.Fatalf("save_ai_model reset failed: err=%v res=%+v", err, resetRes)
+	}
+	resetOut := decodeStructured[saveAIModelOutput](t, resetRes)
+	if !resetOut.Reset || resetOut.Model != "gemini-2.5-pro" {
+		t.Fatalf("expected reset back to global gemini-2.5-pro, got %+v", resetOut)
+	}
+	if len(resetOut.Preferences.Overrides) != 0 {
+		t.Fatalf("expected zero workspace overrides after reset, got %+v", resetOut.Preferences.Overrides)
 	}
 }

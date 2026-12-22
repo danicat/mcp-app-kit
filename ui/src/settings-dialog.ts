@@ -14,6 +14,8 @@
 
 import type { AuthStatusSnapshot } from "./auth-setup.js";
 import { KIT_PRIMITIVES_CSS, KIT_SHADOW_BASE_CSS } from "./embedded-styles.js";
+import { dismissKitTooltips } from "./feedback.js";
+import { getDefaultModalStack, type ModalStack } from "./modal.js";
 import type { SettingsScope } from "./settings.js";
 import { syncHostThemeAttribute } from "./theme.js";
 
@@ -52,6 +54,8 @@ export interface SettingsDialogOptions {
   onConfigureAuth?: () => void;
   /** Optional two-tier preference scope switcher (`General` / `This Workspace`). */
   scopes?: SettingsScopeConfig;
+  /** Optional modal stack coordinator. Defaults to `getDefaultModalStack()`. */
+  modalStack?: ModalStack;
   /** Optional callback fired whenever the dialog opens (including via `⌘,` / `Ctrl+,`). */
   onOpen?: () => void;
   /** Optional callback fired when the dialog closes. */
@@ -450,16 +454,37 @@ export function createSettingsDialog(
         : null;
   parent?.appendChild(host);
 
+  const modalStack = opts.modalStack ?? getDefaultModalStack();
+  const stackEntryId = `kit-settings-dialog-${titleId}`;
+
   const detachFallback = attachDialogLightDismissFallback(dialog);
 
+  const onDialogCancel = (event: Event): void => {
+    if (!modalStack.isTop(stackEntryId)) {
+      event.preventDefault();
+    }
+  };
+  dialog.addEventListener("cancel", onDialogCancel);
+
   const onDialogClose = (): void => {
+    modalStack.remove(stackEntryId);
     opts.onClose?.();
   };
   dialog.addEventListener("close", onDialogClose);
 
   const open = (): void => {
     if (!dialog.open) {
+      dismissKitTooltips(doc);
       dialog.showModal();
+      modalStack.push({
+        id: stackEntryId,
+        dialog,
+        close: () => {
+          if (dialog.open) {
+            dialog.close();
+          }
+        },
+      });
       opts.onOpen?.();
     }
   };
@@ -555,7 +580,9 @@ export function createSettingsDialog(
       if (shouldBindShortcut && shortcutTarget) {
         shortcutTarget.removeEventListener("keydown", onKeyDown);
       }
+      dialog.removeEventListener("cancel", onDialogCancel);
       dialog.removeEventListener("close", onDialogClose);
+      modalStack.remove(stackEntryId);
       detachFallback();
       detachThemeSync();
       if (dialog.open) {

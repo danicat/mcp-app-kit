@@ -18,9 +18,16 @@ import {
   applyTheme,
   connectAndBindTheme,
   createConfigureAISupportDialog,
+  createFormModal,
+  createModelSelector,
   createSettingsDialog,
+  getDefaultModalStack,
+  initKitTooltips,
+  showToast,
   type AuthBackend,
   type AuthStatusSnapshot,
+  type ModelTestResult,
+  type SettingsScope,
   type ThemeMode,
 } from "@danicat/mcp-app-kit-ui";
 
@@ -37,6 +44,29 @@ interface ServerSettingsPayload {
   env_path?: string;
   env_exists?: boolean;
   auth?: ServerAuthStatus;
+}
+
+interface ServerPreferencesSnapshot {
+  defaults?: Record<string, unknown>;
+  global?: Record<string, unknown>;
+  workspace?: Record<string, unknown>;
+  effective?: Record<string, unknown>;
+  overrides?: string[];
+  workspace_bound?: boolean;
+}
+
+interface ServerSaveModelOutput {
+  model?: string;
+  scope?: string;
+  reset?: boolean;
+  preferences?: ServerPreferencesSnapshot;
+}
+
+interface ServerTestModelOutput {
+  ok?: boolean;
+  model?: string;
+  latency_ms?: number;
+  message?: string;
 }
 
 interface JobLogEntry {
@@ -66,6 +96,8 @@ type ThemePreference = "host" | ThemeMode;
 
 const POLL_INTERVAL_MS = 400;
 const DEFAULT_JOB_STEPS = 8;
+const DEFAULT_AI_MODEL = "gemini-2.5-flash";
+const AI_MODEL_KEY = "ai_model";
 
 function isAuthBackend(value: unknown): value is AuthBackend {
   return value === "gemini_enterprise" || value === "gemini_api" || value === "none";
@@ -173,12 +205,16 @@ function requireElement<T extends HTMLElement>(id: string): T {
 }
 
 function bootstrap(): void {
+  // Initialize managed top-layer Shadow-DOM tooltips for [data-kit-tooltip] controls.
+  initKitTooltips();
+
   const headerAuthPill = requireElement<HTMLSpanElement>("header-auth-pill");
   const openSettingsBtn = requireElement<HTMLButtonElement>("open-settings-btn");
   const workspaceAuthSummary = requireElement<HTMLParagraphElement>("workspace-auth-summary");
   const btnWorkspaceSettings = requireElement<HTMLButtonElement>("btn-workspace-settings");
   const jobStatePill = requireElement<HTMLSpanElement>("job-state-pill");
   const jobTaskInput = requireElement<HTMLInputElement>("job-task-input");
+  const btnNewTask = requireElement<HTMLButtonElement>("btn-new-task");
   const btnStartJob = requireElement<HTMLButtonElement>("btn-start-job");
   const btnCancelJob = requireElement<HTMLButtonElement>("btn-cancel-job");
   const jobFeedbackEl = requireElement<HTMLDivElement>("job-feedback");
@@ -189,16 +225,18 @@ function bootstrap(): void {
   const recentJobsList = requireElement<HTMLDivElement>("recent-jobs-list");
 
   const app = new App(
-    { name: "global-ai-example", version: "0.2.2" },
+    { name: "global-ai-example", version: "0.3.0" },
     {},
     { autoResize: false },
   );
 
+  const modalStack = getDefaultModalStack();
   const isHosted = window.parent !== null && window.parent !== window;
   let connected = false;
   let activeJobId: string | null = null;
   let activeJob: JobSnapshot | null = null;
   let jobSummaries: JobSnapshot[] = [];
+  const lastObservedJobState = new Map<string, string>();
   let jobFeedback: { kind: "idle" | "info" | "success" | "error"; message: string } = {
     kind: "idle",
     message: "",
@@ -317,13 +355,117 @@ function bootstrap(): void {
     });
   }
 
-  // Mount Shadow-DOM-isolated Settings <dialog closedby="any"> host
+  // Mount Shadow-DOM-isolated Settings <dialog closedby="any"> host coordinated on modalStack
   const settings = createSettingsDialog({
     title: "Settings",
     mountParent: null,
+    modalStack,
     onConfigureAuth: () => openConfigureAppAI(),
   });
   document.body.appendChild(settings.element);
+
+  function extractStringSetting(
+    record: Record<string, unknown> | undefined,
+    key: string,
+  ): string | undefined {
+    const value = record?.[key];
+    return typeof value === "string" && value.trim().length > 0 ? value.trim() : undefined;
+  }
+
+  function applyServerPreferences(prefs: ServerPreferencesSnapshot | undefined): void {
+    if (!prefs || typeof prefs !== "object") {
+      return;
+    }
+    const defaultModel = extractStringSetting(prefs.defaults, AI_MODEL_KEY) ?? DEFAULT_AI_MODEL;
+    const globalModel = extractStringSetting(prefs.global, AI_MODEL_KEY);
+    const workspaceModel = extractStringSetting(prefs.workspace, AI_MODEL_KEY);
+    const workspaceBound = Boolean(prefs.workspace_bound);
+    const workspaceOverridden =
+      workspaceBound &&
+      (Array.isArray(prefs.overrides)
+        ? prefs.overrides.includes(AI_MODEL_KEY)
+        : Boolean(workspaceModel));
+    modelSelector.setSnapshot({
+      defaultModel,
+      globalModel,
+      workspaceModel,
+      workspaceBound,
+      workspaceOverridden,
+    });
+  }
+
+  // Mount Shared App AI Model Picker inside Settings body
+  const modelSelector = createModelSelector({
+    title: "App AI Model",
+    defaultModel: DEFAULT_AI_MODEL,
+    description:
+      "Select a preset or enter any custom model ID. Live Test validates the exact requested ID with zero fallback.",
+    presets: [
+      {
+        id: "gemini-2.5-flash",
+        label: "gemini-2.5-flash",
+        description: "Fast general-purpose Gemini model",
+      },
+      {
+        id: "gemini-2.5-pro",
+        label: "gemini-2.5-pro",
+        description: "Higher-reasoning Gemini model",
+      },
+    ],
+    scope: settings.getScope(),
+    onSave: async (modelId: string, scope: SettingsScope) => {
+      const res = await callAppTool("save_ai_model", {
+        model: modelId,
+        scope,
+      });
+      if (res.isError) {
+        throw new Error(extractToolText(res) || `Could not save model ${modelId}.`);
+      }
+      const out = res.structuredContent as ServerSaveModelOutput | undefined;
+      if (out?.preferences) {
+        applyServerPreferences(out.preferences);
+      }
+      showToast({
+        id: "model-saved",
+        tone: "success",
+        title: "App AI model saved",
+        message: `Saved ${modelId} for ${scope === "workspace" ? "This Workspace" : "General"}.`,
+      });
+    },
+    onTest: async (modelId: string): Promise<ModelTestResult> => {
+      const res = await callAppTool("test_ai_model", {
+        model: modelId,
+      });
+      if (res.isError) {
+        return {
+          ok: false,
+          message: extractToolText(res) || `Model test failed for ${modelId}.`,
+        };
+      }
+      const out = res.structuredContent as ServerTestModelOutput | undefined;
+      return {
+        ok: Boolean(out?.ok),
+        latencyMs: typeof out?.latency_ms === "number" ? out.latency_ms : undefined,
+        message:
+          typeof out?.message === "string" && out.message.trim().length > 0
+            ? out.message
+            : extractToolText(res) || `Verified ${modelId}.`,
+      };
+    },
+    onResetWorkspaceOverride: async () => {
+      const res = await callAppTool("save_ai_model", {
+        scope: "workspace",
+        reset: true,
+      });
+      if (res.isError) {
+        throw new Error(extractToolText(res) || "Could not reset workspace model override.");
+      }
+      const out = res.structuredContent as ServerSaveModelOutput | undefined;
+      if (out?.preferences) {
+        applyServerPreferences(out.preferences);
+      }
+    },
+  });
 
   // Build interactive Workspace Preferences card inside settings.body (slotted into Shadow DOM)
   const prefsCard = document.createElement("section");
@@ -484,8 +626,104 @@ function bootstrap(): void {
   envPathCard.appendChild(envPathHeader);
   envPathCard.appendChild(envPathCode);
 
+  settings.body.appendChild(modelSelector.element);
   settings.body.appendChild(prefsCard);
   settings.body.appendChild(envPathCard);
+
+  // Stacked Form Modal for creating a new background task (defaultChecked: false on Run immediately)
+  const newTaskField = document.createElement("div");
+  newTaskField.className = "kit-field";
+  const newTaskLabel = document.createElement("label");
+  newTaskLabel.className = "kit-label";
+  newTaskLabel.htmlFor = "new-task-description";
+  newTaskLabel.textContent = "Task description";
+  const newTaskInput = document.createElement("input");
+  newTaskInput.id = "new-task-description";
+  newTaskInput.className = "kit-input";
+  newTaskInput.type = "text";
+  newTaskInput.placeholder = "e.g. Audit workspace notes";
+  newTaskInput.autocomplete = "off";
+  newTaskField.appendChild(newTaskLabel);
+  newTaskField.appendChild(newTaskInput);
+
+  const newTaskStepsField = document.createElement("div");
+  newTaskStepsField.className = "kit-field";
+  const newTaskStepsLabel = document.createElement("label");
+  newTaskStepsLabel.className = "kit-label";
+  newTaskStepsLabel.htmlFor = "new-task-steps";
+  newTaskStepsLabel.textContent = "Progress steps";
+  const newTaskStepsSelect = document.createElement("select");
+  newTaskStepsSelect.id = "new-task-steps";
+  newTaskStepsSelect.className = "kit-input";
+  for (const item of [
+    { value: 4, label: "Quick (4 steps)" },
+    { value: 8, label: "Standard (8 steps)" },
+    { value: 16, label: "Thorough (16 steps)" },
+  ]) {
+    const opt = document.createElement("option");
+    opt.value = String(item.value);
+    opt.textContent = item.label;
+    opt.selected = item.value === defaultJobSteps;
+    newTaskStepsSelect.appendChild(opt);
+  }
+  newTaskStepsField.appendChild(newTaskStepsLabel);
+  newTaskStepsField.appendChild(newTaskStepsSelect);
+
+  const newTaskModal = createFormModal({
+    id: "new-task-modal",
+    title: "New Task",
+    mode: "add",
+    stack: modalStack,
+    runImmediately: {
+      label: "Run immediately",
+      hint: "Start streaming logs as soon as the task is added.",
+      defaultChecked: false,
+    },
+    onOpen: () => {
+      newTaskInput.value = "";
+      newTaskStepsSelect.value = String(defaultJobSteps);
+      newTaskModal.setRunImmediatelyChecked(false);
+      newTaskModal.setError(null);
+      window.setTimeout(() => newTaskInput.focus(), 0);
+    },
+    onSubmit: ({ runImmediately }) => {
+      const nextTask = newTaskInput.value.trim();
+      if (!nextTask) {
+        throw new Error("Enter a task description.");
+      }
+      const parsedSteps = Number(newTaskStepsSelect.value);
+      if (Number.isInteger(parsedSteps) && parsedSteps >= 1 && parsedSteps <= 50) {
+        defaultJobSteps = parsedSteps;
+        stepsSelect.value = String(parsedSteps);
+      }
+      jobTaskInput.value = nextTask;
+      showToast({
+        id: "new-task-added",
+        tone: "info",
+        title: "Task added",
+        message: runImmediately
+          ? `Added "${nextTask}" and starting now.`
+          : `Added "${nextTask}". Select Start Job when ready.`,
+        actions: runImmediately
+          ? undefined
+          : [
+              {
+                label: "Start Job",
+                primary: true,
+                onClick: (dismiss) => {
+                  dismiss();
+                  void startJob();
+                },
+              },
+            ],
+      });
+      if (runImmediately) {
+        void startJob();
+      }
+    },
+  });
+  newTaskModal.body.appendChild(newTaskField);
+  newTaskModal.body.appendChild(newTaskStepsField);
 
   function renderSettingsModal(status: AuthStatusSnapshot): void {
     settings.setAuthStatus(status, () => openConfigureAppAI());
@@ -605,6 +843,75 @@ function bootstrap(): void {
     }
   }
 
+  function notifyJobTransition(snap: JobSnapshot): void {
+    const prev = lastObservedJobState.get(snap.id);
+    lastObservedJobState.set(snap.id, snap.state);
+    if (prev !== "running" || snap.state === "running") {
+      return;
+    }
+    const label = snap.kind || snap.id;
+    if (snap.state === "succeeded") {
+      const lineCount = Array.isArray(snap.logs) ? snap.logs.length : 0;
+      showToast({
+        id: `job-${snap.id}`,
+        tone: "success",
+        title: "Job completed",
+        message: `Finished "${label}" (${lineCount} log line${lineCount === 1 ? "" : "s"}).`,
+        actions: [
+          {
+            label: "View logs",
+            onClick: (dismiss) => {
+              jobLogViewer.scrollIntoView?.({ block: "nearest" });
+              dismiss();
+            },
+          },
+        ],
+      });
+    } else if (snap.state === "failed") {
+      showToast({
+        id: `job-${snap.id}`,
+        tone: "danger",
+        title: "Job failed",
+        message: snap.error?.trim() || `Background job "${label}" failed.`,
+        actions: [
+          {
+            label: "Retry",
+            primary: true,
+            onClick: (dismiss) => {
+              dismiss();
+              void startJob();
+            },
+          },
+        ],
+      });
+    } else if (snap.state === "cancelled") {
+      showToast({
+        id: `job-${snap.id}`,
+        tone: "warning",
+        title: "Job cancelled",
+        message: `Cancelled "${label}".`,
+      });
+    }
+  }
+
+  function showJobErrorToast(message: string): void {
+    showToast({
+      id: "job-error",
+      tone: "danger",
+      title: "Background job error",
+      message,
+      actions: [
+        {
+          label: "Open Settings",
+          onClick: (dismiss) => {
+            dismiss();
+            settings.open();
+          },
+        },
+      ],
+    });
+  }
+
   async function pollJobs(): Promise<void> {
     if (!connected || pollInFlight) {
       return;
@@ -618,6 +925,11 @@ function bootstrap(): void {
       }
       const listed = (listRes.structuredContent as { jobs?: JobSnapshot[] } | undefined)?.jobs;
       jobSummaries = Array.isArray(listed) ? listed : [];
+      for (const summary of jobSummaries) {
+        if (summary.id !== activeJobId) {
+          notifyJobTransition(summary);
+        }
+      }
 
       if (!activeJobId && jobSummaries.length > 0) {
         activeJobId = jobSummaries[0].id;
@@ -631,16 +943,19 @@ function bootstrap(): void {
         const snap = statusRes.structuredContent as unknown as JobSnapshot | undefined;
         if (snap && typeof snap.id === "string") {
           activeJob = snap;
+          notifyJobTransition(snap);
         }
       }
 
       renderJobs();
       ensurePolling();
     } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
       jobFeedback = {
         kind: "error",
-        message: err instanceof Error ? err.message : String(err),
+        message: msg,
       };
+      showJobErrorToast(msg);
       renderJobs();
       stopPolling();
     } finally {
@@ -674,16 +989,19 @@ function bootstrap(): void {
       if (started && typeof started.id === "string") {
         activeJobId = started.id;
         activeJob = started;
+        lastObservedJobState.set(started.id, started.state);
       }
       jobFeedback = { kind: "idle", message: "" };
       renderJobs();
       ensurePolling();
       await pollJobs();
     } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
       jobFeedback = {
         kind: "error",
-        message: err instanceof Error ? err.message : String(err),
+        message: msg,
       };
+      showJobErrorToast(msg);
       renderJobs();
     }
   }
@@ -708,10 +1026,12 @@ function bootstrap(): void {
       ensurePolling();
       await pollJobs();
     } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
       jobFeedback = {
         kind: "error",
-        message: err instanceof Error ? err.message : String(err),
+        message: msg,
       };
+      showJobErrorToast(msg);
       renderJobs();
     }
   }
@@ -725,6 +1045,9 @@ function bootstrap(): void {
   });
   btnWorkspaceSettings.addEventListener("click", () => {
     settings.open();
+  });
+  btnNewTask.addEventListener("click", () => {
+    newTaskModal.open();
   });
   btnStartJob.addEventListener("click", () => {
     void startJob();
@@ -742,8 +1065,14 @@ function bootstrap(): void {
     if ("settings" in structured && structured.settings) {
       applyServerSettings(structured.settings as ServerSettingsPayload);
     }
+    if ("preferences" in structured && structured.preferences) {
+      applyServerPreferences(structured.preferences as ServerPreferencesSnapshot);
+    }
     if ("jobs" in structured && Array.isArray(structured.jobs)) {
       jobSummaries = structured.jobs as JobSnapshot[];
+      for (const summary of jobSummaries) {
+        lastObservedJobState.set(summary.id, summary.state);
+      }
       if (!activeJobId && jobSummaries.length > 0) {
         activeJobId = jobSummaries[0].id;
       }
@@ -784,13 +1113,19 @@ function bootstrap(): void {
       if (!settingsRes.isError && settingsRes.structuredContent) {
         applyServerSettings(settingsRes.structuredContent as ServerSettingsPayload);
       }
+      const prefsRes = await callAppTool("app_get_preferences");
+      if (!prefsRes.isError && prefsRes.structuredContent) {
+        applyServerPreferences(prefsRes.structuredContent as ServerPreferencesSnapshot);
+      }
       await pollJobs();
     })
     .catch((err) => {
+      const msg = err instanceof Error ? err.message : String(err);
       jobFeedback = {
         kind: "error",
-        message: err instanceof Error ? err.message : String(err),
+        message: msg,
       };
+      showJobErrorToast(msg);
       renderJobs();
     });
 }

@@ -719,3 +719,174 @@ func TestStore_Concurrency(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+func TestScratchPathGuards(t *testing.T) {
+	t.Parallel()
+
+	dataDir := t.TempDir()
+	workspaceDir := t.TempDir()
+
+	st, err := scratch.NewStore(scratch.Options{
+		DataDir:   dataDir,
+		AppScheme: "demo",
+	})
+	if err != nil {
+		t.Fatalf("NewStore failed: %v", err)
+	}
+
+	rootFromPkg, err := scratch.RootDir(dataDir)
+	if err != nil {
+		t.Fatalf("RootDir(%q) failed: %v", dataDir, err)
+	}
+	if st.RootDir() != st.BaseDir() || st.RootDir() != rootFromPkg {
+		t.Fatalf("RootDir mismatch: store.RootDir=%q store.BaseDir=%q pkg.RootDir=%q", st.RootDir(), st.BaseDir(), rootFromPkg)
+	}
+
+	var nilStore *scratch.Store
+	if nilStore.RootDir() != "" {
+		t.Fatalf("nil Store.RootDir() = %q, want empty", nilStore.RootDir())
+	}
+	if nilStore.IsScratchPath(rootFromPkg) {
+		t.Fatal("nil Store.IsScratchPath() = true, want false")
+	}
+
+	if _, err := scratch.RootDir(""); err == nil {
+		t.Fatal("RootDir(\"\") = nil, want error")
+	}
+	if _, err := scratch.RootDir("bad\x00dir"); err == nil {
+		t.Fatal("RootDir(null) = nil, want error")
+	}
+
+	sess, err := st.NewSession()
+	if err != nil {
+		t.Fatalf("NewSession failed: %v", err)
+	}
+
+	namedSession := filepath.Join(rootFromPkg, "fkIGqt_abc123")
+	if err := os.MkdirAll(filepath.Join(namedSession, "deep", "nested"), 0o700); err != nil {
+		t.Fatalf("mkdir nested scratch dir: %v", err)
+	}
+	siblingDir := filepath.Join(dataDir, "scratch-other")
+	if err := os.MkdirAll(siblingDir, 0o700); err != nil {
+		t.Fatalf("mkdir sibling dir: %v", err)
+	}
+
+	scratchPaths := []struct {
+		name string
+		path string
+	}{
+		{name: "exact_scratch_root", path: rootFromPkg},
+		{name: "active_session_dir", path: sess.Dir},
+		{name: "named_session_subdir", path: namedSession},
+		{name: "deep_nested_path", path: filepath.Join(namedSession, "deep", "nested")},
+		{name: "nonexistent_child_inside_scratch", path: filepath.Join(rootFromPkg, "not-created-yet", "child", "leaf")},
+	}
+
+	// On macOS, /var is a symlink to /private/var; verify both spellings match.
+	if resolvedRoot, err := filepath.EvalSymlinks(rootFromPkg); err == nil && resolvedRoot != rootFromPkg {
+		scratchPaths = append(scratchPaths,
+			struct {
+				name string
+				path string
+			}{name: "resolved_symlink_root", path: resolvedRoot},
+			struct {
+				name string
+				path string
+			}{name: "resolved_symlink_nonexistent_child", path: filepath.Join(resolvedRoot, "future-session", "draft")},
+		)
+	}
+
+	for _, tc := range scratchPaths {
+		t.Run("rejects_"+tc.name, func(t *testing.T) {
+			if !st.IsScratchPath(tc.path) {
+				t.Errorf("st.IsScratchPath(%q) = false, want true", tc.path)
+			}
+			if !scratch.IsScratchPath(dataDir, tc.path) {
+				t.Errorf("scratch.IsScratchPath(%q, %q) = false, want true", dataDir, tc.path)
+			}
+			if !scratch.IsPathUnderRoot(rootFromPkg, tc.path) {
+				t.Errorf("scratch.IsPathUnderRoot(%q, %q) = false, want true", rootFromPkg, tc.path)
+			}
+			err := scratch.ValidateWorkspaceDir(dataDir, tc.path)
+			if !errors.Is(err, scratch.ErrScratchPath) {
+				t.Errorf("ValidateWorkspaceDir(%q, %q) = %v, want ErrScratchPath", dataDir, tc.path, err)
+			}
+		})
+	}
+
+	allowedPaths := []struct {
+		name string
+		path string
+	}{
+		{name: "sibling_scratch_other", path: siblingDir},
+		{name: "data_dir_parent", path: dataDir},
+		{name: "separate_workspace", path: workspaceDir},
+		{name: "nonexistent_workspace", path: filepath.Join(workspaceDir, "future-project")},
+	}
+
+	for _, tc := range allowedPaths {
+		t.Run("allows_"+tc.name, func(t *testing.T) {
+			if st.IsScratchPath(tc.path) {
+				t.Errorf("st.IsScratchPath(%q) = true, want false", tc.path)
+			}
+			if scratch.IsScratchPath(dataDir, tc.path) {
+				t.Errorf("scratch.IsScratchPath(%q, %q) = true, want false", dataDir, tc.path)
+			}
+			if scratch.IsPathUnderRoot(rootFromPkg, tc.path) {
+				t.Errorf("scratch.IsPathUnderRoot(%q, %q) = true, want false", rootFromPkg, tc.path)
+			}
+			if err := scratch.ValidateWorkspaceDir(dataDir, tc.path); err != nil {
+				t.Errorf("ValidateWorkspaceDir(%q, %q) = %v, want nil", dataDir, tc.path, err)
+			}
+		})
+	}
+
+	t.Run("rejects_invalid_inputs", func(t *testing.T) {
+		if err := scratch.ValidateWorkspaceDir(dataDir, ""); err == nil {
+			t.Error("ValidateWorkspaceDir(empty dir) = nil, want error")
+		}
+		if err := scratch.ValidateWorkspaceDir(dataDir, "bad\x00path"); err == nil {
+			t.Error("ValidateWorkspaceDir(null dir) = nil, want error")
+		}
+		if err := scratch.ValidateWorkspaceDir("", workspaceDir); err == nil {
+			t.Error("ValidateWorkspaceDir(empty dataDir) = nil, want error")
+		}
+		if scratch.IsPathUnderRoot("", workspaceDir) {
+			t.Error("IsPathUnderRoot(empty root) = true, want false")
+		}
+		if scratch.IsPathUnderRoot(rootFromPkg, "") {
+			t.Error("IsPathUnderRoot(empty dir) = true, want false")
+		}
+	})
+
+	t.Run("rejects_symlink_pointing_into_scratch", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("symlink creation requires elevated privileges on Windows")
+		}
+		linkDir := filepath.Join(workspaceDir, "link-to-scratch")
+		if err := os.Symlink(namedSession, linkDir); err != nil {
+			t.Fatalf("symlink to scratch: %v", err)
+		}
+		if !st.IsScratchPath(linkDir) {
+			t.Errorf("st.IsScratchPath(%q) = false, want true", linkDir)
+		}
+		if !st.IsScratchPath(filepath.Join(linkDir, "future-child")) {
+			t.Errorf("st.IsScratchPath(symlink child) = false, want true")
+		}
+		if err := scratch.ValidateWorkspaceDir(dataDir, linkDir); !errors.Is(err, scratch.ErrScratchPath) {
+			t.Errorf("ValidateWorkspaceDir(symlink) = %v, want ErrScratchPath", err)
+		}
+
+		// Dangling symlink targeting a not-yet-created path inside scratch.
+		danglingLink := filepath.Join(workspaceDir, "dangling-to-scratch")
+		if err := os.Symlink(filepath.Join(rootFromPkg, "uncreated-session"), danglingLink); err != nil {
+			t.Fatalf("dangling symlink to scratch: %v", err)
+		}
+		if !st.IsScratchPath(danglingLink) {
+			t.Errorf("st.IsScratchPath(dangling symlink) = false, want true")
+		}
+		if err := scratch.ValidateWorkspaceDir(dataDir, danglingLink); !errors.Is(err, scratch.ErrScratchPath) {
+			t.Errorf("ValidateWorkspaceDir(dangling symlink) = %v, want ErrScratchPath", err)
+		}
+	})
+}

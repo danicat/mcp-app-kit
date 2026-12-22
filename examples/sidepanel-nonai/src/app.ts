@@ -17,27 +17,36 @@ import {
   applySettingsPatch,
   applyTheme,
   connectAndBindTheme,
-  createInlineNoticeBanner,
+  createFilePickerDialog,
+  createResponsiveToolbar,
   createSettingsDialog,
+  createToolbarLayoutSetting,
   createWorkspaceBindControl,
+  createZone1FileActions,
   formatUnboundEnvelope,
   generateBindToken,
   getScopedSettingValue,
+  initKitTooltips,
+  isToolbarLayout,
   isWorkspaceOverridden,
   renderWorkspaceOverrideIndicator,
   resetWorkspaceOverrideKey,
   resolveEffectiveSettings,
-  showDraftRecoveryBanner,
+  showToast,
   type BindWaitBurstResult,
   type BoundWorkspacePayload,
+  type FilePickerDirectoryListing,
+  type FilePickerEntry,
   type SettingsScope,
   type ThemeMode,
+  type ToolbarLayout,
+  type ToolbarLayoutSnapshot,
   type TwoTierSettingsSnapshot,
   type WorkspaceBindControlHandle,
 } from "@danicat/mcp-app-kit-ui";
 
 const APP_NAME = "Sidepanel Example";
-const APP_VERSION = "0.2.2";
+const APP_VERSION = "0.3.0";
 const ENTRYPOINT_TOOL = "open_sidepanel";
 const RESOURCE_URI = "ui://sidepanel-nonai-example/app.html";
 const DEFAULT_SCRATCH_FILE = "notes.md";
@@ -77,11 +86,13 @@ interface WorkspacePayload extends BoundWorkspacePayload {
 interface SidepanelPrefs extends Record<string, unknown> {
   show_hidden: boolean;
   theme: "host" | ThemeMode;
+  toolbar_layout: ToolbarLayout;
 }
 
 const DEFAULT_PREFS: SidepanelPrefs = {
   show_hidden: false,
   theme: "host",
+  toolbar_layout: "wrap",
 };
 
 interface SaveScratchPayload {
@@ -102,6 +113,34 @@ interface ListFilesPayload {
   entries?: FileEntry[];
 }
 
+interface PickerEntryPayload {
+  name: string;
+  path: string;
+  kind: "directory" | "file";
+  size?: number;
+  modified_at?: string;
+}
+
+interface ListPickerDirPayload {
+  current_dir?: string;
+  parent_dir?: string;
+  root_label?: string;
+  entries?: PickerEntryPayload[];
+}
+
+interface OpenPickerFilePayload {
+  path?: string;
+  name?: string;
+  content?: string;
+  size?: number;
+}
+
+interface SavePickerFilePayload {
+  saved_path?: string;
+  name?: string;
+  size?: number;
+}
+
 interface AppState {
   workspace: string;
   relPath: string;
@@ -110,6 +149,8 @@ interface AppState {
   selectedPath: string;
   filterQuery: string;
   includeHidden: boolean;
+  boundViewMode: "files" | "editor";
+  activeDiskPath: string;
   scratchSessionId: string;
   scratchFile: string;
   scratchUri: string;
@@ -130,6 +171,8 @@ const state: AppState = {
   selectedPath: "",
   filterQuery: "",
   includeHidden: false,
+  boundViewMode: "files",
+  activeDiskPath: "",
   scratchSessionId: "",
   scratchFile: DEFAULT_SCRATCH_FILE,
   scratchUri: DEFAULT_SCRATCH_URI,
@@ -153,20 +196,11 @@ function requireEl<T extends HTMLElement>(id: string): T {
 // Shell & Zone 1, 2, 3, 4 DOM refs
 const appShellEl = requireEl<HTMLDivElement>("app-shell");
 const workspaceTitleEl = requireEl<HTMLSpanElement>("workspace-title");
+const fileActionsMountEl = requireEl<HTMLDivElement>("file-actions-mount");
 const bindControlMountEl = requireEl<HTMLDivElement>("bind-control-mount");
-const bindErrorSlotEl = requireEl<HTMLDivElement>("bind-error-slot");
-const noticeBannerMountEl = requireEl<HTMLDivElement>("notice-banner-mount");
 const refreshBtnEl = requireEl<HTMLButtonElement>("refresh-btn");
 const settingsBtnEl = requireEl<HTMLButtonElement>("settings-btn");
-
-const scratchStripEl = requireEl<HTMLDivElement>("scratch-strip");
-const scratchUriPillEl = requireEl<HTMLSpanElement>("scratch-uri-pill");
-const scratchUriTextEl = requireEl<HTMLSpanElement>("scratch-uri-text");
-const scratchStatePillEl = requireEl<HTMLSpanElement>("scratch-state-pill");
-
-const boundStripEl = requireEl<HTMLDivElement>("bound-strip");
-const filterInputEl = requireEl<HTMLInputElement>("filter-input");
-const fileCountPillEl = requireEl<HTMLSpanElement>("file-count-pill");
+const zoneStripEl = requireEl<HTMLDivElement>("zone-strip");
 
 const scratchViewEl = requireEl<HTMLElement>("scratch-view");
 const scratchFileTitleEl = requireEl<HTMLHeadingElement>("scratch-file-title");
@@ -174,6 +208,7 @@ const scratchSaveBtnEl = requireEl<HTMLButtonElement>("scratch-save-btn");
 const scratchStatusEl = requireEl<HTMLDivElement>("scratch-status");
 const scratchEditorEl = requireEl<HTMLTextAreaElement>("scratch-editor");
 const scratchStatsEl = requireEl<HTMLSpanElement>("scratch-stats");
+const scratchScopeLabelEl = requireEl<HTMLSpanElement>("scratch-scope-label");
 
 const boundViewEl = requireEl<HTMLElement>("bound-view");
 const currentPathEl = requireEl<HTMLSpanElement>("current-path");
@@ -260,7 +295,9 @@ function formatDockEnvelope(contextType: string): string {
   if (note) {
     lines.push(note);
   }
-  if (state.selectedPath) {
+  if (state.activeDiskPath && state.boundViewMode === "editor") {
+    lines.push(`File: ${state.activeDiskPath}`);
+  } else if (state.selectedPath) {
     lines.push(`File: ${state.selectedPath}`);
   } else if (state.relPath && state.relPath !== ".") {
     lines.push(`File: ${state.relPath}`);
@@ -337,6 +374,295 @@ function createEntryIcon(isDir: boolean): SVGSVGElement {
   return svg;
 }
 
+// Zone 2: Responsive Toolbar (Wrap | Scroll)
+const scratchUriPillEl = document.createElement("span");
+scratchUriPillEl.id = "scratch-uri-pill";
+scratchUriPillEl.className = "kit-pill kit-pill-neutral sp-uri-pill";
+scratchUriPillEl.setAttribute("data-kit-tooltip", "Active note location");
+const scratchUriTextEl = document.createElement("span");
+scratchUriTextEl.id = "scratch-uri-text";
+scratchUriTextEl.className = "sp-uri-text";
+scratchUriTextEl.textContent = DEFAULT_SCRATCH_URI;
+scratchUriPillEl.appendChild(scratchUriTextEl);
+
+const scratchStatePillEl = document.createElement("span");
+scratchStatePillEl.id = "scratch-state-pill";
+scratchStatePillEl.className = "kit-pill kit-pill-success";
+scratchStatePillEl.textContent = "Scratchpad";
+
+const toolbarOpenBtnEl = document.createElement("button");
+toolbarOpenBtnEl.id = "toolbar-open-btn";
+toolbarOpenBtnEl.type = "button";
+toolbarOpenBtnEl.className = "kit-btn sp-toolbar-btn";
+toolbarOpenBtnEl.textContent = "Open File";
+
+const toolbarSaveAsBtnEl = document.createElement("button");
+toolbarSaveAsBtnEl.id = "toolbar-save-as-btn";
+toolbarSaveAsBtnEl.type = "button";
+toolbarSaveAsBtnEl.className = "kit-btn sp-toolbar-btn";
+toolbarSaveAsBtnEl.textContent = "Save As";
+
+const filterInputEl = document.createElement("input");
+filterInputEl.id = "filter-input";
+filterInputEl.type = "search";
+filterInputEl.className = "kit-input sp-strip-input";
+filterInputEl.placeholder = "Filter files...";
+filterInputEl.setAttribute("aria-label", "Filter files");
+filterInputEl.hidden = true;
+
+const fileCountPillEl = document.createElement("span");
+fileCountPillEl.id = "file-count-pill";
+fileCountPillEl.className = "kit-pill kit-pill-success";
+fileCountPillEl.textContent = "0 items";
+fileCountPillEl.hidden = true;
+
+const toolbarFilesBtnEl = document.createElement("button");
+toolbarFilesBtnEl.id = "toolbar-files-btn";
+toolbarFilesBtnEl.type = "button";
+toolbarFilesBtnEl.className = "kit-btn sp-toolbar-btn";
+toolbarFilesBtnEl.textContent = "Files";
+toolbarFilesBtnEl.setAttribute("aria-pressed", "true");
+toolbarFilesBtnEl.hidden = true;
+
+const toolbarEditorBtnEl = document.createElement("button");
+toolbarEditorBtnEl.id = "toolbar-editor-btn";
+toolbarEditorBtnEl.type = "button";
+toolbarEditorBtnEl.className = "kit-btn sp-toolbar-btn";
+toolbarEditorBtnEl.textContent = "Editor";
+toolbarEditorBtnEl.setAttribute("aria-pressed", "false");
+toolbarEditorBtnEl.hidden = true;
+
+const contextToolbar = createResponsiveToolbar({
+  layout: "wrap",
+  ariaLabel: "Context toolbar",
+  children: [
+    scratchUriPillEl,
+    scratchStatePillEl,
+    filterInputEl,
+    fileCountPillEl,
+    toolbarFilesBtnEl,
+    toolbarEditorBtnEl,
+    toolbarOpenBtnEl,
+    toolbarSaveAsBtnEl,
+  ],
+});
+zoneStripEl.appendChild(contextToolbar.element);
+
+// Server-backed File Picker Dialog (Open & Save As, zero <a download>, zero mock listings)
+async function listPickerDirectoryFromServer(
+  dirPath: string | null,
+): Promise<FilePickerDirectoryListing> {
+  if (!inHostIframe) {
+    throw new Error(
+      "Connect to an MCP host to browse local files under $HOME or your active workspace.",
+    );
+  }
+  const res = await app.callServerTool({
+    name: "list_picker_dir",
+    arguments: {
+      workspace: state.workspace,
+      dir: dirPath ?? "",
+      include_hidden: state.includeHidden,
+    },
+  });
+  if (res.isError) {
+    throw new Error(extractToolText(res.content) || "Could not list directory.");
+  }
+  const sc = res.structuredContent as ListPickerDirPayload | undefined;
+  if (!sc || typeof sc.current_dir !== "string") {
+    throw new Error("Server returned an invalid directory listing.");
+  }
+  const entries: FilePickerEntry[] = Array.isArray(sc.entries)
+    ? sc.entries.map((entry) => ({
+        name: entry.name,
+        path: entry.path,
+        kind: entry.kind === "directory" ? "directory" : "file",
+        size: entry.size,
+        modifiedAt: entry.modified_at,
+      }))
+    : [];
+  return {
+    currentDir: sc.current_dir,
+    parentDir: sc.parent_dir || null,
+    rootLabel: sc.root_label,
+    entries,
+  };
+}
+
+const filePicker = createFilePickerDialog({
+  workspaceBound: false,
+  defaultFileName: DEFAULT_SCRATCH_FILE,
+  mountParent: document.body,
+  listDirectory: listPickerDirectoryFromServer,
+  onConfirm: async (targetPath, meta) => {
+    if (!inHostIframe) {
+      throw new Error(
+        "Connect to an MCP host to open or save files on disk.",
+      );
+    }
+
+    if (meta.mode === "open") {
+      const res = await app.callServerTool({
+        name: "open_picker_file",
+        arguments: {
+          workspace: state.workspace,
+          path: targetPath,
+        },
+      });
+      if (res.isError) {
+        const errMsg = extractToolText(res.content) || "Could not open file.";
+        showToast({ tone: "danger", title: "Open failed", message: errMsg });
+        throw new Error(errMsg);
+      }
+      const sc = res.structuredContent as OpenPickerFilePayload | undefined;
+      const openedPath = sc?.path || targetPath;
+      const openedName = sc?.name || basenameOfPath(openedPath);
+      scratchEditorEl.value = typeof sc?.content === "string" ? sc.content : "";
+      state.activeDiskPath = openedPath;
+      state.scratchFile = openedName;
+      state.scratchDirty = false;
+      if (state.workspace) {
+        state.boundViewMode = "editor";
+      }
+      setScratchStatus("success", `Opened ${openedPath}`);
+      showToast({
+        tone: "success",
+        title: "File opened",
+        message: openedPath,
+      });
+      render();
+      return { message: `Opened ${openedPath}` };
+    }
+
+    const res = await app.callServerTool({
+      name: "save_picker_file",
+      arguments: {
+        workspace: state.workspace,
+        path: targetPath,
+        content: scratchEditorEl.value,
+      },
+    });
+    if (res.isError) {
+      const errMsg = extractToolText(res.content) || "Could not save file.";
+      showToast({ tone: "danger", title: "Save failed", message: errMsg });
+      throw new Error(errMsg);
+    }
+    const sc = res.structuredContent as SavePickerFilePayload | undefined;
+    const savedPath = sc?.saved_path || targetPath;
+    const savedName = sc?.name || basenameOfPath(savedPath);
+    state.activeDiskPath = savedPath;
+    state.scratchFile = savedName;
+    state.scratchDirty = false;
+    setScratchStatus("success", `Saved ${savedPath}`);
+    showToast({
+      tone: "success",
+      title: "File saved",
+      message: savedPath,
+    });
+    if (state.workspace) {
+      void loadDirectory(state.relPath);
+    }
+    render();
+    return { savedPath, message: "Saved atomically to disk." };
+  },
+});
+
+function handleNewDocument(): void {
+  state.activeDiskPath = "";
+  state.scratchFile = DEFAULT_SCRATCH_FILE;
+  scratchEditorEl.value = "";
+  state.scratchDirty = true;
+  if (state.workspace) {
+    state.boundViewMode = "editor";
+  }
+  setScratchStatus("info", "Started a new blank note.");
+  showToast({
+    tone: "info",
+    title: "New note",
+    message: "Started a blank note ready to edit or save.",
+  });
+  render();
+  scratchEditorEl.focus();
+}
+
+function handleOpenPicker(): void {
+  void filePicker.open({
+    mode: "open",
+    title: "Open File",
+  });
+}
+
+function handleSaveAsPicker(): void {
+  void filePicker.open({
+    mode: "save",
+    title: "Save As",
+    defaultFileName: state.scratchFile || DEFAULT_SCRATCH_FILE,
+  });
+}
+
+async function saveActiveDiskFile(): Promise<void> {
+  if (!state.activeDiskPath || state.scratchSaving) return;
+  if (!inHostIframe) {
+    const errMsg = "Connect to an MCP host to save files to disk.";
+    setScratchStatus("error", errMsg);
+    showToast({ tone: "danger", title: "Save failed", message: errMsg });
+    return;
+  }
+
+  state.scratchSaving = true;
+  render();
+  try {
+    const res = await app.callServerTool({
+      name: "save_picker_file",
+      arguments: {
+        workspace: state.workspace,
+        path: state.activeDiskPath,
+        content: scratchEditorEl.value,
+      },
+    });
+    if (res.isError) {
+      const errMsg = extractToolText(res.content) || "Could not save file.";
+      setScratchStatus("error", errMsg);
+      showToast({ tone: "danger", title: "Save failed", message: errMsg });
+      return;
+    }
+    const sc = res.structuredContent as SavePickerFilePayload | undefined;
+    const savedPath = sc?.saved_path || state.activeDiskPath;
+    state.activeDiskPath = savedPath;
+    state.scratchDirty = false;
+    setScratchStatus("success", `Saved ${savedPath}`);
+    showToast({
+      tone: "success",
+      title: "File saved",
+      message: savedPath,
+    });
+  } catch (err) {
+    const errMsg = err instanceof Error ? err.message : "Could not save file.";
+    setScratchStatus("error", errMsg);
+    showToast({ tone: "danger", title: "Save failed", message: errMsg });
+  } finally {
+    state.scratchSaving = false;
+    render();
+  }
+}
+
+function handleZone1Save(): void {
+  if (state.activeDiskPath) {
+    void saveActiveDiskFile();
+    return;
+  }
+  handleSaveAsPicker();
+}
+
+// Zone 1 File Actions group (New · Open · Save) with shortcuts and managed tooltips
+const fileActions = createZone1FileActions({
+  onNew: handleNewDocument,
+  onOpen: handleOpenPicker,
+  onSave: handleZone1Save,
+  shortcuts: true,
+});
+fileActionsMountEl.appendChild(fileActions.element);
+
 // App-only wait tool bridge for Zone 1 Bind to Workspace handshake
 async function callWaitBindTool(
   params: { bind_token: string; timeout_ms: number },
@@ -374,7 +700,7 @@ async function callWaitBindTool(
   return { status: "pending" };
 }
 
-// Zone 1 VS Code-style non-mandatory Workspace Bind Control (v0.2.1 with bind rejection)
+// Zone 1 Workspace Bind Control using its built-in auto-mounted Zone 1 notice slot
 const bindControl: WorkspaceBindControlHandle<WorkspacePayload> =
   createWorkspaceBindControl<WorkspacePayload>({
     appName: APP_NAME,
@@ -383,7 +709,6 @@ const bindControl: WorkspaceBindControlHandle<WorkspacePayload> =
     unboundMode: "scratch-resource",
     lockTarget: appShellEl,
     overlayParent: document.body,
-    errorContainer: bindErrorSlotEl,
     allowRebind: true,
     generateToken: () => generateBindToken(),
     sendMessage: async (text) =>
@@ -520,6 +845,32 @@ themeField.appendChild(themeOverrideSlot);
 displayCard.appendChild(themeField);
 settingsDialog.body.appendChild(displayCard);
 
+function buildToolbarLayoutSnapshot(): ToolbarLayoutSnapshot {
+  const globalVal = state.prefs.global.toolbar_layout;
+  const workspaceVal = state.prefs.workspace.toolbar_layout;
+  return {
+    globalLayout: isToolbarLayout(globalVal) ? globalVal : undefined,
+    workspaceLayout: isToolbarLayout(workspaceVal) ? workspaceVal : undefined,
+    workspaceBound: state.prefs.workspaceBound,
+    workspaceOverridden: isWorkspaceOverridden(state.prefs, "toolbar_layout"),
+    defaultLayout: "wrap",
+  };
+}
+
+// Built-in Appearance setting: Tool bar layout (Wrap | Scroll), two-tier General / This Workspace
+const toolbarLayoutSetting = createToolbarLayoutSetting({
+  defaultLayout: "wrap",
+  scope: settingsDialog.getScope(),
+  snapshot: buildToolbarLayoutSnapshot(),
+  onChange: (layout, scope) => {
+    void savePreferencePatch(scope, { toolbar_layout: layout });
+  },
+  onResetWorkspaceOverride: () => {
+    void resetPreferenceKey("toolbar_layout");
+  },
+});
+settingsDialog.body.appendChild(toolbarLayoutSetting.element);
+
 function applyEffectivePrefs(): void {
   const eff = state.prefs.effective;
   state.includeHidden = Boolean(eff.show_hidden);
@@ -528,6 +879,10 @@ function applyEffectivePrefs(): void {
   if (state.themeOverride !== "host") {
     applyTheme(state.themeOverride);
   }
+  const nextLayout: ToolbarLayout = isToolbarLayout(eff.toolbar_layout)
+    ? eff.toolbar_layout
+    : "wrap";
+  contextToolbar.setLayout(nextLayout);
 }
 
 function syncSettingsPrefsUI(): void {
@@ -558,6 +913,9 @@ function syncSettingsPrefsUI(): void {
       },
     ),
   );
+
+  toolbarLayoutSetting.setScope(scope);
+  toolbarLayoutSetting.setSnapshot(buildToolbarLayoutSnapshot());
 }
 
 async function savePreferencePatch(
@@ -577,11 +935,21 @@ async function savePreferencePatch(
           patch,
         },
       });
-      if (!res.isError && res.structuredContent) {
+      if (res.isError) {
+        showToast({
+          tone: "danger",
+          title: "Settings error",
+          message: extractToolText(res.content) || "Could not persist settings.",
+        });
+      } else if (res.structuredContent) {
         hydratePrefsFromServer(res.structuredContent as Record<string, unknown>);
       }
-    } catch {
-      // Keep local preview state when host tool call is unavailable.
+    } catch (err) {
+      showToast({
+        tone: "danger",
+        title: "Settings error",
+        message: err instanceof Error ? err.message : "Could not persist settings.",
+      });
     }
   }
   if (state.workspace && "show_hidden" in patch) {
@@ -603,11 +971,21 @@ async function resetPreferenceKey(key: keyof SidepanelPrefs & string): Promise<v
           key,
         },
       });
-      if (!res.isError && res.structuredContent) {
+      if (res.isError) {
+        showToast({
+          tone: "danger",
+          title: "Settings error",
+          message: extractToolText(res.content) || "Could not reset workspace setting.",
+        });
+      } else if (res.structuredContent) {
         hydratePrefsFromServer(res.structuredContent as Record<string, unknown>);
       }
-    } catch {
-      // Keep local preview state when host tool call is unavailable.
+    } catch (err) {
+      showToast({
+        tone: "danger",
+        title: "Settings error",
+        message: err instanceof Error ? err.message : "Could not reset workspace setting.",
+      });
     }
   }
   if (state.workspace && key === "show_hidden") {
@@ -631,21 +1009,33 @@ function hydratePrefsFromServer(raw: Record<string, unknown>): void {
 // Render UI
 function render(): void {
   const isBound = Boolean(state.workspace);
+  const showEditor = !isBound || state.boundViewMode === "editor";
 
   refreshBtnEl.hidden = !isBound;
-  scratchStripEl.hidden = isBound;
-  boundStripEl.hidden = !isBound;
-  scratchViewEl.hidden = isBound;
-  boundViewEl.hidden = !isBound;
+
+  scratchUriPillEl.hidden = isBound && !showEditor;
+  scratchStatePillEl.hidden = isBound && !showEditor;
+  filterInputEl.hidden = !isBound || showEditor;
+  fileCountPillEl.hidden = !isBound || showEditor;
+  toolbarFilesBtnEl.hidden = !isBound;
+  toolbarEditorBtnEl.hidden = !isBound;
+  toolbarFilesBtnEl.setAttribute("aria-pressed", String(!showEditor));
+  toolbarEditorBtnEl.setAttribute("aria-pressed", String(showEditor));
+
+  scratchViewEl.hidden = !showEditor;
+  boundViewEl.hidden = showEditor;
 
   dockAttachBtnEl.disabled = !state.canUpdateContext;
   dockSendBtnEl.disabled = !state.canSendMessage;
 
-  if (!isBound) {
-    workspaceTitleEl.textContent = APP_NAME;
+  if (showEditor) {
+    const activeLocation = state.activeDiskPath || state.scratchUri;
     scratchFileTitleEl.textContent = state.scratchFile;
-    scratchUriTextEl.textContent = state.scratchUri;
-    scratchUriPillEl.title = state.scratchUri;
+    scratchUriTextEl.textContent = activeLocation;
+    scratchUriPillEl.setAttribute("data-kit-tooltip", activeLocation);
+    scratchScopeLabelEl.textContent = state.activeDiskPath
+      ? state.activeDiskPath
+      : "Isolated session scratchpad";
 
     if (state.scratchSaving) {
       scratchStatePillEl.textContent = "Saving...";
@@ -656,19 +1046,23 @@ function render(): void {
       scratchStatePillEl.className = "kit-pill kit-pill-warning";
       scratchSaveBtnEl.disabled = false;
     } else {
-      scratchStatePillEl.textContent = "Scratchpad";
+      scratchStatePillEl.textContent = state.activeDiskPath ? "Saved" : "Scratchpad";
       scratchStatePillEl.className = "kit-pill kit-pill-success";
       scratchSaveBtnEl.disabled = false;
     }
 
     updateScratchStats();
-    dockTargetEl.textContent = state.scratchUri;
+  }
+
+  if (!isBound) {
+    workspaceTitleEl.textContent = APP_NAME;
+    dockTargetEl.textContent = state.activeDiskPath || state.scratchUri;
 
     settingsWsPillEl.textContent = "Scratchpad";
     settingsWsPillEl.className = "kit-pill kit-pill-success";
     settingsWsDetailEl.textContent =
       "Editing an isolated session scratchpad. Bind to a workspace anytime to browse repository files.";
-    settingsWsPathEl.textContent = state.scratchUri;
+    settingsWsPathEl.textContent = state.activeDiskPath || state.scratchUri;
     settingsBindBtnEl.textContent = "Bind to Workspace";
     settingsBindBtnEl.disabled = !state.canSendMessage;
     settingsDisconnectBtnEl.hidden = true;
@@ -728,11 +1122,14 @@ function render(): void {
 
   emptyStateEl.hidden = visible.length > 0;
 
-  dockTargetEl.textContent = state.selectedPath
-    ? state.selectedPath
-    : state.relPath === "."
-      ? "Workspace root"
-      : state.relPath;
+  dockTargetEl.textContent =
+    showEditor && state.activeDiskPath
+      ? state.activeDiskPath
+      : state.selectedPath
+        ? state.selectedPath
+        : state.relPath === "."
+          ? "Workspace root"
+          : state.relPath;
 
   const isLinked = state.worktree.kind === "linked";
   settingsWsPillEl.textContent = isLinked ? "Linked worktree" : "Connected";
@@ -759,6 +1156,7 @@ function applyBoundPayload(payload: WorkspacePayload): void {
   state.worktree = payload.worktree ?? { kind: "none" };
   state.relPath = ".";
   state.selectedPath = payload.target ?? "";
+  state.boundViewMode = "files";
 
   const repoName = state.worktree.repo_name || basenameOfPath(state.workspace);
   bindControl.setState({
@@ -768,6 +1166,7 @@ function applyBoundPayload(payload: WorkspacePayload): void {
     branch: state.worktree.branch,
     isLinkedWorktree: state.worktree.kind === "linked",
   });
+  filePicker.setWorkspaceBound(true, repoName);
   settingsDialog.setWorkspaceBound(true, repoName);
   state.prefs = resolveEffectiveSettings(
     DEFAULT_PREFS,
@@ -804,6 +1203,8 @@ function applyScratchPayload(payload: WorkspacePayload): void {
   state.relPath = ".";
   state.entries = [];
   state.selectedPath = "";
+  state.boundViewMode = "files";
+  state.activeDiskPath = "";
   state.scratchSessionId = payload.scratch_session_id ?? "";
   state.scratchFile = payload.scratch_file || DEFAULT_SCRATCH_FILE;
   state.scratchUri = payload.scratch_uri || DEFAULT_SCRATCH_URI;
@@ -814,6 +1215,7 @@ function applyScratchPayload(payload: WorkspacePayload): void {
   setScratchStatus("", "");
   setStageError("");
   bindControl.setState({ bound: false });
+  filePicker.setWorkspaceBound(false);
   settingsDialog.setWorkspaceBound(false);
   state.prefs = resolveEffectiveSettings(
     DEFAULT_PREFS,
@@ -851,12 +1253,21 @@ async function saveScratch(): Promise<void> {
   if (state.scratchSaving) return;
   setScratchStatus("", "");
 
+  if (state.activeDiskPath) {
+    await saveActiveDiskFile();
+    return;
+  }
+
   if (!state.scratchSessionId) {
     state.scratchDirty = false;
-    setScratchStatus(
-      "info",
-      "Updated local preview buffer. Open via an MCP host to persist to an isolated scratch resource.",
-    );
+    const msg =
+      "Updated local preview buffer. Open via an MCP host to persist to an isolated scratch resource.";
+    setScratchStatus("info", msg);
+    showToast({
+      tone: "info",
+      title: "Preview buffer updated",
+      message: msg,
+    });
     render();
     return;
   }
@@ -873,10 +1284,9 @@ async function saveScratch(): Promise<void> {
       },
     });
     if (res.isError) {
-      setScratchStatus(
-        "error",
-        extractToolText(res.content) || "Could not save scratchpad file.",
-      );
+      const errMsg = extractToolText(res.content) || "Could not save scratchpad file.";
+      setScratchStatus("error", errMsg);
+      showToast({ tone: "danger", title: "Save failed", message: errMsg });
       return;
     }
     const sc = res.structuredContent as SaveScratchPayload | undefined;
@@ -884,11 +1294,16 @@ async function saveScratch(): Promise<void> {
     state.scratchUri = savedUri;
     state.scratchDirty = false;
     setScratchStatus("success", `Saved ${savedUri}`);
+    showToast({
+      tone: "success",
+      title: "Scratchpad saved",
+      message: savedUri,
+    });
   } catch (err) {
-    setScratchStatus(
-      "error",
-      err instanceof Error ? err.message : "Could not save scratchpad file.",
-    );
+    const errMsg =
+      err instanceof Error ? err.message : "Could not save scratchpad file.";
+    setScratchStatus("error", errMsg);
+    showToast({ tone: "danger", title: "Save failed", message: errMsg });
   } finally {
     state.scratchSaving = false;
     render();
@@ -908,7 +1323,9 @@ async function loadDirectory(relPath: string): Promise<void> {
       },
     });
     if (res.isError) {
-      setStageError(extractToolText(res.content) || "Could not list workspace directory.");
+      const errMsg = extractToolText(res.content) || "Could not list workspace directory.";
+      setStageError(errMsg);
+      showToast({ tone: "danger", title: "Directory error", message: errMsg });
       return;
     }
     const sc = res.structuredContent as ListFilesPayload | undefined;
@@ -922,26 +1339,59 @@ async function loadDirectory(relPath: string): Promise<void> {
       render();
     }
   } catch (err) {
-    setStageError(err instanceof Error ? err.message : String(err));
+    const errMsg = err instanceof Error ? err.message : String(err);
+    setStageError(errMsg);
+    showToast({ tone: "danger", title: "Directory error", message: errMsg });
   }
 }
 
-// Scratchpad interactions
+// Toolbar & Scratchpad interactions
+toolbarOpenBtnEl.addEventListener("click", handleOpenPicker);
+toolbarSaveAsBtnEl.addEventListener("click", handleSaveAsPicker);
+toolbarFilesBtnEl.addEventListener("click", () => {
+  state.boundViewMode = "files";
+  render();
+});
+toolbarEditorBtnEl.addEventListener("click", () => {
+  state.boundViewMode = "editor";
+  render();
+});
+
 scratchEditorEl.addEventListener("input", () => {
   state.scratchDirty = true;
   setScratchStatus("", "");
   render();
 });
 
-scratchEditorEl.addEventListener("keydown", (event) => {
-  if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "s") {
-    event.preventDefault();
-    void saveScratch();
-  }
-});
-
 scratchSaveBtnEl.addEventListener("click", () => {
   void saveScratch();
+});
+
+// Keyboard shortcuts for Zone 1 file actions (⌘N / ⌘O / ⌘S)
+window.addEventListener("keydown", (event) => {
+  if (!(event.metaKey || event.ctrlKey) || event.altKey) {
+    return;
+  }
+  if (settingsDialog.dialog.open || filePicker.isOpen()) {
+    return;
+  }
+  const key = event.key.toLowerCase();
+  if (key === "n") {
+    event.preventDefault();
+    handleNewDocument();
+  } else if (key === "o") {
+    event.preventDefault();
+    handleOpenPicker();
+  } else if (key === "s") {
+    event.preventDefault();
+    if (event.shiftKey) {
+      handleSaveAsPicker();
+    } else if (state.activeDiskPath) {
+      void saveActiveDiskFile();
+    } else {
+      void saveScratch();
+    }
+  }
 });
 
 // Workspace browser interactions
@@ -977,7 +1427,9 @@ dockAttachBtnEl.addEventListener("click", async () => {
         : "Attached scratchpad resource to model context.",
     );
   } catch (err) {
-    setDockFeedback("error", err instanceof Error ? err.message : "Could not attach context.");
+    const errMsg = err instanceof Error ? err.message : "Could not attach context.";
+    setDockFeedback("error", errMsg);
+    showToast({ tone: "danger", title: "Context attach failed", message: errMsg });
   }
 });
 
@@ -999,7 +1451,9 @@ dockSendBtnEl.addEventListener("click", async () => {
       state.workspace ? "Sent selection to chat." : "Sent scratchpad reference to chat.",
     );
   } catch (err) {
-    setDockFeedback("error", err instanceof Error ? err.message : "Could not send message.");
+    const errMsg = err instanceof Error ? err.message : "Could not send message.";
+    setDockFeedback("error", errMsg);
+    showToast({ tone: "danger", title: "Send failed", message: errMsg });
   }
 });
 
@@ -1033,10 +1487,12 @@ settingsDisconnectBtnEl.addEventListener("click", () => {
   state.entries = [];
   state.selectedPath = "";
   state.filterQuery = "";
+  state.boundViewMode = "files";
   filterInputEl.value = "";
   setDockFeedback("", "");
   setStageError("");
   bindControl.setState({ bound: false });
+  filePicker.setWorkspaceBound(false);
   settingsDialog.setWorkspaceBound(false);
   state.prefs = resolveEffectiveSettings(
     DEFAULT_PREFS,
@@ -1048,9 +1504,6 @@ settingsDisconnectBtnEl.addEventListener("click", () => {
   settingsDialog.close();
   render();
 });
-
-const noticeBanner = createInlineNoticeBanner();
-noticeBannerMountEl.appendChild(noticeBanner.element);
 
 // Expose demo hooks for deterministic real-Chromium visual QA state capture
 (
@@ -1068,8 +1521,7 @@ noticeBannerMountEl.appendChild(noticeBanner.element);
     bindControl.failBind(reason);
   },
   simulateDraftRecoveryBanner: () => {
-    showDraftRecoveryBanner(
-      noticeBanner,
+    bindControl.showDraftRecovery(
       {
         name: "notes.md",
         scope: state.workspace ? "workspace" : "unbound",
@@ -1078,6 +1530,11 @@ noticeBannerMountEl.appendChild(noticeBanner.element);
       {
         onOpen: () => {
           setScratchStatus("info", "Recovered unsaved draft (notes.md).");
+          showToast({
+            tone: "success",
+            title: "Draft recovered",
+            message: "Restored unsaved draft notes.md.",
+          });
         },
         onDismiss: () => {
           setScratchStatus("", "");
@@ -1087,13 +1544,15 @@ noticeBannerMountEl.appendChild(noticeBanner.element);
   },
   simulateWorkspaceOverrideSettings: () => {
     state.workspace = "/workspace/demo-repo";
+    filePicker.setWorkspaceBound(true, "demo-repo");
     settingsDialog.setWorkspaceBound(true, "demo-repo");
     state.prefs = resolveEffectiveSettings(
       DEFAULT_PREFS,
-      { theme: "dark", show_hidden: false },
-      { show_hidden: true },
+      { theme: "dark", show_hidden: false, toolbar_layout: "wrap" },
+      { show_hidden: true, toolbar_layout: "scroll" },
       { workspaceBound: true },
     );
+    applyEffectivePrefs();
     settingsDialog.setScope("workspace");
     syncSettingsPrefsUI();
     settingsDialog.open();
@@ -1102,6 +1561,8 @@ noticeBannerMountEl.appendChild(noticeBanner.element);
 
 // Boot & host handshake via @danicat/mcp-app-kit-ui connectAndBindTheme + ext-apps App
 async function init(): Promise<void> {
+  initKitTooltips();
+  applyEffectivePrefs();
   syncSettingsPrefsUI();
   render();
 
