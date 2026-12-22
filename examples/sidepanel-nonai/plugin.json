@@ -1,6 +1,6 @@
 {
   "name": "sidepanel-nonai-example",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "description": "Runnable Non-AI Side Panel MCP App example with workspace file browsing, linked Git worktree detection, Connect Workspace handshake, and Agent Dock.",
   "repository": "https://github.com/danicat/mcp-app-kit"
 }

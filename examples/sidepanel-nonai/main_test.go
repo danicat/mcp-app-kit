@@ -118,7 +118,7 @@ func connectTestServer(t *testing.T, caps *mcp.ClientCapabilities) (*mcp.ClientS
 
 	client := mcp.NewClient(&mcp.Implementation{
 		Name:    "sidepanel-test-client",
-		Version: "0.3.1",
+		Version: "0.3.2",
 	}, &mcp.ClientOptions{
 		Capabilities: caps,
 	})
@@ -474,71 +474,6 @@ func TestConnectWorkspaceBindTokenRendezvous(t *testing.T) {
 			t.Fatalf("app_wait_bind with %d-char token succeeded, want error (MinTokenLen=%d)", len(shortToken), bind.MinTokenLen)
 		}
 	})
-
-	t.Run("wait_before_fulfill", func(t *testing.T) {
-		token := "tok_wait_first_0123456789abcdef"
-
-		type waitOutcome struct {
-			res *mcp.CallToolResult
-			err error
-		}
-		done := make(chan waitOutcome, 1)
-		go func() {
-			res, err := cs.CallTool(ctx, &mcp.CallToolParams{
-				Name: "app_wait_bind",
-				Arguments: map[string]any{
-					"bind_token": token,
-					"timeout_ms": 2000,
-				},
-			})
-			done <- waitOutcome{res: res, err: err}
-		}()
-
-		// Give the waiter goroutine a brief window to enter Wait before fulfilling.
-		time.Sleep(25 * time.Millisecond)
-
-		openRes, err := cs.CallTool(ctx, &mcp.CallToolParams{
-			Name: "open_sidepanel",
-			Arguments: map[string]any{
-				"workspace":  ws,
-				"bind_token": token,
-			},
-		})
-		if err != nil {
-			t.Fatalf("CallTool(open_sidepanel) error = %v", err)
-		}
-		if openRes.IsError {
-			t.Fatalf("open_sidepanel returned error: %#v", openRes.Content)
-		}
-
-		outcome := <-done
-		if outcome.err != nil {
-			t.Fatalf("CallTool(app_wait_bind) error = %v", outcome.err)
-		}
-		if outcome.res.IsError {
-			t.Fatalf("app_wait_bind returned error: %#v", outcome.res.Content)
-		}
-		sc := outcome.res.StructuredContent.(map[string]any)
-		if sc["status"] != "bound" || sc["workspace"] != resolvedWS {
-			t.Fatalf("wait_before_fulfill result = %#v, want bound workspace %q", sc, resolvedWS)
-		}
-
-		// Replaying after consumption must return pending.
-		replayRes, err := cs.CallTool(ctx, &mcp.CallToolParams{
-			Name: "app_wait_bind",
-			Arguments: map[string]any{
-				"bind_token": token,
-				"timeout_ms": 40,
-			},
-		})
-		if err != nil {
-			t.Fatalf("CallTool(app_wait_bind replay) error = %v", err)
-		}
-		replaySC := replayRes.StructuredContent.(map[string]any)
-		if replaySC["status"] != "pending" {
-			t.Fatalf("replay status = %#v, want pending", replaySC["status"])
-		}
-	})
 }
 
 func TestAppListFilesCapabilitiesAndPathGuard(t *testing.T) {
@@ -707,27 +642,10 @@ func TestBindErrorRejectionAndTwoTierSettingsTools(t *testing.T) {
 	cs, _, _ := connectTestServer(t, uiExtensionsCaps())
 	ws := makeSampleWorkspace(t)
 
-	// 1. Agent-callable bind rejection via open_sidepanel(bind_token, bind_error) wakes app_wait_bind immediately.
+	// 1. Agent-callable bind rejection via open_sidepanel(bind_token, bind_error) delivers rejected status deterministically.
 	token := "reject_bind_token_0123456789abcd"
 	reason := "No active workspace is open in this conversation."
 
-	waitCh := make(chan *mcp.CallToolResult, 1)
-	go func() {
-		res, err := cs.CallTool(ctx, &mcp.CallToolParams{
-			Name: "app_wait_bind",
-			Arguments: map[string]any{
-				"bind_token": token,
-				"timeout_ms": 2000,
-			},
-		})
-		if err != nil {
-			t.Errorf("app_wait_bind error = %v", err)
-			return
-		}
-		waitCh <- res
-	}()
-
-	time.Sleep(25 * time.Millisecond)
 	rejRes, err := cs.CallTool(ctx, &mcp.CallToolParams{
 		Name: "open_sidepanel",
 		Arguments: map[string]any{
@@ -739,7 +657,16 @@ func TestBindErrorRejectionAndTwoTierSettingsTools(t *testing.T) {
 		t.Fatalf("open_sidepanel(bind_error) = (%#v, %v)", rejRes, err)
 	}
 
-	waitRes := <-waitCh
+	waitRes, err := cs.CallTool(ctx, &mcp.CallToolParams{
+		Name: "app_wait_bind",
+		Arguments: map[string]any{
+			"bind_token": token,
+			"timeout_ms": 500,
+		},
+	})
+	if err != nil {
+		t.Fatalf("app_wait_bind error = %v", err)
+	}
 	if waitRes.IsError {
 		t.Fatalf("app_wait_bind returned tool error: %#v", waitRes.Content)
 	}

@@ -121,12 +121,6 @@ jobs:
           npx --no-install tsc --noEmit
           npx --no-install tsc -p tsconfig.test.json --noEmit
 
-          # Install Playwright's lightweight ffmpeg binary into the real OS user
-          # cache BEFORE isolating HOME so real-Chromium video recording tests
-          # also verify automatic ms-playwright/ffmpeg cache discovery under
-          # isolated HOME with PLAYWRIGHT_BROWSERS_PATH unset on Linux and Windows.
-          npx --no-install playwright-core install ffmpeg
-
           CLEAN_HOME="${RUNNER_TEMP}/clean-home-ui"
           rm -rf "$CLEAN_HOME"
           mkdir -p "$CLEAN_HOME/.config" "$CLEAN_HOME/.cache" "$CLEAN_HOME/AppData/Local" "$CLEAN_HOME/AppData/Roaming"
@@ -166,7 +160,7 @@ jobs:
 
           node --test distribution/bin/launch.test.mjs
 
-      - name: Build runnable examples
+      - name: Build and static-audit runnable examples
         shell: bash
         run: |
           set -euo pipefail
@@ -178,40 +172,18 @@ jobs:
               npm ci
               npm run build
             )
+            node distribution/scripts/sync-launcher.mjs --check "${example_dir}/bin/launch.mjs"
           done
-
-      - name: Cache Playwright Chromium
-        if: runner.os == 'Linux'
-        uses: actions/cache@v5
-        with:
-          path: ~/.cache/ms-playwright
-          key: playwright-${{ runner.os }}-${{ hashFiles('ui/package-lock.json') }}
-          restore-keys: |
-            playwright-${{ runner.os }}-
-
-      - name: Install Playwright Chromium and ffmpeg
-        if: runner.os == 'Linux'
-        shell: bash
-        working-directory: ui
-        run: |
-          set -euo pipefail
-          npx --no-install playwright-core install chromium ffmpeg --with-deps
-
-      - name: Run fail-closed real-Chromium example smoke tests
-        if: runner.os == 'Linux'
-        shell: bash
-        env:
-          REQUIRE_BROWSER: '1'
-        run: |
-          set -euo pipefail
-          export PLAYWRIGHT_BROWSERS_PATH="${HOME}/.cache/ms-playwright"
-
-          CLEAN_HOME="${RUNNER_TEMP}/clean-home-smoke"
-          rm -rf "$CLEAN_HOME"
-          mkdir -p "$CLEAN_HOME/.config" "$CLEAN_HOME/.cache"
-
-          export HOME="$CLEAN_HOME"
-          export XDG_CONFIG_HOME="$CLEAN_HOME/.config"
-          export XDG_CACHE_HOME="$CLEAN_HOME/.cache"
-
-          node --test examples/sidepanel-nonai/smoke_test.mjs examples/global-ai/smoke_test.mjs
+          node --input-type=module -e '
+            import { readFile } from "node:fs/promises";
+            import { auditHtmlBundle } from "./ui/dist/smoke-audit.js";
+            for (const p of ["examples/sidepanel-nonai/app.html", "examples/global-ai/app.html"]) {
+              const html = await readFile(p, "utf8");
+              const report = auditHtmlBundle(html, { requireSettingsDialog: true, forbidLayeredKit: true });
+              if (!report.ok || report.issues.length > 0) {
+                console.error(`Static audit failed for ${p}:`, JSON.stringify(report.issues, null, 2));
+                process.exit(1);
+              }
+              console.log(`Static audit PASS: ${p} (${report.byteSize} bytes)`);
+            }
+          '

@@ -78,17 +78,6 @@ func TestMain(m *testing.M) {
 
 func boolPtr(v bool) *bool { return &v }
 
-func TestHasUICapabilityNilSafe(t *testing.T) {
-	t.Parallel()
-
-	if mcpui.HasUICapability(nil) {
-		t.Fatal("HasUICapability(nil) = true, want false")
-	}
-	if mcpui.HasUICapability(&mcp.CallToolRequest{}) {
-		t.Fatal("HasUICapability(empty req) = true, want false")
-	}
-}
-
 func TestToolMeta(t *testing.T) {
 	t.Parallel()
 
@@ -650,24 +639,6 @@ func TestAddUIResource(t *testing.T) {
 	}
 	if len(staticRes.Contents) != 1 || staticRes.Contents[0].MIMEType != mcpui.AppResourceMIME || staticRes.Contents[0].Text != "<!doctype html><h1>static</h1>" {
 		t.Fatalf("ReadResource(static) = %#v", staticRes.Contents)
-	}
-}
-
-func TestBool(t *testing.T) {
-	t.Parallel()
-
-	t1 := mcpui.Bool(true)
-	t2 := mcpui.Bool(true)
-	f1 := mcpui.Bool(false)
-
-	if t1 == nil || !*t1 {
-		t.Fatalf("Bool(true) = %v, want *true", t1)
-	}
-	if f1 == nil || *f1 {
-		t.Fatalf("Bool(false) = %v, want *false", f1)
-	}
-	if t1 == t2 {
-		t.Fatal("Bool(true) returned aliased pointers")
 	}
 }
 

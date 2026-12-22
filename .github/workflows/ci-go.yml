@@ -26,7 +26,7 @@ on:
         type: string
         default: '.'
       node-version:
-        description: 'Node.js version for UI build and launcher tests'
+        description: 'Node.js version for UI build and launcher drift checks'
         type: string
         default: '22'
       ui-dir:
@@ -38,17 +38,9 @@ on:
         type: string
         default: 'npm ci && npm run build'
       html-bundle-path:
-        description: 'Optional built HTML bundle path to smoke-check'
+        description: 'Optional built HTML bundle path for fast static verification (no browser)'
         type: string
         default: ''
-      smoke-cmd:
-        description: 'Optional browser smoke test command run on ubuntu-24.04 with Playwright Chromium and REQUIRE_BROWSER=1'
-        type: string
-        default: ''
-      require-browser:
-        description: 'Fail closed when Playwright Chromium smoke verification is unavailable for html-bundle-path'
-        type: boolean
-        default: true
       check-launcher:
         description: 'Verify bin/launch.mjs matches canonical mcp-app-kit launcher via SHA-256'
         type: boolean
@@ -60,7 +52,7 @@ on:
       kit-ref:
         description: 'Pinned git tag or commit SHA for canonical launcher check'
         type: string
-        default: 'v0.3.1'
+        default: 'v0.3.2'
       go-test-args:
         description: 'Optional extra flags appended to go test -race -count=1'
         type: string
@@ -100,7 +92,7 @@ jobs:
           set -euo pipefail
           bash -lc "$UI_BUILD_CMD"
 
-      - name: Smoke-check HTML bundle
+      - name: Static-check HTML bundle
         if: inputs.html-bundle-path != ''
         shell: bash
         env:
@@ -125,98 +117,6 @@ jobs:
             }
             console.log(`HTML bundle OK: ${p} (${Buffer.byteLength(html, "utf8")} bytes)`);
           '
-
-      - name: Cache Playwright Chromium
-        if: runner.os == 'Linux' && (inputs.smoke-cmd != '' || (inputs.html-bundle-path != '' && inputs.require-browser))
-        uses: actions/cache@v5
-        with:
-          path: ~/.cache/ms-playwright
-          key: playwright-${{ runner.os }}-${{ hashFiles('**/package-lock.json') }}
-          restore-keys: |
-            playwright-${{ runner.os }}-
-
-      - name: Install Playwright Chromium
-        if: runner.os == 'Linux' && (inputs.smoke-cmd != '' || (inputs.html-bundle-path != '' && inputs.require-browser))
-        shell: bash
-        env:
-          UI_DIR: ${{ inputs.ui-dir }}
-        run: |
-          set -euo pipefail
-          PW_DIR=""
-          PW_BIN=""
-          for candidate in "${UI_DIR:-}" "."; do
-            [ -z "$candidate" ] && continue
-            if [ -x "${candidate}/node_modules/.bin/playwright-core" ]; then
-              PW_DIR="$candidate"
-              PW_BIN="playwright-core"
-              break
-            elif [ -x "${candidate}/node_modules/.bin/playwright" ]; then
-              PW_DIR="$candidate"
-              PW_BIN="playwright"
-              break
-            fi
-          done
-          if [ -z "$PW_BIN" ]; then
-            echo "Playwright browser smoke requires playwright-core or playwright installed in '${UI_DIR:-.}' or repository root. Install with: npm install -D playwright-core" >&2
-            exit 1
-          fi
-          (cd "$PW_DIR" && npx --no-install "$PW_BIN" install chromium ffmpeg --with-deps)
-
-      - name: Run browser smoke command (fail-closed)
-        if: runner.os == 'Linux' && inputs.smoke-cmd != ''
-        shell: bash
-        env:
-          SMOKE_CMD: ${{ inputs.smoke-cmd }}
-          REQUIRE_BROWSER: '1'
-        run: |
-          set -euo pipefail
-          bash -lc "$SMOKE_CMD"
-
-      - name: Run fail-closed HTML bundle smoke checks
-        if: runner.os == 'Linux' && inputs.smoke-cmd == '' && inputs.html-bundle-path != ''
-        shell: bash
-        env:
-          HTML_BUNDLE_PATH: ${{ inputs.html-bundle-path }}
-          UI_DIR: ${{ inputs.ui-dir }}
-          REQUIRE_BROWSER: ${{ inputs.require-browser && '1' || '0' }}
-        run: |
-          set -euo pipefail
-          ABS_HTML="$(node -e 'console.log(require("node:path").resolve(process.argv[1]))' "$HTML_BUNDLE_PATH")"
-          SMOKE_DIR=""
-          for candidate in "${UI_DIR:-}" "."; do
-            [ -z "$candidate" ] && continue
-            if [ -d "${candidate}/node_modules/@danicat/mcp-app-kit-ui" ]; then
-              SMOKE_DIR="$candidate"
-              break
-            fi
-          done
-          if [ -z "$SMOKE_DIR" ]; then
-            MSG="Cannot resolve @danicat/mcp-app-kit-ui/smoke from '${UI_DIR:-.}' or repository root. Install @danicat/mcp-app-kit-ui (and playwright-core) or provide smoke-cmd."
-            if [ "$REQUIRE_BROWSER" = "1" ]; then
-              echo "$MSG" >&2
-              exit 1
-            fi
-            echo "Skipping @danicat/mcp-app-kit-ui/smoke check (require-browser=false): $MSG"
-            exit 0
-          fi
-          (
-            cd "$SMOKE_DIR"
-            HTML_BUNDLE_ABS="$ABS_HTML" REQUIRE_BROWSER="$REQUIRE_BROWSER" node --input-type=module -e '
-              import { runSmokeChecks } from "@danicat/mcp-app-kit-ui/smoke";
-              const htmlPath = process.env.HTML_BUNDLE_ABS;
-              const requireBrowser = process.env.REQUIRE_BROWSER === "1";
-              const report = await runSmokeChecks(htmlPath, { requireBrowser });
-              if (!report.ok) {
-                console.error(JSON.stringify(report, null, 2));
-                process.exit(1);
-              }
-              if (requireBrowser && report.browser.status !== "passed") {
-                console.error(`Browser smoke check did not pass (status=${report.browser.status}): ${report.browser.details.join("; ")}`);
-                process.exit(1);
-              }
-              console.log(`HTML bundle smoke PASS: ${htmlPath} (audit=${report.audit.ok}, browser=${report.browser.status})`);
-            '
-          )
 
       - name: Run go vet and race-enabled go test in clean isolated HOME
         shell: bash
@@ -251,37 +151,6 @@ jobs:
           go vet ./...
           # shellcheck disable=SC2086
           go test -race -count=1 $GO_TEST_ARGS ./...
-
-      - name: Run launcher tests in clean isolated HOME
-        shell: bash
-        run: |
-          set -euo pipefail
-          if [ ! -f "bin/launch.test.mjs" ]; then
-            echo "No bin/launch.test.mjs found; skipping launcher unit tests."
-            exit 0
-          fi
-
-          # Preserve Go caches outside CLEAN_HOME (launch.test.mjs compiles a Go fixture on Windows).
-          export GOPATH="${GOPATH:-$(go env GOPATH)}"
-          export GOMODCACHE="${GOMODCACHE:-$(go env GOMODCACHE)}"
-          export GOCACHE="${GOCACHE:-$(go env GOCACHE)}"
-          export GOPATH="${GOPATH:-${RUNNER_TEMP}/gopath}"
-          export GOMODCACHE="${GOMODCACHE:-${RUNNER_TEMP}/go-modcache}"
-          export GOCACHE="${GOCACHE:-${RUNNER_TEMP}/go-buildcache}"
-          mkdir -p "$GOMODCACHE" "$GOCACHE"
-
-          CLEAN_HOME="${RUNNER_TEMP}/clean-home-launcher"
-          rm -rf "$CLEAN_HOME"
-          mkdir -p "$CLEAN_HOME/.config" "$CLEAN_HOME/.cache" "$CLEAN_HOME/AppData/Local" "$CLEAN_HOME/AppData/Roaming"
-
-          export HOME="$CLEAN_HOME"
-          export USERPROFILE="$CLEAN_HOME"
-          export XDG_CONFIG_HOME="$CLEAN_HOME/.config"
-          export XDG_CACHE_HOME="$CLEAN_HOME/.cache"
-          export LOCALAPPDATA="$CLEAN_HOME/AppData/Local"
-          export APPDATA="$CLEAN_HOME/AppData/Roaming"
-
-          node --test bin/launch.test.mjs
 
       - name: Check bin/launch.mjs against canonical kit-ref via sync-launcher.mjs
         if: inputs.check-launcher && runner.os == 'Linux'

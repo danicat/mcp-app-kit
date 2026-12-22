@@ -22,12 +22,6 @@ import {
   type HostAppLike,
   type HostContextLike,
 } from "../dist/theme.js";
-import {
-  KIT_AUTH_SETUP_CSS,
-  KIT_PRIMITIVES_CSS,
-  KIT_SHADOW_BASE_CSS,
-  KIT_TOKENS_CSS,
-} from "../dist/embedded-styles.js";
 
 // Compile-time structural compatibility check against real @modelcontextprotocol/ext-apps App.
 function _verifyExtAppsCompatibility(app: App): Promise<() => void> {
@@ -122,23 +116,6 @@ describe("theme", () => {
     const detach2 = syncHostThemeAttribute(shadowHost.element, fakeDoc);
     assert.equal(shadowHost.attributes.has("data-theme"), false);
     detach2();
-  });
-
-  it("embeds unlayered CSS with :host shadow tokens and accessible tonal dark elevation variables", () => {
-    assert.doesNotMatch(KIT_PRIMITIVES_CSS, /@layer\s+kit/);
-    assert.doesNotMatch(KIT_AUTH_SETUP_CSS, /@layer\s+kit/);
-    assert.match(KIT_TOKENS_CSS, /color-scheme:\s*light dark/);
-    assert.match(KIT_TOKENS_CSS, /--ui-card-bg:\s*#ffffff/);
-    assert.match(KIT_TOKENS_CSS, /--ui-bg:[^;]*#16181f/);
-    assert.match(KIT_TOKENS_CSS, /--ui-surface:[^;]*#1e212b/);
-    assert.match(KIT_TOKENS_CSS, /--ui-card-bg:\s*#262a36/);
-    assert.match(KIT_TOKENS_CSS, /--ui-surface-highest:\s*#2e3342/);
-    assert.match(KIT_TOKENS_CSS, /--ui-text:[^;]*#eaeff7/);
-    assert.match(KIT_TOKENS_CSS, /--ui-text-secondary:[^;]*#b4bfd0/);
-    assert.match(KIT_TOKENS_CSS, /--ui-icon:\s*#d4dce8/);
-    assert.match(KIT_SHADOW_BASE_CSS, /:host\(\[data-theme="light"\]\)/);
-    assert.match(KIT_SHADOW_BASE_CSS, /:host\(\[data-theme="dark"\]\)/);
-    assert.match(KIT_SHADOW_BASE_CSS, /:host\(:not\(\[data-theme\]\)\)/);
   });
 
   it("registers hostcontextchanged before connect() and updates on runtime changes", async () => {

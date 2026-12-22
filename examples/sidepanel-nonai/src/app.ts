@@ -46,7 +46,7 @@ import {
 } from "@danicat/mcp-app-kit-ui";
 
 const APP_NAME = "Sidepanel Example";
-const APP_VERSION = "0.3.1";
+const APP_VERSION = "0.3.2";
 const ENTRYPOINT_TOOL = "open_sidepanel";
 const RESOURCE_URI = "ui://sidepanel-nonai-example/app.html";
 const DEFAULT_SCRATCH_FILE = "notes.md";

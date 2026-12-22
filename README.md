@@ -57,7 +57,7 @@ Unlayered application CSS resets (such as `* { margin: 0; padding: 0 }`) beat CS
 To keep shared chrome predictable inside any host app:
 
 - **Shadow DOM isolation:** `createSettingsDialog`, `createConfigureAISupportView`, and the `createWorkspaceBindControl` lock overlay mount inside open Shadow DOM roots (`attachShadow({ mode: "open" })`) with embedded unlayered kit styles and `syncHostThemeAttribute`. They inherit `--color-*` and `--ui-*` CSS custom properties across the shadow boundary while staying immune to app-level resets.
-- **Fail-closed real-browser QA:** `@danicat/mcp-app-kit-ui/smoke` and the `mcp-app-kit-smoke` CLI pair static bundle checks with Playwright Chromium verification (`requireBrowser: true` / `--require-browser` / `REQUIRE_BROWSER=1`, enabled by default in reusable CI workflows). Real-browser checks assert `[hidden]` visibility, box-model padding and minimum control sizes, `<dialog>` centering and `Escape` dismissal, WCAG AA text contrast (`>= 4.5:1`, or `>= 3.0:1` for large text), interactive `[role="tab"]` panels, and optional PNG visual sign-off artifacts via `--screenshots-dir`.
+- **Zero-browser CI + opt-in local real-browser QA:** `@danicat/mcp-app-kit-ui/smoke` and the `mcp-app-kit-smoke` CLI separate fast static bundle verification (`auditHtmlBundle`, zero browser, runs in GitHub Actions CI) from optional local Playwright Chromium visual QA (`runSmokeChecks` / `runHeadlessSmoke` with `requireBrowser: true` / `--require-browser` / `REQUIRE_BROWSER=1`, run locally via `npm run qa:smoke`). Real-browser checks assert `[hidden]` visibility, box-model padding and minimum control sizes, `<dialog>` centering and `Escape` dismissal, WCAG AA text contrast (`>= 4.5:1`, or `>= 3.0:1` for large text), interactive `[role="tab"]` panels, and optional PNG visual sign-off artifacts via `--screenshots-dir`.
 
 ### 6. Local-IDE Loopback HTTP Transfer & `fetchLoopback()`
 
@@ -110,7 +110,7 @@ go get github.com/danicat/mcp-app-kit/auth/gemini
 The `ui/` directory packages `@danicat/mcp-app-kit-ui`, a zero-runtime-dependency TypeScript and CSS package with tree-shakeable subpath exports and an optional peer dependency on `@modelcontextprotocol/ext-apps`. Install directly from the GitHub Release tarball with zero npm registry authentication:
 
 ```bash
-npm install https://github.com/danicat/mcp-app-kit/releases/download/v0.3.1/mcp-app-kit-ui-0.3.1.tgz
+npm install https://github.com/danicat/mcp-app-kit/releases/download/v0.3.2/mcp-app-kit-ui-0.3.2.tgz
 ```
 
 | Subpath | Purpose | Key Exports |
@@ -139,7 +139,7 @@ npm install https://github.com/danicat/mcp-app-kit/releases/download/v0.3.1/mcp-
 `@danicat/mcp-app-kit-ui/smoke` verifies built single-file `ui://` HTML bundles in two layers:
 
 1. **Tier 1 (zero browser, static audit):** Single-pass, minified-safe `auditHtmlBundle` validates bundle size (`<= 10 MiB`), Light/Dark `[data-theme]` and `color-scheme` rules, `[hidden] { display: none !important; }`, narrow container-query wrap rules (`<= 440px`), `<dialog closedby="any">` + accessible name + `::backdrop` semantics, opaque `--ui-surface-highest` and inverse tooltip tokens, undefined `var(--*)` tokens, `@layer kit` usage warnings (or errors with `forbidLayeredKit: true`), duplicate SVG definition IDs, OS emojis in controls, and allowlisted external CSP domains.
-2. **Tier 2 (Playwright Chromium visual & interaction QA):** `runSmokeChecks(htmlPath, opts)` (and `runHeadlessSmoke({ htmlPath, ... })`) runs `auditHtmlBundle` and executes Playwright headless Chromium checks across `380px` and `720px` viewports and `light` and `dark` themes, piercing open Shadow DOM roots and `<slot>` assigned light DOM to assert zero horizontal overflow, `[hidden]` rendering, box-model padding and minimum dimensions, Settings `<dialog>` horizontal/vertical centering and `Escape` dismissal, WCAG 2.2 AA text contrast (`>= 4.5:1` normal / `>= 3.0:1` large text, including secondary text and banners), WCAG 2.2 SC 1.4.11 non-text contrast (`>= 3.0:1` for active interactive borders and SVG icons), interactive `[role="tab"]` panels, optional `interactions` (with automatic blocking-modal reset and `isolateInteractions`), an opt-in `mockHost` JSON-RPC 2.0 host bridge (`toolHandlers`, `resourceHandlers`, `onMessage`, `initialToolResult`) for connected E2E flows, `captureStates`, deterministic PNG screenshots (`screenshotsDir`), and optional Playwright QA video recordings (`recordVideo` / `VIDEO_DIR`, auto-locating Playwright's `ffmpeg` cache even under isolated `HOME`). When Playwright or Chromium is absent, `runSmokeChecks` reports `browser.status === "skipped"` (never `"passed"`), or fails closed when `requireBrowser: true` (or `REQUIRE_BROWSER=1`).
+2. **Tier 2 (opt-in local Playwright Chromium visual & interaction QA):** `runSmokeChecks(htmlPath, opts)` (and `runHeadlessSmoke({ htmlPath, ... })`) runs `auditHtmlBundle` and executes Playwright headless Chromium checks across `380px` and `720px` viewports and `light` and `dark` themes, piercing open Shadow DOM roots and `<slot>` assigned light DOM to assert zero horizontal overflow, `[hidden]` rendering, box-model padding and minimum dimensions, Settings `<dialog>` horizontal/vertical centering and `Escape` dismissal, WCAG 2.2 AA text contrast (`>= 4.5:1` normal / `>= 3.0:1` large text, including secondary text and banners), WCAG 2.2 SC 1.4.11 non-text contrast (`>= 3.0:1` for active interactive borders and SVG icons), interactive `[role="tab"]` panels, optional `interactions` (with automatic blocking-modal reset and `isolateInteractions`), an opt-in `mockHost` JSON-RPC 2.0 host bridge (`toolHandlers`, `resourceHandlers`, `onMessage`, `initialToolResult`) for connected E2E flows, `captureStates`, deterministic PNG screenshots (`screenshotsDir`), and optional Playwright QA video recordings (`recordVideo` / `VIDEO_DIR`, auto-locating Playwright's `ffmpeg` cache even under isolated `HOME`). When Playwright or Chromium is absent, `runSmokeChecks` reports `browser.status === "skipped"` (never `"passed"`), or fails closed when `requireBrowser: true` (or `REQUIRE_BROWSER=1`). Keep Tier 2 as an opt-in local QA script (`npm run qa:smoke`) rather than installing Chromium in GitHub Actions CI.
 
 Run the bundled CLI directly in local checks or CI:
 
@@ -164,9 +164,9 @@ Supported CLI flags: `--html <path>`, `--screenshots-dir <dir>`, `--video-dir <d
   }
   ```
   OS-scoped companions are cross-compiled and downloaded only on matching target operating systems.
-- **`distribution/scripts/sync-launcher.mjs`**: Copies the canonical launcher into a plugin repository or checks for byte-for-byte SHA-256 drift in CI (`--check` accepts either a plugin repository directory or a direct path to `launch.mjs`, with optional `--source <path>`):
+- **`distribution/scripts/sync-launcher.mjs`**: Copies the canonical `bin/launch.mjs` into a plugin repository or checks for byte-for-byte SHA-256 drift in CI (`--check` accepts either a plugin repository directory or a direct path to `launch.mjs`, with optional `--source <path>`). Upstream `mcp-app-kit` owns and runs `distribution/bin/launch.test.mjs`, so consumer repositories do not duplicate launcher tests:
   ```bash
-  node distribution/scripts/sync-launcher.mjs /path/to/plugin-repo --with-test
+  node distribution/scripts/sync-launcher.mjs /path/to/plugin-repo
   node distribution/scripts/sync-launcher.mjs --check /path/to/plugin-repo
   node distribution/scripts/sync-launcher.mjs --check /path/to/plugin-repo/bin/launch.mjs
   ```
@@ -178,13 +178,13 @@ Supported CLI flags: `--html <path>`, `--screenshots-dir <dir>`, `--video-dir <d
 
 ### Reusable GitHub Actions Workflows (`.github/workflows/`)
 
-All workflows run on Node 24-compatible `@v7` actions (`actions/checkout@v7`, `actions/setup-go@v7`, `actions/setup-node@v7`, and `actions/cache@v5` for Playwright). Call reusable workflows via `uses: danicat/mcp-app-kit/.github/workflows/<name>.yml@<ref>`:
+All workflows run on Node 24-compatible `@v7` actions (`actions/checkout@v7`, `actions/setup-go@v7`, `actions/setup-node@v7`) with zero Playwright/Chromium installs in CI. Call reusable workflows via `uses: danicat/mcp-app-kit/.github/workflows/<name>.yml@<ref>`:
 
 | Workflow | Purpose | Key Inputs |
 | --- | --- | --- |
-| `self-ci.yml` | Repository self-verification on `push` (`main`) and `pull_request` (`ubuntu-24.04` + `windows-latest`): root Go module and `auth/gemini` tests, `ui` build/typecheck/tests, launcher tests, runnable example builds, and fail-closed Playwright Chromium example smoke tests (`REQUIRE_BROWSER=1`). | *(Triggered on push / PR)* |
-| `ci-go.yml` | Linux + Windows CI: optional UI build, fail-closed Playwright Chromium smoke verification on Linux (`smoke-cmd` or `@danicat/mcp-app-kit-ui/smoke` with `require-browser` defaulting to `true`), `go vet` and `go test -race -count=1` in a clean isolated `HOME` (`go-dir` with matching `cache-dependency-path: <go-dir>/go.sum`), launcher tests, and SHA-256 launcher drift check. | `go-version`, `go-dir`, `node-version`, `ui-dir`, `ui-build-cmd`, `html-bundle-path`, `smoke-cmd`, `require-browser`, `check-launcher`, `kit-repo`, `kit-ref`, `go-test-args` |
-| `ci-node.yml` | Linux + Windows CI for Node-based MCP Apps: `npm ci`, build, fail-closed Playwright Chromium smoke verification on Linux (`smoke-cmd` or `@danicat/mcp-app-kit-ui/smoke` with `require-browser` defaulting to `true`), and tests in a clean isolated `HOME`. | `node-version`, `build-cmd`, `test-cmd`, `html-bundle-path`, `smoke-cmd`, `require-browser` |
+| `self-ci.yml` | Fast zero-browser repository self-verification on `push` (`main`) and `pull_request` (`ubuntu-24.04` + `windows-latest`): root Go module and `auth/gemini` tests, `ui` build/typecheck/unit tests, canonical launcher tests, runnable example builds, launcher drift checks, and Tier 1 static `auditHtmlBundle` checks. | *(Triggered on push / PR)* |
+| `ci-go.yml` | Fast zero-browser Linux + Windows CI: optional UI build, Tier 1 static HTML bundle audit (`html-bundle-path`), `go vet` and `go test -race -count=1` in a clean isolated `HOME` (`go-dir` with matching `cache-dependency-path: <go-dir>/go.sum`), and SHA-256 `bin/launch.mjs` drift check against upstream `mcp-app-kit`. | `go-version`, `go-dir`, `node-version`, `ui-dir`, `ui-build-cmd`, `html-bundle-path`, `check-launcher`, `kit-repo`, `kit-ref`, `go-test-args` |
+| `ci-node.yml` | Fast zero-browser Linux + Windows CI for Node-based MCP Apps: `npm ci`, build, Tier 1 static HTML bundle audit (`html-bundle-path`), and tests in a clean isolated `HOME`. | `node-version`, `build-cmd`, `test-cmd`, `html-bundle-path` |
 | `release-go.yml` | Verifies git tag matches `plugin.json`, builds optional UI, reads primary and OS-scoped companion binaries declaratively from `bin/launch.config.json`, cross-compiles static binaries, packages `.tar.gz` + `checksums.txt`, runs read-only unpacked launcher smoke tests (`PLUGIN_DATA` set and unset, passing `smoke-args` defaulting to `'--version'`), and publishes the GitHub Release. | `go-version`, `node-version`, `cmd-path` (required), `binary-name`, `ui-dir`, `ui-build-cmd`, `required-files`, `targets`, `smoke-args` |
 | `release-node.yml` | Verifies git tag matches `plugin.json`, builds and bundles the archive + `checksums.txt`, runs a read-only clean-`HOME` startup smoke check on `smoke-entry`, and publishes the GitHub Release. | `node-version`, `build-cmd`, `required-files`, `archive-paths`, `smoke-entry` |
 
@@ -197,13 +197,21 @@ Both examples build their single-file `app.html` directly from `@danicat/mcp-app
 
 ## Verification
 
-Run the Go, TypeScript, and launcher test suites locally:
+Run the fast zero-browser Go, TypeScript, and launcher test suites locally:
 
 ```bash
 go test -race -count=1 ./...
 (cd auth/gemini && go test -race -count=1 ./...)
 (cd ui && npm test)
 node --test distribution/bin/launch.test.mjs
+```
+
+Optionally run real-Chromium Tier 2 visual/interaction QA locally before releases (requires Playwright Chromium installed locally):
+
+```bash
+(cd ui && npm run qa:smoke)
+(cd examples/sidepanel-nonai && npm run qa:smoke)
+(cd examples/global-ai && npm run qa:smoke)
 ```
 
 ## License

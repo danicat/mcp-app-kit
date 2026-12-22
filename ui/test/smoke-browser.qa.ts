@@ -1,0 +1,593 @@
+// Copyright 2026 Daniela Petruzalek
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { describe, it } from "node:test";
+import {
+  detectChromiumExecutable,
+  runSmokeChecks,
+} from "../dist/smoke.js";
+import { runSmokeCli } from "../dist/smoke-cli.js";
+import {
+  buildHealthyCleanHtml,
+  buildShadowIsolatedHostileResetHtml,
+  CLEAN_UNLAYERED_CSS,
+} from "./smoke-fixtures.ts";
+
+describe("smoke-browser (opt-in local real-Chromium QA)", () => {
+  it("real Chromium (requireBrowser: true) catches 0px padded buttons/cards (Game Studio #1 & #3)", async () => {
+    const execPath = await detectChromiumExecutable();
+    assert.ok(execPath, "Expected a Chromium executable to be discoverable on this host");
+
+    const brokenHtml = buildHealthyCleanHtml(
+      `/* Simulate unlayered host reset clobbering kit padding */
+       .kit-btn, .kit-auth-card { padding: 0 !important; }`,
+    );
+    const tmpDir = await mkdtemp(join(tmpdir(), "mcp-app-kit-smoke-pad-"));
+    try {
+      const htmlPath = join(tmpDir, "collapsed-padding.html");
+      await writeFile(htmlPath, brokenHtml, "utf8");
+
+      const report = await runSmokeChecks(htmlPath, {
+        requireBrowser: true,
+        viewportWidths: [380],
+        themes: ["light"],
+      });
+      assert.equal(report.browser.executed, true);
+      assert.equal(report.browser.status, "failed");
+      assert.equal(report.ok, false);
+      assert.ok(
+        report.browser.details.some((d) => /collapsed 0px padding/i.test(d)),
+        `Expected collapsed 0px padding failure, got:\n${report.browser.details.join("\n")}`,
+      );
+    } finally {
+      await rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("real Chromium (requireBrowser: true) catches <dialog> docked at top: 0; left: 0 (Game Studio #2)", async () => {
+    const brokenHtml = buildHealthyCleanHtml(
+      `dialog.kit-settings-dialog {
+        position: fixed;
+        top: 0;
+        left: 0;
+        margin: 0 !important;
+        width: 300px;
+      }`,
+    );
+    const tmpDir = await mkdtemp(join(tmpdir(), "mcp-app-kit-smoke-dialog-"));
+    try {
+      const htmlPath = join(tmpDir, "docked-dialog.html");
+      await writeFile(htmlPath, brokenHtml, "utf8");
+
+      const report = await runSmokeChecks(htmlPath, {
+        requireBrowser: true,
+        viewportWidths: [720],
+        themes: ["light"],
+      });
+      assert.equal(report.browser.executed, true);
+      assert.equal(report.browser.status, "failed");
+      assert.equal(report.ok, false);
+      assert.ok(
+        report.browser.details.some(
+          (d) =>
+            /not horizontally centered/i.test(d) || /docked at top-left/i.test(d),
+        ),
+        `Expected dialog centering/docking failure, got:\n${report.browser.details.join("\n")}`,
+      );
+    } finally {
+      await rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("real Chromium (requireBrowser: true) catches dark-text-on-dark-purple button (#111111 on #4c3563, Purrcast #4)", async () => {
+    const brokenHtml = buildHealthyCleanHtml(
+      `#primary-cta {
+        background-color: #4c3563 !important;
+        border-color: #4c3563 !important;
+        color: #111111 !important;
+      }`,
+    );
+    const tmpDir = await mkdtemp(join(tmpdir(), "mcp-app-kit-smoke-contrast-"));
+    try {
+      const htmlPath = join(tmpDir, "low-contrast.html");
+      await writeFile(htmlPath, brokenHtml, "utf8");
+
+      const report = await runSmokeChecks(htmlPath, {
+        requireBrowser: true,
+        viewportWidths: [380],
+        themes: ["dark"],
+      });
+      assert.equal(report.browser.executed, true);
+      assert.equal(report.browser.status, "failed");
+      assert.equal(report.ok, false);
+      assert.ok(
+        report.browser.details.some(
+          (d) =>
+            /WCAG AA contrast failure/i.test(d) &&
+            /#primary-cta/i.test(d) &&
+            /ratio=1\.80:1/i.test(d),
+        ),
+        `Expected WCAG AA contrast failure (1.80:1) on #primary-cta, got:\n${report.browser.details.join("\n")}`,
+      );
+    } finally {
+      await rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("real Chromium (requireBrowser: true) catches a dead/empty Settings tab with zero interactive controls", async () => {
+    const brokenDialogBody = `
+      <div class="kit-auth-tabs" role="tablist">
+        <button type="button" class="kit-auth-tab" role="tab" aria-selected="true" aria-controls="tab-alive">Alive</button>
+        <button type="button" class="kit-auth-tab" role="tab" aria-selected="false" aria-controls="tab-dead">Dead Tab</button>
+      </div>
+      <div id="tab-alive" role="tabpanel" class="kit-settings-card">
+        <button type="button" class="kit-btn">Working Action</button>
+      </div>
+      <div id="tab-dead" role="tabpanel" class="kit-settings-card" hidden>
+        <p>Nothing wired up here yet.</p>
+      </div>
+    `;
+    const brokenHtml = buildHealthyCleanHtml("", "", brokenDialogBody);
+    const tmpDir = await mkdtemp(join(tmpdir(), "mcp-app-kit-smoke-deadtab-"));
+    try {
+      const htmlPath = join(tmpDir, "dead-tab.html");
+      await writeFile(htmlPath, brokenHtml, "utf8");
+
+      const report = await runSmokeChecks(htmlPath, {
+        requireBrowser: true,
+        viewportWidths: [720],
+        themes: ["light"],
+      });
+      assert.equal(report.browser.executed, true);
+      assert.equal(report.browser.status, "failed");
+      assert.equal(report.ok, false);
+      assert.ok(
+        report.browser.details.some(
+          (d) => /zero interactive controls/i.test(d) && /Dead Tab/i.test(d),
+        ),
+        `Expected dead/empty tab failure, got:\n${report.browser.details.join("\n")}`,
+      );
+    } finally {
+      await rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("real Chromium (requireBrowser: true) passes on Shadow-DOM-isolated HTML under a hostile reset and writes Light/Dark PNGs", async () => {
+    const html = buildShadowIsolatedHostileResetHtml();
+    const tmpDir = await mkdtemp(join(tmpdir(), "mcp-app-kit-smoke-shadow-"));
+    const shotsDir = join(tmpDir, "screenshots");
+
+    try {
+      const htmlPath = join(tmpDir, "shadow-app.html");
+      await writeFile(htmlPath, html, "utf8");
+
+      const report = await runSmokeChecks(htmlPath, {
+        requireBrowser: true,
+        requireSettingsDialog: true,
+        forbidLayeredKit: true,
+        screenshotsDir: shotsDir,
+        screenshotPrefix: "shadow",
+        interactions: [
+          {
+            name: "shadow-probe-button",
+            click: "#shadow-action-btn",
+            expectVisible: "#probe-result",
+            expectText: "Probe Succeeded",
+          },
+        ],
+      });
+
+      assert.equal(report.audit.ok, true, JSON.stringify(report.audit.issues, null, 2));
+      assert.equal(report.browser.executed, true);
+      assert.equal(
+        report.browser.status,
+        "passed",
+        `Unexpected browser failures:\n${report.browser.details.join("\n")}`,
+      );
+      assert.equal(report.ok, true);
+
+      const expectedFilenames = [
+        "shadow-light-380.png",
+        "shadow-dark-380.png",
+        "shadow-light-720.png",
+        "shadow-dark-720.png",
+        "shadow-light-settings.png",
+        "shadow-dark-settings.png",
+      ];
+      for (const name of expectedFilenames) {
+        const expectedPath = resolve(shotsDir, name);
+        assert.ok(
+          report.browser.screenshots.includes(expectedPath),
+          `Expected screenshot ${expectedPath} in ${JSON.stringify(report.browser.screenshots)}`,
+        );
+        assert.equal(existsSync(expectedPath), true, `Missing screenshot file ${expectedPath}`);
+        const bytes = await readFile(expectedPath);
+        assert.equal(bytes[0], 0x89);
+        assert.equal(bytes[1], 0x50);
+        assert.equal(bytes[2], 0x4e);
+        assert.equal(bytes[3], 0x47);
+      }
+
+      const exitCode = await runSmokeCli([
+        "--html",
+        htmlPath,
+        "--screenshots-dir",
+        shotsDir,
+        "--prefix",
+        "cli",
+        "--require-browser",
+        "--json",
+      ]);
+      assert.equal(exitCode, 0);
+    } finally {
+      await rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("real Chromium (requireBrowser: true) passes on shipped dist tokens.css + primitives.css + auth-setup.css", async () => {
+    const distDir = resolve(import.meta.dirname, "..", "dist");
+    const tokensCss = await readFile(join(distDir, "tokens.css"), "utf8");
+    const primitivesCss = await readFile(join(distDir, "primitives.css"), "utf8");
+    const authSetupCss = await readFile(join(distDir, "auth-setup.css"), "utf8");
+
+    const distHtml = `<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="utf-8" />
+  <meta name="color-scheme" content="light dark" />
+  <title>Shipped Dist Primitives Smoke</title>
+  <style>${tokensCss}\n${primitivesCss}\n${authSetupCss}</style>
+</head>
+<body>
+  <div class="kit-app">
+    <header class="kit-zone-header">
+      <div class="kit-zone-header-title">workspace.md</div>
+      <div class="kit-zone-header-actions">
+        <span class="kit-pill kit-pill-success">Connected</span>
+        <button type="button" class="kit-btn" id="open-settings" data-kit-settings-trigger>Settings</button>
+      </div>
+    </header>
+    <main class="kit-zone-stage">
+      <section class="kit-auth-card">
+        <h2 class="kit-auth-title">Configure AI Support</h2>
+        <input class="kit-input" type="text" placeholder="Paste API key" aria-label="API Key" />
+        <div class="kit-auth-actions">
+          <button type="button" class="kit-btn">Cancel</button>
+          <button type="button" class="kit-btn kit-btn-primary">Save</button>
+        </div>
+      </section>
+    </main>
+  </div>
+  <dialog class="kit-settings-dialog" closedby="any" aria-labelledby="dist-settings-title">
+    <div class="kit-settings-shell">
+      <div class="kit-settings-header">
+        <h2 class="kit-settings-title" id="dist-settings-title">Settings</h2>
+      </div>
+      <div class="kit-settings-body">
+        <div class="kit-settings-card">
+          <h3 class="kit-settings-card-title">Workspace</h3>
+          <button type="button" class="kit-btn kit-btn-primary">Reconnect</button>
+        </div>
+      </div>
+    </div>
+  </dialog>
+  <script>
+    (() => {
+      const dialog = document.querySelector("dialog");
+      document.getElementById("open-settings").addEventListener("click", () => dialog.showModal());
+    })();
+  </script>
+</body>
+</html>`;
+
+    const tmpDir = await mkdtemp(join(tmpdir(), "mcp-app-kit-smoke-dist-"));
+    try {
+      const htmlPath = join(tmpDir, "dist-smoke.html");
+      await writeFile(htmlPath, distHtml, "utf8");
+
+      const report = await runSmokeChecks(htmlPath, {
+        requireBrowser: true,
+        requireSettingsDialog: true,
+        forbidLayeredKit: true,
+      });
+      assert.equal(report.audit.ok, true, JSON.stringify(report.audit.issues, null, 2));
+      assert.equal(
+        report.browser.status,
+        "passed",
+        `Shipped dist CSS failed real-Chromium check:\n${report.browser.details.join("\n")}`,
+      );
+      assert.equal(report.ok, true);
+    } finally {
+      await rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("real Chromium (requireBrowser: true) catches dark-mode low-contrast secondary text, faint input borders, and dim toolbar icons (WCAG 2.2 SC 1.4.11)", async () => {
+    const brokenHtml = buildHealthyCleanHtml(
+      `#low-contrast-meta { color: #566074; }
+       #faint-input {
+         background: #262a36;
+         border: 1px solid rgba(255, 255, 255, 0.12);
+       }
+       #dim-icon-btn {
+         background: #1e212b;
+         border: 1px solid #8390a8;
+         color: #464e61;
+         padding: 6px;
+       }
+       #disabled-icon-btn {
+         background: #1e212b;
+         border: 1px solid #3e4559;
+         color: #464e61;
+         padding: 6px;
+       }`,
+      `<p id="low-contrast-meta" class="kit-settings-card-detail">Dim dark metadata</p>
+       <input id="faint-input" class="kit-input" type="text" value="API key" aria-label="Faint border input" />
+       <button id="dim-icon-btn" type="button" class="kit-btn kit-btn-icon" aria-label="Dim icon">
+         <svg class="kit-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75"><circle cx="12" cy="12" r="8"/></svg>
+       </button>
+       <button id="disabled-icon-btn" type="button" class="kit-btn kit-btn-icon" aria-label="Disabled icon" disabled>
+         <svg class="kit-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75"><circle cx="12" cy="12" r="8"/></svg>
+       </button>`,
+    );
+
+    const tmpDir = await mkdtemp(join(tmpdir(), "mcp-app-kit-smoke-wcag22-"));
+    try {
+      const htmlPath = join(tmpDir, "wcag22-dark.html");
+      await writeFile(htmlPath, brokenHtml, "utf8");
+
+      const report = await runSmokeChecks(htmlPath, {
+        requireBrowser: true,
+        viewportWidths: [380],
+        themes: ["dark"],
+      });
+
+      assert.equal(report.browser.executed, true);
+      assert.equal(report.browser.status, "failed");
+      assert.equal(report.ok, false);
+
+      assert.ok(
+        report.browser.details.some(
+          (d) => /WCAG AA contrast failure/i.test(d) && /#low-contrast-meta/i.test(d),
+        ),
+        `Expected dark-mode secondary text contrast failure, got:\n${report.browser.details.join("\n")}`,
+      );
+      assert.ok(
+        report.browser.details.some(
+          (d) => /WCAG 2\.2 SC 1\.4\.11 border contrast failure/i.test(d) && /#faint-input/i.test(d),
+        ),
+        `Expected WCAG 2.2 SC 1.4.11 border contrast failure on #faint-input, got:\n${report.browser.details.join("\n")}`,
+      );
+      assert.ok(
+        report.browser.details.some(
+          (d) => /WCAG 2\.2 SC 1\.4\.11 icon contrast failure/i.test(d),
+        ),
+        `Expected WCAG 2.2 SC 1.4.11 icon contrast failure on #dim-icon-btn, got:\n${report.browser.details.join("\n")}`,
+      );
+      assert.equal(
+        report.browser.details.some((d) => /#disabled-icon-btn/i.test(d)),
+        false,
+        `Disabled icon button should be exempt from active contrast failures, got:\n${report.browser.details.join("\n")}`,
+      );
+    } finally {
+      await rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("real Chromium (requireBrowser: true) supports mockHost RPC bridge (ui/initialize, initialToolResult, tools/call, ui/message)", async () => {
+    const html = buildHealthyCleanHtml(
+      "",
+      `<div id="rpc-status" class="kit-status">disconnected</div>
+       <button id="call-tool-btn" type="button" class="kit-btn">Run Tool</button>
+       <button id="send-msg-btn" type="button" class="kit-btn">Send Msg</button>
+       <script>
+         (() => {
+           let nextId = 1;
+           const pending = new Map();
+           const statusEl = document.getElementById("rpc-status");
+           function sendRpc(method, params) {
+             const id = nextId++;
+             return new Promise((resolve) => {
+               pending.set(id, resolve);
+               window.parent.postMessage({ jsonrpc: "2.0", id, method, params }, "*");
+             });
+           }
+           window.addEventListener("message", (event) => {
+             const msg = event.data;
+             if (!msg || typeof msg !== "object") return;
+             if (msg.id !== undefined && pending.has(msg.id)) {
+               const res = pending.get(msg.id);
+               pending.delete(msg.id);
+               res(msg.result);
+             } else if (msg.method === "ui/notifications/tool-result") {
+               statusEl.textContent = "hydrated:" + (msg.params?.structuredContent?.workspace || "");
+             }
+           });
+           sendRpc("ui/initialize", { protocolVersion: "2025-11-21", appInfo: { name: "test", version: "1.0.0" }, appCapabilities: {} })
+             .then(() => {
+               window.parent.postMessage({ jsonrpc: "2.0", method: "ui/notifications/initialized" }, "*");
+             });
+           document.getElementById("call-tool-btn").addEventListener("click", async () => {
+             const res = await sendRpc("tools/call", { name: "test_ai_model", arguments: { model: "gemini-2.5-pro" } });
+             statusEl.textContent = "tool:" + (res?.structuredContent?.verified ? res.structuredContent.model : "fail");
+           });
+           document.getElementById("send-msg-btn").addEventListener("click", async () => {
+             const res = await sendRpc("ui/message", { role: "user", content: [{ type: "text", text: "hi" }] });
+             statusEl.textContent = "msg:" + (res?.isError ? "err" : "ok");
+           });
+         })();
+       </script>`,
+    );
+
+    const tmpDir = await mkdtemp(join(tmpdir(), "mcp-app-kit-smoke-mockhost-"));
+    try {
+      const htmlPath = join(tmpDir, "mockhost.html");
+      await writeFile(htmlPath, html, "utf8");
+
+      const seenTools: string[] = [];
+      let seenMessages = 0;
+
+      const report = await runSmokeChecks(htmlPath, {
+        requireBrowser: true,
+        viewportWidths: [720],
+        themes: ["light"],
+        mockHost: {
+          initialToolResult: { workspace: "/demo/project" },
+          toolHandlers: {
+            test_ai_model: (args) => {
+              seenTools.push(String(args.model));
+              return { verified: true, model: args.model };
+            },
+          },
+          onMessage: () => {
+            seenMessages++;
+            return { isError: false };
+          },
+        },
+        interactions: [
+          {
+            name: "connected-tool-call",
+            click: "#call-tool-btn",
+            expectVisible: "#rpc-status",
+            expectText: "tool:gemini-2.5-pro",
+          },
+          {
+            name: "connected-ui-message",
+            click: "#send-msg-btn",
+            expectVisible: "#rpc-status",
+            expectText: "msg:ok",
+          },
+        ],
+      });
+
+      assert.equal(report.ok, true, JSON.stringify(report.browser.details, null, 2));
+      assert.deepEqual(seenTools, ["gemini-2.5-pro"]);
+      assert.equal(seenMessages, 1);
+    } finally {
+      await rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("real Chromium (requireBrowser: true) traverses Shadow-DOM <slot> text, resets blocking modals across sequential interactions, and preserves app --ui-accent", async () => {
+    const { KIT_PRIMITIVES_CSS, KIT_SHADOW_BASE_CSS } = await import("../dist/embedded-styles.js");
+    const html = `<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="utf-8" />
+  <meta name="color-scheme" content="light dark" />
+  <title>Slotted Shadow Accent & Modal Reset</title>
+  <style>
+    ${CLEAN_UNLAYERED_CSS}
+    :root, :root[data-theme="light"], :root[data-theme="dark"] {
+      --ui-accent: rgb(124, 58, 237);
+      --ui-accent-hover: rgb(109, 40, 217);
+      --ui-accent-fg: rgb(255, 255, 255);
+      --ui-ring: rgb(124, 58, 237);
+    }
+  </style>
+</head>
+<body>
+  <div class="kit-app">
+    <header class="kit-zone-header">
+      <h2>Brand App</h2>
+      <button type="button" class="kit-btn" id="open-settings" data-kit-settings-trigger>Settings</button>
+    </header>
+    <main class="kit-zone-stage">
+      <button type="button" class="kit-btn" id="outside-action-btn">Outside Action</button>
+      <p id="outside-result" hidden>Outside Clicked</p>
+      <div id="settings-host" class="kit-settings-host">
+        <div class="kit-settings-custom-body">
+          <p id="slotted-label">Slotted App AI Model</p>
+          <button type="button" class="kit-btn kit-btn-primary" id="slotted-accent-btn">Save Brand</button>
+        </div>
+      </div>
+    </main>
+  </div>
+  <script>
+    (() => {
+      const host = document.getElementById("settings-host");
+      const shadow = host.attachShadow({ mode: "open" });
+      const style = document.createElement("style");
+      style.textContent = ${JSON.stringify(KIT_SHADOW_BASE_CSS + "\n" + KIT_PRIMITIVES_CSS)};
+      shadow.appendChild(style);
+      const dialog = document.createElement("dialog");
+      dialog.className = "kit-settings-dialog";
+      dialog.setAttribute("closedby", "any");
+      dialog.setAttribute("aria-label", "Settings");
+      const shell = document.createElement("div");
+      shell.className = "kit-settings-shell";
+      const body = document.createElement("div");
+      body.className = "kit-settings-body";
+      const shadowBtn = document.createElement("button");
+      shadowBtn.type = "button";
+      shadowBtn.id = "shadow-accent-btn";
+      shadowBtn.className = "kit-btn kit-btn-primary";
+      shadowBtn.textContent = "Shadow Primary";
+      const slot = document.createElement("slot");
+      body.append(shadowBtn, slot);
+      shell.appendChild(body);
+      dialog.appendChild(shell);
+      shadow.appendChild(dialog);
+
+      document.getElementById("open-settings").addEventListener("click", () => {
+        if (!dialog.open) dialog.showModal();
+      });
+      document.getElementById("outside-action-btn").addEventListener("click", () => {
+        const bgShadow = getComputedStyle(shadowBtn).backgroundColor;
+        const bgSlotted = getComputedStyle(document.getElementById("slotted-accent-btn")).backgroundColor;
+        const out = document.getElementById("outside-result");
+        out.textContent = "Outside Clicked|" + bgShadow + "|" + bgSlotted;
+        out.hidden = false;
+      });
+    })();
+  </script>
+</body>
+</html>`;
+
+    const tmpDir = await mkdtemp(join(tmpdir(), "mcp-app-kit-smoke-slot-accent-"));
+    try {
+      const htmlPath = join(tmpDir, "slot-accent.html");
+      await writeFile(htmlPath, html, "utf8");
+
+      const report = await runSmokeChecks(htmlPath, {
+        requireBrowser: true,
+        viewportWidths: [720],
+        themes: ["light"],
+        interactions: [
+          {
+            name: "slotted-text-inside-shadow-dialog",
+            click: "#open-settings",
+            expectVisible: "dialog.kit-settings-dialog",
+            expectText: "Slotted App AI Model",
+          },
+          {
+            name: "auto-reset-modal-and-preserve-accent",
+            click: "#outside-action-btn",
+            expectVisible: "#outside-result",
+            expectText: "Outside Clicked|rgb(124, 58, 237)|rgb(124, 58, 237)",
+          },
+        ],
+      });
+
+      assert.equal(report.ok, true, JSON.stringify(report.browser.details, null, 2));
+    } finally {
+      await rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+});

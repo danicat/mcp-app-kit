@@ -1,0 +1,223 @@
+// Copyright 2026 Daniela Petruzalek
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+import assert from "node:assert/strict";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, it } from "node:test";
+import {
+  auditHtmlBundle,
+  runHeadlessSmoke,
+  runSmokeChecks,
+} from "../dist/smoke.js";
+import { parseSmokeCliArgs } from "../dist/smoke-cli.js";
+import {
+  buildHealthyCleanHtml,
+  buildShadowIsolatedHostileResetHtml,
+} from "./smoke-fixtures.ts";
+
+describe("smoke-audit (zero-browser unit tests)", () => {
+  it("passes single-pass static audit on unlayered bundles and flags @layer kit", () => {
+    const cleanHtml = buildHealthyCleanHtml();
+    const report = auditHtmlBundle(cleanHtml, {
+      requireSettingsDialog: true,
+      forbidLayeredKit: true,
+    });
+    assert.equal(report.ok, true, JSON.stringify(report.issues, null, 2));
+    assert.equal(report.issues.length, 0);
+
+    // Flag @layer kit as a warning by default and as an error when forbidLayeredKit is true
+    const layeredHtml = cleanHtml.replace(
+      "<style>",
+      "<style>@layer kit { .kit-legacy { padding: 4px; } }\n",
+    );
+    const warnReport = auditHtmlBundle(layeredHtml);
+    assert.equal(warnReport.ok, true);
+    assert.ok(
+      warnReport.issues.some(
+        (i) => i.code === "LAYERED_KIT_CSS" && i.severity === "warning",
+      ),
+    );
+    const errReport = auditHtmlBundle(layeredHtml, { forbidLayeredKit: true });
+    assert.equal(errReport.ok, false);
+    assert.ok(
+      errReport.issues.some(
+        (i) => i.code === "LAYERED_KIT_CSS" && i.severity === "error",
+      ),
+    );
+
+    // Missing [hidden] { display: none !important; } rule is caught
+    const noHiddenHtml = cleanHtml.replace(
+      "[hidden] { display: none !important; }",
+      "",
+    );
+    const hiddenReport = auditHtmlBundle(noHiddenHtml);
+    assert.equal(hiddenReport.ok, false);
+    assert.ok(hiddenReport.issues.some((i) => i.code === "MISSING_HIDDEN_RULE"));
+
+    // Minified-safe check
+    const minified = `<!doctype html><html><head><style>:root,:root[data-theme=light]{color-scheme:light;--ui-surface:#f4f5f7;--ui-surface-highest:color-mix(in srgb,var(--ui-surface) 92%,#fff);--ui-tooltip-bg:#18181b;--ui-tooltip-fg:#f8fafc}:root[data-theme=dark]{color-scheme:dark}[hidden]{display:none!important}.app{container-type:inline-size}@container(max-width:440px){.app{padding:8px}}dialog::backdrop{background:rgba(0,0,0,.5)}</style></head><body><div class=app><dialog closedby=any aria-labelledby=t><h2 id=t>Settings</h2></dialog></div><script>const x="style='color:var(--not-real)'";</script></body></html>`;
+    const minReport = auditHtmlBundle(minified, { requireSettingsDialog: true });
+    assert.equal(minReport.ok, true, JSON.stringify(minReport.issues, null, 2));
+  });
+
+  it("enforces fail-closed semantics when Chromium is missing and reports honest skipped when requireBrowser is false", async () => {
+    const html = buildHealthyCleanHtml();
+    const tmpDir = await mkdtemp(join(tmpdir(), "mcp-app-kit-ui-failclosed-"));
+    try {
+      const htmlPath = join(tmpDir, "bundle.html");
+      await writeFile(htmlPath, html, "utf8");
+
+      // requireBrowser: false + missing browser -> honest skipped
+      const skipped = await runSmokeChecks(htmlPath, {
+        requireSettingsDialog: true,
+        requireBrowser: false,
+        executablePath: null,
+      });
+      assert.equal(skipped.audit.ok, true);
+      assert.equal(skipped.ok, true);
+      assert.equal(skipped.browser.executed, false);
+      assert.equal(skipped.browser.status, "skipped");
+      assert.deepStrictEqual(skipped.browser.screenshots, []);
+
+      // requireBrowser: true + missing browser -> FAIL CLOSED (throws actionable error)
+      await assert.rejects(
+        runSmokeChecks(htmlPath, {
+          requireBrowser: true,
+          executablePath: null,
+        }),
+        /Fail-closed browser QA gate failed/i,
+      );
+
+      await assert.rejects(
+        runHeadlessSmoke({
+          htmlPath,
+          requireBrowser: true,
+          executablePath: "/nonexistent/path/to/chromium",
+        }),
+        /Fail-closed browser QA gate failed/i,
+      );
+    } finally {
+      await rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("catches undefined CSS vars, external CDN URLs, duplicate SVG IDs, OS emojis, 10 MiB cap, and translucent surface tokens", () => {
+    const base = buildHealthyCleanHtml();
+
+    const varBroken = base.replace(
+      "</style>",
+      `.bad { color: var(--nope); background: var(--missing-a, var(--missing-b)); }</style>`,
+    );
+    const varReport = auditHtmlBundle(varBroken);
+    assert.equal(varReport.ok, false);
+    assert.ok(varReport.issues.some((i) => i.code === "UNDEFINED_CSS_VAR" && i.message.includes("--nope")));
+    assert.ok(varReport.issues.some((i) => i.code === "UNDEFINED_CSS_VAR" && i.message.includes("--missing-b")));
+
+    const cdnBroken = base
+      .replace("</head>", `<script src="https://cdn.example.com/lib.js"></script></head>`)
+      .replace("</style>", `.hero { background: url("https://cdn.example.com/bg.png"); }</style>`);
+    const cdnReport = auditHtmlBundle(cdnBroken);
+    assert.equal(cdnReport.ok, false);
+    assert.equal(cdnReport.issues.filter((i) => i.code === "EXTERNAL_CDN_URL").length, 2);
+
+    const svgBroken = base.replace(
+      "</main>",
+      `<svg viewBox="0 0 24 24"><defs><filter id="dup-glow"></filter><linearGradient id="dup-grad"></linearGradient></defs></svg>
+       <svg viewBox="0 0 24 24"><defs><filter id="dup-glow"></filter><linearGradient id="dup-grad"></linearGradient></defs></svg></main>`,
+    );
+    const svgReport = auditHtmlBundle(svgBroken);
+    assert.equal(svgReport.ok, false);
+    assert.ok(svgReport.issues.some((i) => i.code === "DUPLICATE_SVG_ID" && i.detail === "dup-glow"));
+    assert.ok(svgReport.issues.some((i) => i.code === "DUPLICATE_SVG_ID" && i.detail === "dup-grad"));
+
+    const emojiBroken = base.replace(">Settings</button>", ">🚀 Settings</button>");
+    const emojiReport = auditHtmlBundle(emojiBroken);
+    assert.equal(emojiReport.ok, false);
+    assert.ok(emojiReport.issues.some((i) => i.code === "OS_EMOJI_IN_UI"));
+
+    const oversized = base + "<!--" + "a".repeat(10 * 1024 * 1024 + 64) + "-->";
+    const sizeReport = auditHtmlBundle(oversized);
+    assert.equal(sizeReport.ok, false);
+    assert.ok(sizeReport.issues.some((i) => i.code === "BUNDLE_TOO_LARGE"));
+
+    const surfaceBroken = base
+      .replace(
+        "--ui-surface-highest: color-mix(in srgb, var(--ui-surface) 92%, #ffffff);",
+        "--ui-surface-highest: var(--color-background-tertiary);",
+      )
+      .replace(
+        `<dialog class="kit-settings-dialog" closedby="any" aria-labelledby="settings-title">`,
+        `<dialog class="kit-settings-dialog">`,
+      );
+    const surfaceReport = auditHtmlBundle(surfaceBroken);
+    assert.equal(surfaceReport.ok, false);
+    assert.ok(surfaceReport.issues.some((i) => i.code === "TRANSLUCENT_SURFACE_HIGHEST"));
+    assert.ok(surfaceReport.issues.some((i) => i.code === "INVALID_SETTINGS_DIALOG"));
+  });
+
+  it("accepts Shadow-DOM and runtime-mounted createSettingsDialog bundles when requireSettingsDialog is true", () => {
+    const shadowHtml = buildShadowIsolatedHostileResetHtml();
+    const okReport = auditHtmlBundle(shadowHtml, {
+      requireSettingsDialog: true,
+      forbidLayeredKit: true,
+    });
+    assert.equal(okReport.ok, true, JSON.stringify(okReport.issues, null, 2));
+
+    const noDialogHtml = shadowHtml.replace(
+      /<script>[\s\S]*?<\/script>/,
+      `<script>console.log("no dialog");</script>`,
+    );
+    const missingReport = auditHtmlBundle(noDialogHtml, {
+      requireSettingsDialog: true,
+    });
+    assert.equal(missingReport.ok, false);
+    assert.ok(missingReport.issues.some((i) => i.code === "MISSING_SETTINGS_DIALOG"));
+  });
+
+  it("flags <a download> as DOWNLOAD_ATTR_SWALLOWED warning and parses CLI flags", () => {
+    const html = buildHealthyCleanHtml("", `<a href="blob:123" download="sketch.png">Export</a>`);
+    const report = auditHtmlBundle(html);
+    assert.equal(
+      report.issues.some(
+        (i) => i.code === "DOWNLOAD_ATTR_SWALLOWED" && i.severity === "warning",
+      ),
+      true,
+      `Expected DOWNLOAD_ATTR_SWALLOWED warning, got: ${JSON.stringify(report.issues)}`,
+    );
+
+    const parsed = parseSmokeCliArgs([
+      "--html",
+      "/tmp/app.html",
+      "--screenshots-dir",
+      "/tmp/shots",
+      "--video-dir",
+      "/tmp/videos",
+      "--video-format",
+      "webm",
+      "--prefix",
+      "cli",
+      "--require-browser",
+      "--json",
+    ]);
+    assert.equal(parsed.htmlPath, "/tmp/app.html");
+    assert.equal(parsed.screenshotsDir, "/tmp/shots");
+    assert.equal(parsed.videoDir, "/tmp/videos");
+    assert.equal(parsed.videoFormat, "webm");
+    assert.equal(parsed.prefix, "cli");
+    assert.equal(parsed.requireBrowser, true);
+    assert.equal(parsed.json, true);
+  });
+});

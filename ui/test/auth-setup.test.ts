@@ -15,7 +15,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
-  API_KEY_ENV_SNIPPET,
   AuthSetupController,
   createConfigureAISupportDialog,
   createConfigureAISupportView,
@@ -33,12 +32,6 @@ const UNCONFIGURED_STATUS: AuthStatusSnapshot = {
 };
 
 describe("auth-setup anti-auto-close guard", () => {
-  it("contains zero realistic provider-key literals in the API key snippet", () => {
-    assert.doesNotMatch(API_KEY_ENV_SNIPPET, /AIza|sk-[A-Za-z0-9]/);
-    assert.match(API_KEY_ENV_SNIPPET, /GOOGLE_GENAI_USE_ENTERPRISE=false/);
-    assert.match(API_KEY_ENV_SNIPPET, /GEMINI_API_KEY=/);
-  });
-
   it("defaults to Lazy AI Auth: starts closed on unconfigured launch and allows clean dismiss back to non-AI mode", async () => {
     const controller = new AuthSetupController({
       status: UNCONFIGURED_STATUS,

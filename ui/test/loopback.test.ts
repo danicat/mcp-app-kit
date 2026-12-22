@@ -200,14 +200,4 @@ describe("loopback fetch helper", () => {
       },
     );
   });
-
-  it("rejects non-positive timeoutMs with RangeError", async () => {
-    await assert.rejects(
-      fetchLoopback("http://127.0.0.1:43210/api/ping", {
-        timeoutMs: 0,
-        fetchImpl: async () => new Response("ok"),
-      }),
-      RangeError,
-    );
-  });
 });

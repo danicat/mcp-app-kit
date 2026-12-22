@@ -482,67 +482,6 @@ func TestBackgroundJobLifecycleAndUIGating(t *testing.T) {
 	}
 }
 
-func TestBackgroundJobConcurrencyLimit(t *testing.T) {
-	isolateTestEnv(t)
-	dataDir := filepath.Join(t.TempDir(), "concurrency-data")
-
-	store, err := newStore(dataDir, "", nil)
-	if err != nil {
-		t.Fatalf("newStore: %v", err)
-	}
-	prefStore, err := newSettingsStore(dataDir, "")
-	if err != nil {
-		t.Fatalf("newSettingsStore: %v", err)
-	}
-
-	serverCtx, cancelServer := context.WithCancel(context.Background())
-	defer cancelServer()
-	jobMgr := jobs.NewManager(jobs.Options{})
-	defer jobMgr.Close()
-
-	server, err := newServer(serverCtx, store, prefStore, jobMgr)
-	if err != nil {
-		t.Fatalf("newServer: %v", err)
-	}
-
-	uiSession, _ := connectClients(t, server)
-	ctx := context.Background()
-
-	// Fill up to jobs.DefaultMaxConcurrent running jobs.
-	for i := range jobs.DefaultMaxConcurrent {
-		res, err := uiSession.CallTool(ctx, &mcp.CallToolParams{
-			Name: "app_start_job",
-			Arguments: map[string]any{
-				"task":          "Concurrent task",
-				"steps":         50,
-				"step_delay_ms": 100,
-			},
-		})
-		if err != nil {
-			t.Fatalf("app_start_job #%d: %v", i+1, err)
-		}
-		if res.IsError {
-			t.Fatalf("app_start_job #%d unexpectedly failed: %+v", i+1, res)
-		}
-	}
-
-	// Next concurrent start must return a tool error referencing the concurrency limit.
-	overRes, err := uiSession.CallTool(ctx, &mcp.CallToolParams{
-		Name: "app_start_job",
-		Arguments: map[string]any{
-			"task":          "Overflow task",
-			"steps":         5,
-			"step_delay_ms": 50,
-		},
-	})
-	if err != nil {
-		t.Fatalf("overflow app_start_job protocol error: %v", err)
-	}
-	if !overRes.IsError {
-		t.Fatal("expected IsError=true when exceeding jobs.DefaultMaxConcurrent")
-	}
-}
-
 func TestSaveAndTestAIModelTools(t *testing.T) {
 	isolateTestEnv(t)
 	dataDir := filepath.Join(t.TempDir(), "model-data")

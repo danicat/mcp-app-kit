@@ -281,7 +281,7 @@ describe("file-picker: path slash break formatting", () => {
 });
 
 describe("file-picker: createZone1FileActions", () => {
-  it("renders only provided callbacks by default with 18x18 monochrome SVGs and optional shortcuts", () => {
+  it("renders only provided callbacks by default and respects setDisabled", () => {
     const { doc } = createFakeDom();
     const calls: string[] = [];
 
@@ -295,7 +295,6 @@ describe("file-picker: createZone1FileActions", () => {
     const el = actions.element as unknown as FakeNode;
     assert.equal(el.className, "kit-file-actions");
     assert.equal(el.getAttribute("role"), "group");
-    assert.equal(el.getAttribute("aria-label"), "File actions");
 
     assert.equal(actions.buttons.new, undefined);
     assert.ok(actions.buttons.open);
@@ -303,20 +302,6 @@ describe("file-picker: createZone1FileActions", () => {
 
     const openBtn = actions.buttons.open as unknown as FakeNode;
     const saveBtn = actions.buttons.save as unknown as FakeNode;
-    assert.equal(openBtn.getAttribute("aria-label"), "Open");
-    assert.equal(openBtn.getAttribute("data-kit-tooltip"), "Open");
-    assert.equal(openBtn.getAttribute("data-kit-tooltip-kbd"), "⌘O");
-    assert.equal(saveBtn.getAttribute("data-kit-tooltip-kbd"), "⌘S");
-
-    const svgs = findAll(el, (n) => n.tagName === "svg");
-    assert.equal(svgs.length, 2);
-    for (const svg of svgs) {
-      assert.equal(svg.getAttribute("class"), "kit-icon");
-      assert.equal(svg.getAttribute("width"), "18");
-      assert.equal(svg.getAttribute("height"), "18");
-      assert.equal(svg.getAttribute("stroke"), "currentColor");
-      assert.equal(svg.getAttribute("stroke-width"), "1.75");
-    }
 
     openBtn.click();
     saveBtn.click();

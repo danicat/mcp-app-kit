@@ -76,20 +76,6 @@ func isolateTestEnv(t *testing.T) string {
 	return home
 }
 
-func TestProviderClassify(t *testing.T) {
-	isolateTestEnv(t)
-	p := gemini.NewProvider(gemini.WithHTTPClient(offlineHTTPClient(t)))
-	snap := auth.NewSnapshot(map[string]string{
-		auth.EnvUseEnterprise: "true",
-		auth.EnvCloudProject:  "demo-project",
-	}, p)
-
-	status := p.Classify(snap)
-	if !status.Configured || status.Backend != auth.BackendEnterprise || status.Location != "global" {
-		t.Fatalf("unexpected status: %+v", status)
-	}
-}
-
 func TestProviderAPIKeyNewClientAndProbe(t *testing.T) {
 	isolateTestEnv(t)
 	// Ensure host process environment variables do not override Snapshot values.

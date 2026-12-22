@@ -1,13 +1,13 @@
 {
   "name": "sidepanel-nonai-example-ui",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "private": true,
   "description": "UI build pipeline for the Non-AI Side Panel MCP App example dogfooding @danicat/mcp-app-kit-ui",
   "license": "Apache-2.0",
   "type": "module",
   "scripts": {
     "build": "node build.mjs",
-    "test:smoke": "node --test smoke_test.mjs"
+    "qa:smoke": "REQUIRE_BROWSER=1 node --test smoke_test.mjs"
   },
   "dependencies": {
     "@danicat/mcp-app-kit-ui": "file:../../ui",

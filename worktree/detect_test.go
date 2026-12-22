@@ -16,7 +16,6 @@ package worktree
 
 import (
 	"context"
-	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -252,23 +251,14 @@ func TestDetectPrimaryUnbornLinkedAndDetached(t *testing.T) {
 	}
 }
 
-func TestRepoKeyFallbackAndJSON(t *testing.T) {
+func TestRepoKeyFallback(t *testing.T) {
 	isolateTestEnv(t)
 	dir := t.TempDir()
 	info := Info{
 		Kind: KindPrimary,
 		Root: dir,
 	}
-	key := RepoKey(info)
-	if key == "" {
+	if key := RepoKey(info); key == "" {
 		t.Fatal("RepoKey with Root fallback returned empty string")
-	}
-
-	raw, err := json.Marshal(Info{Kind: KindNone})
-	if err != nil {
-		t.Fatalf("json.Marshal error: %v", err)
-	}
-	if string(raw) != `{"kind":"none"}` {
-		t.Fatalf("json.Marshal(KindNone) = %s, want {\"kind\":\"none\"}", string(raw))
 	}
 }

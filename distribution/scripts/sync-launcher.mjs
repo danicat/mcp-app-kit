@@ -20,7 +20,6 @@ import { fileURLToPath } from 'node:url';
 
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const CANONICAL_LAUNCHER = path.resolve(SCRIPT_DIR, '..', 'bin', 'launch.mjs');
-const CANONICAL_TEST = path.resolve(SCRIPT_DIR, '..', 'bin', 'launch.test.mjs');
 
 function sha256File(filePath) {
   const bytes = fs.readFileSync(filePath);
@@ -30,11 +29,10 @@ function sha256File(filePath) {
 function usage() {
   return [
     'Usage:',
-    '  node sync-launcher.mjs <target-plugin-dir> [--with-test]',
+    '  node sync-launcher.mjs <target-plugin-dir>',
     '  node sync-launcher.mjs --check <target-plugin-dir-or-launch-mjs> [--source <canonical-launch-mjs>]',
     '',
     'Options:',
-    '  --with-test            Also copy canonical launch.test.mjs into <target-plugin-dir>/bin/',
     '  --check <path>         Verify <path> (plugin dir or launch.mjs file) matches canonical launch.mjs byte-for-byte via SHA-256',
     '  --source <path>        Override canonical source launch.mjs for --check',
     '  -h, --help             Show this help message',
@@ -45,7 +43,6 @@ function parseArgs(argv) {
   const opts = {
     mode: 'sync',
     target: '',
-    withTest: false,
     source: CANONICAL_LAUNCHER,
     help: false,
   };
@@ -55,10 +52,6 @@ function parseArgs(argv) {
     if (arg === '-h' || arg === '--help') {
       opts.help = true;
       return opts;
-    }
-    if (arg === '--with-test') {
-      opts.withTest = true;
-      continue;
     }
     if (arg === '--check') {
       if (i + 1 >= argv.length) {
@@ -153,7 +146,7 @@ function copyAtomic(src, dest, mode) {
   }
 }
 
-function runSync(targetRepoDir, withTest) {
+function runSync(targetRepoDir) {
   if (!fs.existsSync(CANONICAL_LAUNCHER)) {
     throw new Error(`Canonical launcher source not found: ${CANONICAL_LAUNCHER}`);
   }
@@ -165,16 +158,6 @@ function runSync(targetRepoDir, withTest) {
   copyAtomic(CANONICAL_LAUNCHER, destLauncher, 0o755);
   const launcherHash = sha256File(destLauncher);
   process.stdout.write(`Synced ${destLauncher} (sha256:${launcherHash})\n`);
-
-  if (withTest) {
-    if (!fs.existsSync(CANONICAL_TEST)) {
-      throw new Error(`Canonical launcher test not found: ${CANONICAL_TEST}`);
-    }
-    const destTest = path.join(targetRepoDir, 'bin', 'launch.test.mjs');
-    copyAtomic(CANONICAL_TEST, destTest, 0o644);
-    const testHash = sha256File(destTest);
-    process.stdout.write(`Synced ${destTest} (sha256:${testHash})\n`);
-  }
 }
 
 function main() {
@@ -187,7 +170,7 @@ function main() {
     runCheck(opts.target, opts.source);
     return;
   }
-  runSync(opts.target, opts.withTest);
+  runSync(opts.target);
 }
 
 try {

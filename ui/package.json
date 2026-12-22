@@ -1,6 +1,6 @@
 {
   "name": "@danicat/mcp-app-kit-ui",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "description": "Shared TypeScript and CSS UI primitives for MCP Apps",
   "license": "Apache-2.0",
   "type": "module",
@@ -86,7 +86,8 @@
   "scripts": {
     "build": "node scripts/embed-css.mjs && tsc && node -e \"import('node:fs').then(fs => { for (const f of ['tokens.css', 'primitives.css', 'auth-setup.css']) fs.copyFileSync('src/' + f, 'dist/' + f); })\"",
     "typecheck": "node scripts/embed-css.mjs && tsc --noEmit && tsc -p tsconfig.test.json --noEmit",
-    "test": "npm run build && node --test test/*.test.ts"
+    "test": "npm run build && node --test test/*.test.ts",
+    "qa:smoke": "npm run build && REQUIRE_BROWSER=1 node --test test/*.qa.ts"
   },
   "peerDependencies": {
     "@modelcontextprotocol/ext-apps": "^2.0.0"
