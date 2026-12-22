@@ -54,7 +54,7 @@ permissions:
 jobs:
   release:
     name: Build, Verify, and Release
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     outputs:
       tag: ${{ steps.meta.outputs.tag }}
       release-url: ${{ steps.publish.outputs.release-url }}

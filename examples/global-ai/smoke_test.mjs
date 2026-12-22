@@ -156,4 +156,57 @@ describe("global-ai example app.html smoke checks", () => {
       }
     }
   });
+
+  it("supports connected App AI Model Test over built-in mockHost RPC bridge", async () => {
+    const requireBrowser = process.env.REQUIRE_BROWSER === "1";
+    const testedModels = [];
+    const result = await runSmokeChecks(APP_HTML_PATH, {
+      requireBrowser,
+      viewportWidths: [720],
+      themes: ["dark"],
+      mockHost: {
+        toolHandlers: {
+          app_get_settings: () => ({
+            configured: true,
+            backend: "gemini_api",
+            env_path: "/tmp/demo/.env",
+            detail: "Gemini API key active.",
+          }),
+          app_get_preferences: () => ({
+            ai_model: "gemini-2.5-flash",
+            default_model: "gemini-2.5-flash",
+            workspace_bound: false,
+          }),
+          test_ai_model: (args) => {
+            testedModels.push(String(args.model));
+            return {
+              ok: true,
+              model: args.model,
+              latency_ms: 18,
+              message: `Verified ${args.model} via mockHost (18 ms).`,
+            };
+          },
+        },
+      },
+      interactions: [
+        {
+          name: "open-settings-and-verify-slotted-model-picker-text",
+          click: "#open-settings-btn",
+          expectVisible: "dialog.kit-settings-dialog",
+          expectText: "App AI Model",
+        },
+        {
+          name: "run-live-test-model-over-mockHost",
+          click: 'button[data-kit-model-action="test"]',
+          expectVisible: 'div[data-kit-model-status="true"]',
+          expectText: "Verified gemini-2.5-flash via mockHost",
+        },
+      ],
+    });
+
+    assert.equal(result.ok, true, JSON.stringify(result.browser.details, null, 2));
+    if (result.browser.status === "passed") {
+      assert.deepEqual(testedModels, ["gemini-2.5-flash"]);
+    }
+  });
 });

@@ -33,6 +33,36 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
+func isolateTestEnv(t *testing.T) string {
+	t.Helper()
+	base := t.TempDir()
+	home := filepath.Join(base, "home")
+	if err := os.MkdirAll(home, 0o700); err != nil {
+		t.Fatalf("mkdir isolated home: %v", err)
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(base, "xdg-config"))
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(base, "xdg-cache"))
+	t.Setenv("LOCALAPPDATA", filepath.Join(base, "localappdata"))
+	t.Setenv("APPDATA", filepath.Join(base, "appdata"))
+	for _, key := range []string{
+		"PLUGIN_DATA",
+		"PLUGIN_ROOT",
+		"CLOUDSDK_CONFIG",
+		"GOOGLE_APPLICATION_CREDENTIALS",
+		"GEMINI_API_KEY",
+		"GOOGLE_API_KEY",
+		"GOOGLE_CLOUD_PROJECT",
+		"GOOGLE_CLOUD_LOCATION",
+		"GOOGLE_GENAI_USE_VERTEXAI",
+		"GOOGLE_GENAI_USE_ENTERPRISE",
+	} {
+		t.Setenv(key, "")
+	}
+	return home
+}
+
 func connectClients(t *testing.T, server *mcp.Server) (uiSession *mcp.ClientSession, cliSession *mcp.ClientSession) {
 	t.Helper()
 	ctx := context.Background()
@@ -88,7 +118,7 @@ func decodeStructured[T any](t *testing.T, res *mcp.CallToolResult) T {
 }
 
 func TestEmptyLaunchAndEnterpriseAuthFlow(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	isolateTestEnv(t)
 	dataDir := filepath.Join(t.TempDir(), "plugin-data")
 
 	var probeCalls atomic.Int32
@@ -226,7 +256,7 @@ func TestEmptyLaunchAndEnterpriseAuthFlow(t *testing.T) {
 }
 
 func TestSetupAuthCLISubcommand(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	isolateTestEnv(t)
 	dataDir := filepath.Join(t.TempDir(), "cli-data")
 	envPath := filepath.Join(dataDir, ".env")
 
@@ -309,7 +339,7 @@ func TestSetupAuthCLISubcommand(t *testing.T) {
 }
 
 func TestBackgroundJobLifecycleAndUIGating(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	isolateTestEnv(t)
 	dataDir := filepath.Join(t.TempDir(), "jobs-data")
 
 	store, err := newStore(dataDir, "", nil)
@@ -453,7 +483,7 @@ func TestBackgroundJobLifecycleAndUIGating(t *testing.T) {
 }
 
 func TestBackgroundJobConcurrencyLimit(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	isolateTestEnv(t)
 	dataDir := filepath.Join(t.TempDir(), "concurrency-data")
 
 	store, err := newStore(dataDir, "", nil)
@@ -514,7 +544,7 @@ func TestBackgroundJobConcurrencyLimit(t *testing.T) {
 }
 
 func TestSaveAndTestAIModelTools(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	isolateTestEnv(t)
 	dataDir := filepath.Join(t.TempDir(), "model-data")
 	workspaceDir := filepath.Join(t.TempDir(), "bound-workspace")
 	if err := os.MkdirAll(workspaceDir, 0o700); err != nil {

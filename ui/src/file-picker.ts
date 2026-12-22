@@ -310,7 +310,7 @@ dialog.kit-file-picker-dialog::backdrop {
 }
 
 .kit-file-picker-item:focus-visible {
-  outline: 2px solid var(--ui-ring);
+  outline: 2px solid var(--ui-ring, var(--_kit-ring));
   outline-offset: 1px;
 }
 

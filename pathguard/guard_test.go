@@ -26,7 +26,38 @@ import (
 	"testing"
 )
 
+func isolateTestEnv(t *testing.T) string {
+	t.Helper()
+	base := t.TempDir()
+	home := filepath.Join(base, "home")
+	if err := os.MkdirAll(home, 0o700); err != nil {
+		t.Fatalf("mkdir isolated home: %v", err)
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(base, "xdg-config"))
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(base, "xdg-cache"))
+	t.Setenv("LOCALAPPDATA", filepath.Join(base, "localappdata"))
+	t.Setenv("APPDATA", filepath.Join(base, "appdata"))
+	for _, key := range []string{
+		"PLUGIN_DATA",
+		"PLUGIN_ROOT",
+		"CLOUDSDK_CONFIG",
+		"GOOGLE_APPLICATION_CREDENTIALS",
+		"GEMINI_API_KEY",
+		"GOOGLE_API_KEY",
+		"GOOGLE_CLOUD_PROJECT",
+		"GOOGLE_CLOUD_LOCATION",
+		"GOOGLE_GENAI_USE_VERTEXAI",
+		"GOOGLE_GENAI_USE_ENTERPRISE",
+	} {
+		t.Setenv(key, "")
+	}
+	return home
+}
+
 func TestDefaultDenyPatterns(t *testing.T) {
+	isolateTestEnv(t)
 	first := DefaultDenyPatterns()
 	required := []string{
 		".ssh", ".gnupg", ".aws", ".kube", ".docker", ".azure", ".gcp",
@@ -50,6 +81,7 @@ func TestDefaultDenyPatterns(t *testing.T) {
 }
 
 func TestNewValidation(t *testing.T) {
+	isolateTestEnv(t)
 	validRoot := t.TempDir()
 	loopDir := t.TempDir()
 	loopA := filepath.Join(loopDir, "loop-a")
@@ -104,6 +136,7 @@ func TestNewValidation(t *testing.T) {
 }
 
 func TestValidateLocal(t *testing.T) {
+	isolateTestEnv(t)
 	g, err := New(Config{})
 	if err != nil {
 		t.Fatalf("New() error: %v", err)
@@ -171,6 +204,7 @@ func TestValidateLocal(t *testing.T) {
 }
 
 func TestDenyWindowsAndSystemPaths(t *testing.T) {
+	isolateTestEnv(t)
 	g, err := New(Config{})
 	if err != nil {
 		t.Fatalf("New() error: %v", err)
@@ -236,6 +270,7 @@ func TestDenyWindowsAndSystemPaths(t *testing.T) {
 }
 
 func TestOpenRootAndAllowlist(t *testing.T) {
+	isolateTestEnv(t)
 	allowedDir := t.TempDir()
 	allowedSubDir := filepath.Join(allowedDir, "sub")
 	if err := os.MkdirAll(allowedSubDir, 0o755); err != nil {
@@ -320,6 +355,7 @@ func TestOpenRootAndAllowlist(t *testing.T) {
 }
 
 func TestResolveReadAndWriteSymlinks(t *testing.T) {
+	isolateTestEnv(t)
 	ws := t.TempDir()
 	outside := t.TempDir()
 
@@ -423,6 +459,7 @@ func TestResolveReadAndWriteSymlinks(t *testing.T) {
 }
 
 func TestPluginRootProtection(t *testing.T) {
+	isolateTestEnv(t)
 	base := t.TempDir()
 	pluginDir := filepath.Join(base, "plugin")
 	siblingDir := filepath.Join(base, "plugin-data")
@@ -477,6 +514,7 @@ func TestPluginRootProtection(t *testing.T) {
 }
 
 func TestWriteFileAtomic(t *testing.T) {
+	isolateTestEnv(t)
 	dir := t.TempDir()
 	target := filepath.Join(dir, "secret.json")
 
@@ -547,6 +585,7 @@ func TestWriteFileAtomic(t *testing.T) {
 }
 
 func TestWriteFileAtomicInRoot(t *testing.T) {
+	isolateTestEnv(t)
 	dir := t.TempDir()
 	subDir := filepath.Join(dir, "nested")
 	if err := os.MkdirAll(subDir, 0o755); err != nil {
@@ -628,6 +667,7 @@ func TestWriteFileAtomicInRoot(t *testing.T) {
 }
 
 func TestMidDotDotDanglingSymlinkEscape(t *testing.T) {
+	isolateTestEnv(t)
 	parent := t.TempDir()
 	root := filepath.Join(parent, "ws")
 	outside := filepath.Join(parent, "outside-secret")
@@ -687,6 +727,7 @@ func TestMidDotDotDanglingSymlinkEscape(t *testing.T) {
 }
 
 func TestResolveRoot(t *testing.T) {
+	isolateTestEnv(t)
 	base := t.TempDir()
 	ws := filepath.Join(base, "workspace")
 	sub := filepath.Join(ws, "sub")
@@ -748,6 +789,7 @@ func TestResolveRoot(t *testing.T) {
 }
 
 func TestEnsureConfined(t *testing.T) {
+	isolateTestEnv(t)
 	base := t.TempDir()
 	rootA := filepath.Join(base, "root-a")
 	rootB := filepath.Join(base, "root-b")
@@ -818,6 +860,7 @@ func TestEnsureConfined(t *testing.T) {
 }
 
 func TestWriteFileAtomicCreatesMissingParentDirs(t *testing.T) {
+	isolateTestEnv(t)
 	base := t.TempDir()
 	target := filepath.Join(base, "a", "b", "c", "state.json")
 
@@ -841,6 +884,7 @@ func TestWriteFileAtomicCreatesMissingParentDirs(t *testing.T) {
 }
 
 func TestEvalDeepestCanonicalizesExistingPrefix(t *testing.T) {
+	isolateTestEnv(t)
 	ws := t.TempDir()
 	existingFile := filepath.Join(ws, "doc.md")
 	if err := os.WriteFile(existingFile, []byte("ok"), 0o644); err != nil {
@@ -954,7 +998,7 @@ func TestEvalDeepestCanonicalizesExistingPrefix(t *testing.T) {
 }
 
 func TestResolveStandaloneAndModeContainment(t *testing.T) {
-	t.Parallel()
+	isolatedHome := isolateTestEnv(t)
 
 	base := t.TempDir()
 	homeDir := filepath.Join(base, "home")
@@ -1035,5 +1079,18 @@ func TestResolveStandaloneAndModeContainment(t *testing.T) {
 	}
 	if got, err := g.ResolveModeRead(wsDir, homeDir, "~/Documents/notes.md"); err == nil {
 		t.Fatalf("ResolveModeRead(bound, tilde path) = %q, want error", got)
+	}
+
+	// 4. Empty homeDir defaults to isolated os.UserHomeDir() (HOME / USERPROFILE).
+	resolvedIsolatedHome, err := g.ResolveRoot(isolatedHome)
+	if err != nil {
+		t.Fatalf("ResolveRoot(isolatedHome): %v", err)
+	}
+	gotDefaultHome, err := g.ResolveStandaloneWrite("", "notes.md")
+	if err != nil {
+		t.Fatalf("ResolveStandaloneWrite(default home) error: %v", err)
+	}
+	if want := filepath.Join(resolvedIsolatedHome, "notes.md"); gotDefaultHome != want {
+		t.Fatalf("ResolveStandaloneWrite(default home) = %q, want %q", gotDefaultHome, want)
 	}
 }

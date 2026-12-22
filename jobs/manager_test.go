@@ -19,11 +19,58 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"os"
+	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 )
+
+func TestMain(m *testing.M) {
+	base, err := os.MkdirTemp("", "mcp-app-kit-jobs-env-*")
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "create isolated test env dir: %v\n", err)
+		os.Exit(1)
+	}
+	home := filepath.Join(base, "home")
+	if err := os.MkdirAll(home, 0o700); err != nil {
+		_ = os.RemoveAll(base)
+		fmt.Fprintf(os.Stderr, "create isolated test home: %v\n", err)
+		os.Exit(1)
+	}
+	for k, v := range map[string]string{
+		"HOME":            home,
+		"USERPROFILE":     home,
+		"XDG_CONFIG_HOME": filepath.Join(base, "xdg-config"),
+		"XDG_CACHE_HOME":  filepath.Join(base, "xdg-cache"),
+		"LOCALAPPDATA":    filepath.Join(base, "localappdata"),
+		"APPDATA":         filepath.Join(base, "appdata"),
+	} {
+		if err := os.Setenv(k, v); err != nil {
+			_ = os.RemoveAll(base)
+			fmt.Fprintf(os.Stderr, "setenv %s: %v\n", k, err)
+			os.Exit(1)
+		}
+	}
+	for _, k := range []string{
+		"PLUGIN_DATA",
+		"PLUGIN_ROOT",
+		"CLOUDSDK_CONFIG",
+		"GOOGLE_APPLICATION_CREDENTIALS",
+		"GEMINI_API_KEY",
+		"GOOGLE_API_KEY",
+		"GOOGLE_CLOUD_PROJECT",
+		"GOOGLE_CLOUD_LOCATION",
+		"GOOGLE_GENAI_USE_VERTEXAI",
+		"GOOGLE_GENAI_USE_ENTERPRISE",
+	} {
+		_ = os.Unsetenv(k)
+	}
+	code := m.Run()
+	_ = os.RemoveAll(base)
+	os.Exit(code)
+}
 
 func waitForDone(t *testing.T, m *Manager, id string) Snapshot {
 	t.Helper()

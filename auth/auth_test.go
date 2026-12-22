@@ -34,6 +34,36 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
+func isolateTestEnv(t *testing.T) string {
+	t.Helper()
+	base := t.TempDir()
+	home := filepath.Join(base, "home")
+	if err := os.MkdirAll(home, 0o700); err != nil {
+		t.Fatalf("mkdir isolated home: %v", err)
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(base, "xdg-config"))
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(base, "xdg-cache"))
+	t.Setenv("LOCALAPPDATA", filepath.Join(base, "localappdata"))
+	t.Setenv("APPDATA", filepath.Join(base, "appdata"))
+	for _, key := range []string{
+		"PLUGIN_DATA",
+		"PLUGIN_ROOT",
+		"CLOUDSDK_CONFIG",
+		"GOOGLE_APPLICATION_CREDENTIALS",
+		"GEMINI_API_KEY",
+		"GOOGLE_API_KEY",
+		"GOOGLE_CLOUD_PROJECT",
+		"GOOGLE_CLOUD_LOCATION",
+		"GOOGLE_GENAI_USE_VERTEXAI",
+		"GOOGLE_GENAI_USE_ENTERPRISE",
+	} {
+		t.Setenv(key, "")
+	}
+	return home
+}
+
 func newTestProvider(probe func(context.Context, auth.Snapshot) error) auth.Provider {
 	return auth.StaticProvider{
 		Classifier: auth.ClassifyGemini,
@@ -60,6 +90,7 @@ func newTestStore(t *testing.T, opts ...func(*auth.StoreOptions)) *auth.Store {
 }
 
 func TestNewStoreValidation(t *testing.T) {
+	isolateTestEnv(t)
 	dir := t.TempDir()
 	prov := newTestProvider(nil)
 
@@ -102,6 +133,7 @@ func TestNewStoreValidation(t *testing.T) {
 }
 
 func TestStoreIsolationAndNoGlobalEnvMutation(t *testing.T) {
+	isolateTestEnv(t)
 	t.Setenv(auth.EnvGeminiAPIKey, "host-env-secret-value")
 	t.Setenv(auth.EnvCloudProject, "host-env-project")
 
@@ -174,6 +206,7 @@ func TestStoreIsolationAndNoGlobalEnvMutation(t *testing.T) {
 }
 
 func TestStoreWriteKeysValidationAndReloadHook(t *testing.T) {
+	isolateTestEnv(t)
 	var reloaded atomic.Int32
 	store := newTestStore(t, func(o *auth.StoreOptions) {
 		o.OnReload = func(auth.Snapshot) error {
@@ -213,6 +246,7 @@ func TestStoreWriteKeysValidationAndReloadHook(t *testing.T) {
 }
 
 func TestClassifyGemini(t *testing.T) {
+	isolateTestEnv(t)
 	cases := []struct {
 		name           string
 		values         map[string]string
@@ -334,6 +368,7 @@ func TestClassifyGemini(t *testing.T) {
 }
 
 func TestConfigureEnterpriseDoesNotProbe(t *testing.T) {
+	isolateTestEnv(t)
 	probed := false
 	store := newTestStore(t, func(o *auth.StoreOptions) {
 		o.Provider = newTestProvider(func(context.Context, auth.Snapshot) error {
@@ -362,6 +397,7 @@ func TestConfigureEnterpriseDoesNotProbe(t *testing.T) {
 }
 
 func TestRefreshAndProbe(t *testing.T) {
+	isolateTestEnv(t)
 	t.Run("missing env file fails fast", func(t *testing.T) {
 		store := newTestStore(t)
 		if _, err := store.RefreshAndProbe(context.Background(), ""); err == nil {
@@ -491,6 +527,7 @@ func TestRefreshAndProbe(t *testing.T) {
 }
 
 func TestRunSetupCLI(t *testing.T) {
+	isolateTestEnv(t)
 	store := newTestStore(t)
 
 	run := func(args []string) (string, string, error) {
@@ -570,6 +607,7 @@ func TestRunSetupCLI(t *testing.T) {
 }
 
 func TestRegisterAuthTools(t *testing.T) {
+	isolateTestEnv(t)
 	var probeErr error
 	var probeCalls atomic.Int32
 	store := newTestStore(t, func(o *auth.StoreOptions) {
@@ -725,6 +763,7 @@ func decodePayload(t *testing.T, res *mcp.CallToolResult) auth.SettingsPayload {
 }
 
 func TestStoreConcurrency(t *testing.T) {
+	isolateTestEnv(t)
 	store := newTestStore(t)
 	if err := store.WriteKeys(map[string]string{
 		auth.EnvUseEnterprise: "true",
@@ -819,6 +858,7 @@ func TestStoreConcurrency(t *testing.T) {
 }
 
 func TestRefreshAndProbeDoesNotBlockSettings(t *testing.T) {
+	isolateTestEnv(t)
 	probeStarted := make(chan struct{})
 	releaseProbe := make(chan struct{})
 
@@ -868,6 +908,7 @@ func TestRefreshAndProbeDoesNotBlockSettings(t *testing.T) {
 }
 
 func TestNULByteValidationFailsFast(t *testing.T) {
+	isolateTestEnv(t)
 	t.Run("NewStore rejects NUL in managed key and EnvTemplate", func(t *testing.T) {
 		prov := newTestProvider(nil)
 		if _, err := auth.NewStore(auth.StoreOptions{
@@ -943,6 +984,7 @@ func TestNULByteValidationFailsFast(t *testing.T) {
 }
 
 func TestSnapshotRevisionAndCacheConsistency(t *testing.T) {
+	isolateTestEnv(t)
 	var (
 		reloadCount atomic.Int32
 		lastRev     atomic.Uint64
@@ -1043,6 +1085,7 @@ func TestSnapshotRevisionAndCacheConsistency(t *testing.T) {
 }
 
 func TestStoreCustomEnvTemplate(t *testing.T) {
+	isolateTestEnv(t)
 	const customTemplate = "# Custom plugin .env template\n# Uncomment one option below:\n# GEMINI_API_KEY=\n"
 	store := newTestStore(t, func(o *auth.StoreOptions) {
 		o.EnvTemplate = customTemplate

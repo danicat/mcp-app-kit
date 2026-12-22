@@ -1,6 +1,6 @@
 {
   "name": "@danicat/mcp-app-kit-ui",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Shared TypeScript and CSS UI primitives for MCP Apps",
   "license": "Apache-2.0",
   "type": "module",
@@ -99,7 +99,7 @@
   "devDependencies": {
     "@modelcontextprotocol/ext-apps": "^2.2.0",
     "@types/node": "^22.0.0",
-    "playwright-core": "^1.66.1",
+    "playwright-core": "^1.53.1",
     "typescript": "^5.8.3"
   }
 }

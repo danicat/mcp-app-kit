@@ -15,7 +15,8 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, renameSync, statSync, unlinkSync } from "node:fs";
 import { readFile } from "node:fs/promises";
-import { homedir } from "node:os";
+import { createServer, type Server } from "node:http";
+import { homedir, userInfo } from "node:os";
 import { basename, extname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
@@ -54,8 +55,45 @@ export interface SmokeInteraction {
   expectVisible?: string;
   /** Optional Shadow-piercing CSS selector expected to be hidden or absent after clicking. */
   expectHidden?: string;
-  /** Optional text substring expected to appear (inside `expectVisible` if given, else document + Shadow DOM). */
+  /** Optional text substring expected to appear (inside `expectVisible` if given, else document + Shadow DOM + slotted light DOM). */
   expectText?: string;
+  /** Close any open `<dialog>` modals before executing this step. Defaults to automatic (closes open dialogs when `click` targets an element outside them). */
+  resetModals?: boolean;
+  /** Maximum milliseconds to wait for async UI/RPC updates after clicking. Defaults to `1500`. */
+  timeoutMs?: number;
+}
+
+export type SmokeMockToolHandler =
+  | Record<string, unknown>
+  | ((
+      args: Record<string, unknown>,
+      meta: { name: string; theme: "light" | "dark" },
+    ) => Record<string, unknown> | Promise<Record<string, unknown>>);
+
+export type SmokeMockResourceHandler =
+  | string
+  | Record<string, unknown>
+  | ((
+      uri: string,
+    ) => string | Record<string, unknown> | Promise<string | Record<string, unknown>>);
+
+export interface SmokeMockHostOptions {
+  /** Host info returned during `ui/initialize`. Defaults to `{ name: "mcp-app-kit-smoke-host", version: "1.0.0" }`. */
+  hostInfo?: { name: string; version: string };
+  /** Host capabilities advertised during `ui/initialize`. Defaults to `{ message: {}, serverTools: {}, serverResources: {} }`. */
+  hostCapabilities?: Record<string, unknown>;
+  /** Additional host context fields merged into `ui/initialize` (`theme` is always synced to the active smoke theme). */
+  hostContext?: Record<string, unknown>;
+  /** Optional initial `ui/notifications/tool-result` payload pushed right after `ui/notifications/initialized`. */
+  initialToolResult?: Record<string, unknown>;
+  /** Map of MCP server tool names to static result objects or Node handler functions invoked on `tools/call`. */
+  toolHandlers?: Readonly<Record<string, SmokeMockToolHandler>>;
+  /** Map of MCP resource URIs to static contents or Node handler functions invoked on `resources/read`. */
+  resourceHandlers?: Readonly<Record<string, SmokeMockResourceHandler>>;
+  /** Optional handler invoked when the app sends `ui/message` (e.g., Bind to Workspace or Agent Dock). */
+  onMessage?: (
+    params: Record<string, unknown>,
+  ) => Record<string, unknown> | void | Promise<Record<string, unknown> | void>;
 }
 
 export interface SmokeCaptureState {
@@ -107,6 +145,10 @@ export interface SmokeChecksOptions extends HtmlAuditOptions {
   recordVideo?: SmokeRecordVideoOptions | null;
   /** Optional app-specific click & state probes (Shadow-DOM-piercing). */
   interactions?: readonly SmokeInteraction[];
+  /** When true, runs each `interactions` entry on a fresh page instead of sharing one page. Defaults to `false`. */
+  isolateInteractions?: boolean;
+  /** Optional opt-in mock MCP Host-RPC bridge (`ui/initialize`, `tools/call`, `resources/read`, `ui/message`) for connected smoke & showcase runs. */
+  mockHost?: SmokeMockHostOptions;
   /** Optional additional UI states to activate, audit, and screenshot when `screenshotsDir` is set. */
   captureStates?: readonly SmokeCaptureState[];
 }
@@ -142,12 +184,25 @@ interface PlaywrightVideoLike {
   path: () => Promise<string>;
 }
 
+interface PlaywrightFrameLike {
+  name?: () => string;
+  evaluate: <T, Arg = unknown>(
+    fn: ((arg: Arg) => T | Promise<T>) | (() => T | Promise<T>),
+    arg?: Arg,
+  ) => Promise<T>;
+}
+
 interface PlaywrightPageLike {
   on: (event: string, listener: (...args: unknown[]) => void) => void;
   addInitScript: (script: string | (() => void)) => Promise<void>;
+  exposeFunction?: (
+    name: string,
+    fn: (...args: unknown[]) => unknown,
+  ) => Promise<void>;
   emulateMedia: (params: { colorScheme?: "light" | "dark" | null }) => Promise<void>;
   goto: (url: string, opts?: Record<string, unknown>) => Promise<unknown>;
   setViewportSize: (size: { width: number; height: number }) => Promise<void>;
+  frames?: () => PlaywrightFrameLike[];
   evaluate: <T, Arg = unknown>(
     fn: ((arg: Arg) => T | Promise<T>) | (() => T | Promise<T>),
     arg?: Arg,
@@ -260,24 +315,66 @@ function findBinaryInDir(dir: string, depth: number): string | null {
   return null;
 }
 
-function scanPlaywrightCacheDirs(): string | null {
-  const home = homedir();
-  const cacheDirs: string[] = [];
+function getCandidatePlaywrightCacheDirs(): string[] {
+  const dirs: string[] = [];
+  const add = (p?: string): void => {
+    if (p && p.trim().length > 0 && !dirs.includes(p)) {
+      dirs.push(p);
+    }
+  };
+
   if (
     process.env.PLAYWRIGHT_BROWSERS_PATH &&
     process.env.PLAYWRIGHT_BROWSERS_PATH !== "0"
   ) {
-    cacheDirs.push(process.env.PLAYWRIGHT_BROWSERS_PATH);
-  }
-  cacheDirs.push(join(home, "Library", "Caches", "ms-playwright"));
-  cacheDirs.push(join(home, ".cache", "ms-playwright"));
-  if (process.env.LOCALAPPDATA) {
-    cacheDirs.push(join(process.env.LOCALAPPDATA, "ms-playwright"));
-  } else {
-    cacheDirs.push(join(home, "AppData", "Local", "ms-playwright"));
+    add(process.env.PLAYWRIGHT_BROWSERS_PATH);
   }
 
-  for (const cacheDir of cacheDirs) {
+  const homes: string[] = [];
+  const envHome = homedir();
+  if (envHome) {
+    homes.push(envHome);
+  }
+  try {
+    const osHome = userInfo().homedir;
+    if (osHome && !homes.includes(osHome)) {
+      homes.push(osHome);
+    }
+  } catch {
+    // Ignore when passwd entry is unavailable (e.g., stripped container UIDs).
+  }
+
+  for (const h of homes) {
+    add(join(h, "Library", "Caches", "ms-playwright"));
+    add(join(h, ".cache", "ms-playwright"));
+    add(join(h, "AppData", "Local", "ms-playwright"));
+  }
+  if (process.env.LOCALAPPDATA) {
+    add(join(process.env.LOCALAPPDATA, "ms-playwright"));
+  }
+  return dirs;
+}
+
+function findPlaywrightFfmpegCacheDir(): string | null {
+  for (const cacheDir of getCandidatePlaywrightCacheDirs()) {
+    if (!existsSync(cacheDir)) {
+      continue;
+    }
+    let entries: string[];
+    try {
+      entries = readdirSync(cacheDir);
+    } catch {
+      continue;
+    }
+    if (entries.some((name) => /^ffmpeg-\d+$/.test(name))) {
+      return cacheDir;
+    }
+  }
+  return null;
+}
+
+function scanPlaywrightCacheDirs(): string | null {
+  for (const cacheDir of getCandidatePlaywrightCacheDirs()) {
     if (!existsSync(cacheDir)) {
       continue;
     }
@@ -334,24 +431,53 @@ function getSystemChromiumCandidates(): string[] {
 }
 
 async function tryImportPlaywright(): Promise<ImportedPlaywright | null> {
-  const packages: readonly ("playwright" | "playwright-core")[] = [
-    "playwright",
-    "playwright-core",
-  ];
-  for (const pkgName of packages) {
-    try {
-      const mod = (await import(pkgName)) as { chromium?: unknown };
-      if (mod && typeof mod.chromium === "object" && mod.chromium !== null) {
-        return {
-          packageName: pkgName,
-          mod: mod as PlaywrightModuleLike,
-        };
-      }
-    } catch {
-      // Try next package candidate.
+  // Playwright evaluates `registryDirectory` once at module-load time via an IIFE
+  // that reads PLAYWRIGHT_BROWSERS_PATH (falling back to HOME / XDG_CACHE_HOME).
+  // When a test harness isolates HOME without setting PLAYWRIGHT_BROWSERS_PATH,
+  // pre-seed PLAYWRIGHT_BROWSERS_PATH from the real user's ms-playwright cache
+  // BEFORE importing playwright/playwright-core so both Chromium and bundled
+  // ffmpeg video recording resolve cleanly without mutating caller env afterward.
+  let restoredBrowsersPath = false;
+  const prevBrowsersPath = process.env.PLAYWRIGHT_BROWSERS_PATH;
+  if (!prevBrowsersPath) {
+    const discovered =
+      findPlaywrightFfmpegCacheDir() ??
+      getCandidatePlaywrightCacheDirs().find((d) => existsSync(d)) ??
+      null;
+    if (discovered) {
+      process.env.PLAYWRIGHT_BROWSERS_PATH = discovered;
+      restoredBrowsersPath = true;
     }
   }
-  return null;
+
+  try {
+    const packages: readonly ("playwright" | "playwright-core")[] = [
+      "playwright",
+      "playwright-core",
+    ];
+    for (const pkgName of packages) {
+      try {
+        const mod = (await import(pkgName)) as { chromium?: unknown };
+        if (mod && typeof mod.chromium === "object" && mod.chromium !== null) {
+          return {
+            packageName: pkgName,
+            mod: mod as PlaywrightModuleLike,
+          };
+        }
+      } catch {
+        // Try next package candidate.
+      }
+    }
+    return null;
+  } finally {
+    if (restoredBrowsersPath) {
+      if (prevBrowsersPath === undefined) {
+        delete process.env.PLAYWRIGHT_BROWSERS_PATH;
+      } else {
+        process.env.PLAYWRIGHT_BROWSERS_PATH = prevBrowsersPath;
+      }
+    }
+  }
 }
 
 /**
@@ -1012,17 +1138,370 @@ function sanitizeSegment(raw: string): string {
   return cleaned || "app";
 }
 
-async function setupPageForThemeAndViewport(
+function normalizeMockToolResult(raw: unknown): Record<string, unknown> {
+  if (raw && typeof raw === "object") {
+    const obj = raw as Record<string, unknown>;
+    if (Array.isArray(obj.content)) {
+      return obj;
+    }
+    return {
+      content: [{ type: "text", text: JSON.stringify(obj) }],
+      structuredContent: obj,
+    };
+  }
+  return {
+    content: [{ type: "text", text: String(raw ?? "") }],
+  };
+}
+
+function normalizeMockResourceResult(
+  uri: string,
+  raw: unknown,
+): Record<string, unknown> {
+  if (typeof raw === "string") {
+    return {
+      contents: [{ uri, mimeType: "text/plain", text: raw }],
+    };
+  }
+  if (raw && typeof raw === "object") {
+    const obj = raw as Record<string, unknown>;
+    if (Array.isArray(obj.contents)) {
+      return obj;
+    }
+    return {
+      contents: [{ uri, mimeType: "application/json", text: JSON.stringify(obj) }],
+    };
+  }
+  return { contents: [] };
+}
+
+const MOCK_HOST_WRAPPER_HTML = `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="color-scheme" content="light dark" />
+  <title>MCP App Kit Mock Host</title>
+  <style>
+    html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; }
+    iframe#kit-mock-host-app { position: fixed; inset: 0; width: 100vw; height: 100vh; border: 0; margin: 0; padding: 0; display: block; }
+  </style>
+</head>
+<body>
+  <iframe id="kit-mock-host-app" name="kit-mock-host-app" src="/app.html"></iframe>
+  <script>
+    (() => {
+      const iframe = document.getElementById("kit-mock-host-app");
+      window.addEventListener("message", (event) => {
+        if (!iframe || event.source !== iframe.contentWindow) return;
+        const msg = event.data;
+        if (!msg || typeof msg !== "object" || msg.jsonrpc !== "2.0" || typeof msg.method !== "string") {
+          return;
+        }
+        if (typeof globalThis.__kitSmokeHostRpc !== "function") return;
+        Promise.resolve(globalThis.__kitSmokeHostRpc(msg))
+          .then((res) => {
+            if (!res || typeof res !== "object" || !iframe.contentWindow) return;
+            if (res.reply) {
+              iframe.contentWindow.postMessage(res.reply, "*");
+            }
+            if (Array.isArray(res.notifications)) {
+              for (const notif of res.notifications) {
+                iframe.contentWindow.postMessage(notif, "*");
+              }
+            }
+          })
+          .catch(() => {
+            // Ignore post-close transport rejection.
+          });
+      });
+    })();
+  </script>
+</body>
+</html>`;
+
+async function startMockHostServer(htmlPath: string): Promise<{
+  hostUrl: string;
+  close: () => Promise<void>;
+}> {
+  const htmlContent = await readFile(resolve(htmlPath), "utf8");
+  const server: Server = createServer((req, res) => {
+    const reqUrl = (req.url ?? "/").split("?")[0];
+    if (reqUrl === "/app.html") {
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      res.end(htmlContent);
+      return;
+    }
+    res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+    res.end(MOCK_HOST_WRAPPER_HTML);
+  });
+
+  await new Promise<void>((resolveListen, rejectListen) => {
+    server.once("error", rejectListen);
+    server.listen(0, "127.0.0.1", () => {
+      server.removeListener("error", rejectListen);
+      resolveListen();
+    });
+  });
+
+  const addr = server.address();
+  const port = typeof addr === "object" && addr ? addr.port : 0;
+  return {
+    hostUrl: `http://127.0.0.1:${port}/host`,
+    close: () =>
+      new Promise<void>((resolveClose) => {
+        server.close(() => resolveClose());
+      }),
+  };
+}
+
+async function installMockHostBridge(
   page: PlaywrightPageLike,
-  fileUrl: string,
-  viewport: SmokeViewport,
+  mockHost: SmokeMockHostOptions,
   theme: "light" | "dark",
 ): Promise<void> {
+  if (typeof page.exposeFunction !== "function") {
+    return;
+  }
+
+  await page.exposeFunction(
+    "__kitSmokeHostRpc",
+    async (rawMsg: unknown): Promise<{
+      reply?: Record<string, unknown>;
+      notifications?: Record<string, unknown>[];
+    } | null> => {
+      if (!rawMsg || typeof rawMsg !== "object") {
+        return null;
+      }
+      const msg = rawMsg as {
+        jsonrpc?: string;
+        id?: string | number;
+        method?: string;
+        params?: Record<string, unknown>;
+      };
+      const method = msg.method ?? "";
+      const hasId = msg.id !== undefined;
+
+      if (method === "ui/initialize") {
+        const requestedVersion =
+          typeof msg.params?.protocolVersion === "string"
+            ? msg.params.protocolVersion
+            : "2025-11-21";
+        return {
+          reply: {
+            jsonrpc: "2.0",
+            id: msg.id,
+            result: {
+              protocolVersion: requestedVersion,
+              hostInfo: mockHost.hostInfo ?? {
+                name: "mcp-app-kit-smoke-host",
+                version: "1.0.0",
+              },
+              hostCapabilities: mockHost.hostCapabilities ?? {
+                message: {},
+                serverTools: {},
+                serverResources: {},
+              },
+              hostContext: {
+                ...(mockHost.hostContext ?? {}),
+                theme,
+              },
+            },
+          },
+        };
+      }
+
+      if (method === "ui/notifications/initialized") {
+        if (mockHost.initialToolResult) {
+          return {
+            notifications: [
+              {
+                jsonrpc: "2.0",
+                method: "ui/notifications/tool-result",
+                params: normalizeMockToolResult(mockHost.initialToolResult),
+              },
+            ],
+          };
+        }
+        return null;
+      }
+
+      if (method === "tools/call") {
+        const toolName = String(msg.params?.name ?? "");
+        const toolArgs =
+          msg.params?.arguments && typeof msg.params.arguments === "object"
+            ? (msg.params.arguments as Record<string, unknown>)
+            : {};
+        const handler = mockHost.toolHandlers?.[toolName];
+        if (!handler) {
+          return hasId
+            ? {
+                reply: {
+                  jsonrpc: "2.0",
+                  id: msg.id,
+                  result: {
+                    isError: true,
+                    content: [
+                      {
+                        type: "text",
+                        text: `Mock MCP host: no toolHandler registered for "${toolName}".`,
+                      },
+                    ],
+                  },
+                },
+              }
+            : null;
+        }
+        try {
+          const out =
+            typeof handler === "function"
+              ? await handler(toolArgs, { name: toolName, theme })
+              : handler;
+          return hasId
+            ? {
+                reply: {
+                  jsonrpc: "2.0",
+                  id: msg.id,
+                  result: normalizeMockToolResult(out),
+                },
+              }
+            : null;
+        } catch (err) {
+          const errMsg = err instanceof Error ? err.message : String(err);
+          return hasId
+            ? {
+                reply: {
+                  jsonrpc: "2.0",
+                  id: msg.id,
+                  result: {
+                    isError: true,
+                    content: [{ type: "text", text: errMsg }],
+                  },
+                },
+              }
+            : null;
+        }
+      }
+
+      if (method === "resources/read") {
+        const uri = String(msg.params?.uri ?? "");
+        const handler = mockHost.resourceHandlers?.[uri];
+        if (handler === undefined) {
+          return hasId
+            ? {
+                reply: {
+                  jsonrpc: "2.0",
+                  id: msg.id,
+                  error: {
+                    code: -32602,
+                    message: `Mock MCP host: no resourceHandler registered for "${uri}".`,
+                  },
+                },
+              }
+            : null;
+        }
+        try {
+          const out = typeof handler === "function" ? await handler(uri) : handler;
+          return hasId
+            ? {
+                reply: {
+                  jsonrpc: "2.0",
+                  id: msg.id,
+                  result: normalizeMockResourceResult(uri, out),
+                },
+              }
+            : null;
+        } catch (err) {
+          const errMsg = err instanceof Error ? err.message : String(err);
+          return hasId
+            ? {
+                reply: {
+                  jsonrpc: "2.0",
+                  id: msg.id,
+                  error: { code: -32000, message: errMsg },
+                },
+              }
+            : null;
+        }
+      }
+
+      if (method === "ui/message") {
+        try {
+          const out = await mockHost.onMessage?.(msg.params ?? {});
+          return hasId
+            ? {
+                reply: {
+                  jsonrpc: "2.0",
+                  id: msg.id,
+                  result:
+                    out && typeof out === "object" ? out : { isError: false },
+                },
+              }
+            : null;
+        } catch (err) {
+          const errMsg = err instanceof Error ? err.message : String(err);
+          return hasId
+            ? {
+                reply: {
+                  jsonrpc: "2.0",
+                  id: msg.id,
+                  result: { isError: true, message: errMsg },
+                },
+              }
+            : null;
+        }
+      }
+
+      if (method === "ui/update-model-context" || method === "ui/open-link") {
+        return hasId
+          ? { reply: { jsonrpc: "2.0", id: msg.id, result: {} } }
+          : null;
+      }
+
+      if (method.startsWith("ui/notifications/") || method.startsWith("notifications/")) {
+        return null;
+      }
+
+      return hasId
+        ? {
+            reply: {
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: {},
+            },
+          }
+        : null;
+    },
+  );
+
+  // Exposed on the top-level mock host wrapper page; receives real iframe postMessage JSON-RPC calls.
+}
+
+async function setupPageForThemeAndViewport(
+  page: PlaywrightPageLike,
+  targetUrl: string,
+  viewport: SmokeViewport,
+  theme: "light" | "dark",
+  mockHost?: SmokeMockHostOptions,
+): Promise<PlaywrightFrameLike> {
+  if (mockHost) {
+    await installMockHostBridge(page, mockHost, theme);
+  }
   await page.addInitScript(IN_PAGE_SMOKE_RUNTIME);
   await page.emulateMedia({ colorScheme: theme });
-  await page.goto(fileUrl, { waitUntil: "load" });
   await page.setViewportSize(viewport);
-  await page.evaluate(async (targetTheme: "light" | "dark") => {
+  await page.goto(targetUrl, { waitUntil: "load" });
+
+  let evalTarget: PlaywrightFrameLike = page;
+  if (mockHost && typeof page.frames === "function") {
+    const appFrame = page
+      .frames()
+      .find((f) => typeof f.name === "function" && f.name() === "kit-mock-host-app");
+    if (appFrame) {
+      evalTarget = appFrame;
+    }
+  }
+
+  await evalTarget.evaluate(async (targetTheme: "light" | "dark") => {
     document.documentElement.setAttribute("data-theme", targetTheme);
     document.documentElement.style.colorScheme = targetTheme;
     const smoke = (
@@ -1032,6 +1511,21 @@ async function setupPageForThemeAndViewport(
     ).__kitSmoke;
     await smoke.settleTransitions();
   }, theme);
+
+  // Give connected mockHost apps a brief settle window after ui/initialize + initialToolResult.
+  if (mockHost) {
+    await new Promise((r) => setTimeout(r, 60));
+    await evalTarget.evaluate(async () => {
+      const smoke = (
+        globalThis as unknown as {
+          __kitSmoke: { waitFrames: () => Promise<void> };
+        }
+      ).__kitSmoke;
+      await smoke.waitFrames();
+    });
+  }
+
+  return evalTarget;
 }
 
 let cachedFfmpegAvailable: boolean | null = null;
@@ -1198,14 +1692,36 @@ async function runPlaywrightSmoke(
   if (screenshotsDir) {
     mkdirSync(screenshotsDir, { recursive: true });
   }
+  let prevPlaywrightBrowsersPath: string | undefined;
+  let restoredPlaywrightBrowsersPath = false;
   if (videoConfig) {
     mkdirSync(videoConfig.dir, { recursive: true });
+    if (!process.env.PLAYWRIGHT_BROWSERS_PATH) {
+      const ffmpegCache = findPlaywrightFfmpegCacheDir();
+      if (ffmpegCache) {
+        prevPlaywrightBrowsersPath = process.env.PLAYWRIGHT_BROWSERS_PATH;
+        process.env.PLAYWRIGHT_BROWSERS_PATH = ffmpegCache;
+        restoredPlaywrightBrowsersPath = true;
+      }
+    }
   }
 
-  const browser = await pw.chromium.launch({
-    headless: true,
-    executablePath,
-  });
+  let browser: PlaywrightBrowserLike;
+  try {
+    browser = await pw.chromium.launch({
+      headless: true,
+      executablePath,
+    });
+  } catch (err) {
+    if (restoredPlaywrightBrowsersPath) {
+      if (prevPlaywrightBrowsersPath === undefined) {
+        delete process.env.PLAYWRIGHT_BROWSERS_PATH;
+      } else {
+        process.env.PLAYWRIGHT_BROWSERS_PATH = prevPlaywrightBrowsersPath;
+      }
+    }
+    throw err;
+  }
 
   const capturedSettingsThemes = new Set<string>();
   const capturedAuthThemes = new Set<string>();
@@ -1214,8 +1730,14 @@ async function runPlaywrightSmoke(
     viewports[0] ?? DEFAULT_VIEWPORTS[0]!,
   );
 
+  let mockHostServer: { hostUrl: string; close: () => Promise<void> } | null = null;
   try {
-    const fileUrl = pathToFileURL(resolve(htmlPath)).href;
+    if (opts.mockHost) {
+      mockHostServer = await startMockHostServer(htmlPath);
+    }
+    const targetUrl = mockHostServer
+      ? mockHostServer.hostUrl
+      : pathToFileURL(resolve(htmlPath)).href;
 
     for (const viewport of viewports) {
       for (const theme of themes) {
@@ -1241,7 +1763,13 @@ async function runPlaywrightSmoke(
         });
 
         try {
-          await setupPageForThemeAndViewport(page, fileUrl, viewport, theme);
+          const frame = await setupPageForThemeAndViewport(
+            page,
+            targetUrl,
+            viewport,
+            theme,
+            opts.mockHost,
+          );
 
           // Capture resting state screenshot
           if (screenshotsDir) {
@@ -1254,7 +1782,7 @@ async function runPlaywrightSmoke(
           }
 
           // 1-3: Overflow + [hidden] + Box-Model + WCAG Contrast + Main-page tabs
-          const mainCheck = await page.evaluate(
+          const mainCheck = await frame.evaluate(
             async (arg: { theme: "light" | "dark"; label: string }) => {
               const smoke = (
                 globalThis as unknown as {
@@ -1323,7 +1851,7 @@ async function runPlaywrightSmoke(
           }
 
           // 4: Settings <dialog> centering, open-state checks, tabs, screenshot & Escape dismissal
-          const dialogPresence = await page.evaluate(() => {
+          const dialogPresence = await frame.evaluate(() => {
             const smoke = (
               globalThis as unknown as {
                 __kitSmoke: {
@@ -1340,7 +1868,7 @@ async function runPlaywrightSmoke(
 
           if (dialogPresence.hasTrigger || dialogPresence.hasDialog) {
             // Try clicking trigger first
-            let isOpen = await page.evaluate(async () => {
+            let isOpen = await frame.evaluate(async () => {
               const smoke = (
                 globalThis as unknown as {
                   __kitSmoke: {
@@ -1360,10 +1888,11 @@ async function runPlaywrightSmoke(
 
             // Fallback: try Control+, / Meta+, shortcut
             if (!isOpen) {
+              await frame.evaluate(() => window.focus());
               await page.keyboard.press(
                 process.platform === "darwin" ? "Meta+," : "Control+,",
               );
-              isOpen = await page.evaluate(async () => {
+              isOpen = await frame.evaluate(async () => {
                 const smoke = (
                   globalThis as unknown as {
                     __kitSmoke: {
@@ -1379,7 +1908,7 @@ async function runPlaywrightSmoke(
 
             // Fallback: invoke showModal() directly on present <dialog>
             if (!isOpen && dialogPresence.hasDialog) {
-              isOpen = await page.evaluate(async () => {
+              isOpen = await frame.evaluate(async () => {
                 const smoke = (
                   globalThis as unknown as {
                     __kitSmoke: {
@@ -1418,7 +1947,7 @@ async function runPlaywrightSmoke(
                 screenshots.push(settingsShotPath);
               }
 
-              const dialogAudit = await page.evaluate(
+              const dialogAudit = await frame.evaluate(
                 async (arg: { theme: "light" | "dark"; label: string }) => {
                   const smoke = (
                     globalThis as unknown as {
@@ -1482,8 +2011,9 @@ async function runPlaywrightSmoke(
               }
 
               // Dismiss with Escape and assert dialog.open === false
+              await frame.evaluate(() => window.focus());
               await page.keyboard.press("Escape");
-              const stillOpen = await page.evaluate(async () => {
+              const stillOpen = await frame.evaluate(async () => {
                 const smoke = (
                   globalThis as unknown as {
                     __kitSmoke: {
@@ -1521,51 +2051,128 @@ async function runPlaywrightSmoke(
     // 5: Optional app interaction probes
     if (opts.interactions && opts.interactions.length > 0) {
       const probeTheme = themes[0] ?? "light";
-      const session = await openSmokePage(
-        browser,
-        widestViewport,
-        videoConfig,
-        `${prefix}-interactions`,
-        videos,
-      );
-      const page = session.page;
-      const probeErrors: string[] = [];
-      page.on("pageerror", (err) => probeErrors.push(`pageerror: ${String(err)}`));
-      page.on("console", (rawMsg) => {
-        const msg = rawMsg as PlaywrightConsoleMessageLike;
-        if (msg && typeof msg.type === "function" && msg.type() === "error") {
-          probeErrors.push(`console.error: ${msg.text()}`);
-        }
-      });
-
-      try {
-        await setupPageForThemeAndViewport(page, fileUrl, widestViewport, probeTheme);
-        for (const probe of opts.interactions) {
-          const probeFailures = await page.evaluate(async (p: SmokeInteraction) => {
-            const smoke = (
-              globalThis as unknown as {
-                __kitSmoke: {
-                  queryAllDeep: (r: Node, s: string) => Element[];
-                  isElementVisible: (e: Element) => boolean;
-                  waitFrames: () => Promise<void>;
-                };
-              }
-            ).__kitSmoke;
-
-            const errs: string[] = [];
-            const target = smoke
-              .queryAllDeep(document, p.click)
-              .find((el) => smoke.isElementVisible(el)) as HTMLElement | undefined;
-
-            if (!target) {
-              return [
-                `[interaction:${p.name}] Click target "${p.click}" was not found or not visible.`,
-              ];
+      const runSingleProbe = async (
+        frame: PlaywrightFrameLike,
+        probe: SmokeInteraction,
+      ): Promise<string[]> => {
+        return frame.evaluate(async (p: SmokeInteraction) => {
+          const smoke = (
+            globalThis as unknown as {
+              __kitSmoke: {
+                queryAllDeep: (r: Node, s: string) => Element[];
+                isElementVisible: (e: Element) => boolean;
+                waitFrames: () => Promise<void>;
+              };
             }
+          ).__kitSmoke;
 
-            target.click();
+          const isInsideDialog = (node: Node, dlg: Element): boolean => {
+            let cur: Node | null = node;
+            while (cur) {
+              if (cur === dlg) return true;
+              if (cur instanceof Element && cur.assignedSlot) {
+                cur = cur.assignedSlot;
+                continue;
+              }
+              if (cur.parentNode) {
+                cur = cur.parentNode;
+                continue;
+              }
+              const root: Node | null = cur.getRootNode ? cur.getRootNode() : null;
+              if (root && root instanceof ShadowRoot && root.host) {
+                cur = root.host;
+                continue;
+              }
+              break;
+            }
+            return false;
+          };
+
+          const collectDeepText = (node: Node): string => {
+            let text = "";
+            if (node instanceof HTMLSlotElement) {
+              for (const assigned of node.assignedNodes({ flatten: true })) {
+                if (assigned.nodeType === Node.TEXT_NODE) {
+                  text += " " + (assigned.textContent ?? "");
+                } else if (
+                  assigned instanceof Element &&
+                  smoke.isElementVisible(assigned)
+                ) {
+                  text += " " + collectDeepText(assigned);
+                }
+              }
+              return text;
+            }
+            if (node instanceof Element && node.shadowRoot) {
+              text += " " + collectDeepText(node.shadowRoot);
+            }
+            for (const child of Array.from(node.childNodes)) {
+              if (child.nodeType === Node.TEXT_NODE) {
+                text += child.textContent ?? "";
+              } else if (child instanceof HTMLSlotElement) {
+                text += " " + collectDeepText(child);
+              } else if (
+                child instanceof Element &&
+                smoke.isElementVisible(child)
+              ) {
+                text += " " + collectDeepText(child);
+              }
+            }
+            return text;
+          };
+
+          const closeOpenDialogs = async (): Promise<void> => {
+            const openDialogs = smoke
+              .queryAllDeep(document, "dialog")
+              .filter((d) => (d as HTMLDialogElement).open === true) as HTMLDialogElement[];
+            if (openDialogs.length === 0) return;
+            for (const d of openDialogs) {
+              try {
+                d.close();
+              } catch {
+                // Ignore already-closed dialog.
+              }
+            }
             await smoke.waitFrames();
+          };
 
+          if (p.resetModals) {
+            await closeOpenDialogs();
+          }
+
+          let target = smoke
+            .queryAllDeep(document, p.click)
+            .find((el) => smoke.isElementVisible(el)) as HTMLElement | undefined;
+
+          // If an open modal is blocking a click target that lives outside that modal,
+          // reset the open modal(s) cleanly so sequential steps never get intercepted.
+          if (target) {
+            const openDialogs = smoke
+              .queryAllDeep(document, "dialog")
+              .filter((d) => (d as HTMLDialogElement).open === true);
+            if (
+              openDialogs.length > 0 &&
+              !openDialogs.some((dlg) => isInsideDialog(target!, dlg))
+            ) {
+              await closeOpenDialogs();
+              target = smoke
+                .queryAllDeep(document, p.click)
+                .find((el) => smoke.isElementVisible(el)) as HTMLElement | undefined;
+            }
+          }
+
+          if (!target) {
+            return [
+              `[interaction:${p.name}] Click target "${p.click}" was not found or not visible.`,
+            ];
+          }
+
+          target.click();
+          await smoke.waitFrames();
+
+          const deadline = Date.now() + (p.timeoutMs ?? 1500);
+          const checkAssertions = (): string[] => {
+            const errs: string[] = [];
             let visibleEl: Element | null = null;
             if (p.expectVisible) {
               visibleEl =
@@ -1592,42 +2199,102 @@ async function runPlaywrightSmoke(
 
             if (p.expectText) {
               const scope = visibleEl ?? document.body;
-              const collectText = (node: Node): string => {
-                let text = "";
-                if (node instanceof Element) {
-                  if (node.shadowRoot) {
-                    text += " " + collectText(node.shadowRoot);
-                  }
-                }
-                for (const child of Array.from(node.childNodes)) {
-                  if (child.nodeType === Node.TEXT_NODE) {
-                    text += child.textContent ?? "";
-                  } else if (child instanceof Element && smoke.isElementVisible(child)) {
-                    text += " " + collectText(child);
-                  }
-                }
-                return text;
-              };
-              const fullText = collectText(scope);
+              const fullText = collectDeepText(scope);
               if (!fullText.includes(p.expectText)) {
                 errs.push(
                   `[interaction:${p.name}] Expected text "${p.expectText}" was not found after clicking "${p.click}".`,
                 );
               }
             }
-
             return errs;
-          }, probe);
+          };
 
-          for (const issue of probeFailures) {
-            details.push(issue);
+          let errs = checkAssertions();
+          while (errs.length > 0 && Date.now() < deadline) {
+            await new Promise((r) => setTimeout(r, 30));
+            await smoke.waitFrames();
+            errs = checkAssertions();
+          }
+          return errs;
+        }, probe);
+      };
+
+      if (opts.isolateInteractions) {
+        for (const probe of opts.interactions) {
+          const probeSlug = sanitizeSegment(probe.name);
+          const session = await openSmokePage(
+            browser,
+            widestViewport,
+            videoConfig,
+            `${prefix}-interaction-${probeSlug}`,
+            videos,
+          );
+          const page = session.page;
+          const probeErrors: string[] = [];
+          page.on("pageerror", (err) => probeErrors.push(`pageerror: ${String(err)}`));
+          page.on("console", (rawMsg) => {
+            const msg = rawMsg as PlaywrightConsoleMessageLike;
+            if (msg && typeof msg.type === "function" && msg.type() === "error") {
+              probeErrors.push(`console.error: ${msg.text()}`);
+            }
+          });
+          try {
+            const frame = await setupPageForThemeAndViewport(
+              page,
+              targetUrl,
+              widestViewport,
+              probeTheme,
+              opts.mockHost,
+            );
+            const probeFailures = await runSingleProbe(frame, probe);
+            for (const issue of probeFailures) {
+              details.push(issue);
+            }
+            for (const err of probeErrors) {
+              details.push(`[interaction:${probe.name}] Runtime error: ${err}`);
+            }
+          } finally {
+            await session.close();
           }
         }
-        for (const err of probeErrors) {
-          details.push(`[interactions] Runtime error: ${err}`);
+      } else {
+        const session = await openSmokePage(
+          browser,
+          widestViewport,
+          videoConfig,
+          `${prefix}-interactions`,
+          videos,
+        );
+        const page = session.page;
+        const probeErrors: string[] = [];
+        page.on("pageerror", (err) => probeErrors.push(`pageerror: ${String(err)}`));
+        page.on("console", (rawMsg) => {
+          const msg = rawMsg as PlaywrightConsoleMessageLike;
+          if (msg && typeof msg.type === "function" && msg.type() === "error") {
+            probeErrors.push(`console.error: ${msg.text()}`);
+          }
+        });
+
+        try {
+          const frame = await setupPageForThemeAndViewport(
+            page,
+            targetUrl,
+            widestViewport,
+            probeTheme,
+            opts.mockHost,
+          );
+          for (const probe of opts.interactions) {
+            const probeFailures = await runSingleProbe(frame, probe);
+            for (const issue of probeFailures) {
+              details.push(issue);
+            }
+          }
+          for (const err of probeErrors) {
+            details.push(`[interactions] Runtime error: ${err}`);
+          }
+        } finally {
+          await session.close();
         }
-      } finally {
-        await session.close();
       }
     }
 
@@ -1657,8 +2324,14 @@ async function runPlaywrightSmoke(
           });
 
           try {
-            await setupPageForThemeAndViewport(page, fileUrl, stateViewport, theme);
-            const stateIssues = await page.evaluate(
+            const frame = await setupPageForThemeAndViewport(
+              page,
+              targetUrl,
+              stateViewport,
+              theme,
+              opts.mockHost,
+            );
+            const stateIssues = await frame.evaluate(
               async (arg: {
                 click?: string;
                 setupScript?: string;
@@ -1732,6 +2405,16 @@ async function runPlaywrightSmoke(
     }
   } finally {
     await browser.close();
+    if (mockHostServer) {
+      await mockHostServer.close();
+    }
+    if (restoredPlaywrightBrowsersPath) {
+      if (prevPlaywrightBrowsersPath === undefined) {
+        delete process.env.PLAYWRIGHT_BROWSERS_PATH;
+      } else {
+        process.env.PLAYWRIGHT_BROWSERS_PATH = prevPlaywrightBrowsersPath;
+      }
+    }
   }
 
   return {

@@ -99,4 +99,52 @@ describe("sidepanel-nonai app.html smoke checks", () => {
       assert.ok(report.browser.reason && report.browser.reason.length > 0);
     }
   });
+
+  it("supports connected File Picker traversal over built-in mockHost RPC bridge", async () => {
+    const requireBrowser = process.env.REQUIRE_BROWSER === "1";
+    const listedDirs = [];
+    const report = await runSmokeChecks(APP_HTML, {
+      requireBrowser,
+      viewportWidths: [720],
+      themes: ["dark"],
+      mockHost: {
+        toolHandlers: {
+          list_picker_dir: (args) => {
+            listedDirs.push(args.dir ?? null);
+            return {
+              current_dir: "/home/demo",
+              parent_dir: "",
+              root_label: "Home ($HOME)",
+              entries: [
+                { name: "roadmap.md", path: "/home/demo/roadmap.md", kind: "file", size: 42 },
+              ],
+            };
+          },
+          open_picker_file: (args) => ({
+            path: args.path,
+            name: "roadmap.md",
+            content: "# Connected Mock Host\nLoaded cleanly via mockHost RPC.",
+          }),
+        },
+      },
+      interactions: [
+        {
+          name: "open-connected-file-picker",
+          click: '[data-kit-file-action="open"]',
+          expectVisible: "dialog.kit-file-picker-dialog[open]",
+          expectText: "roadmap.md",
+        },
+        {
+          name: "close-connected-file-picker",
+          click: '[aria-label="Close file picker"]',
+          expectHidden: "dialog.kit-file-picker-dialog[open]",
+        },
+      ],
+    });
+
+    assert.equal(report.ok, true, JSON.stringify(report.browser.details, null, 2));
+    if (report.browser.status === "passed") {
+      assert.ok(listedDirs.length >= 1, "Expected mockHost list_picker_dir to be invoked");
+    }
+  });
 });

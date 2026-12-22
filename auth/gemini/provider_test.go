@@ -20,6 +20,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -28,8 +30,55 @@ import (
 	"google.golang.org/genai"
 )
 
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) {
+	return f(r)
+}
+
+func offlineHTTPClient(t *testing.T) *http.Client {
+	t.Helper()
+	return &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			t.Errorf("unexpected live HTTP request to %s", r.URL.Redacted())
+			return nil, errors.New("live HTTP requests are forbidden in unit tests")
+		}),
+	}
+}
+
+func isolateTestEnv(t *testing.T) string {
+	t.Helper()
+	base := t.TempDir()
+	home := filepath.Join(base, "home")
+	if err := os.MkdirAll(home, 0o700); err != nil {
+		t.Fatalf("mkdir isolated home: %v", err)
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(base, "xdg-config"))
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(base, "xdg-cache"))
+	t.Setenv("LOCALAPPDATA", filepath.Join(base, "localappdata"))
+	t.Setenv("APPDATA", filepath.Join(base, "appdata"))
+	for _, key := range []string{
+		"PLUGIN_DATA",
+		"PLUGIN_ROOT",
+		"CLOUDSDK_CONFIG",
+		"GOOGLE_APPLICATION_CREDENTIALS",
+		"GEMINI_API_KEY",
+		"GOOGLE_API_KEY",
+		"GOOGLE_CLOUD_PROJECT",
+		"GOOGLE_CLOUD_LOCATION",
+		"GOOGLE_GENAI_USE_VERTEXAI",
+		"GOOGLE_GENAI_USE_ENTERPRISE",
+	} {
+		t.Setenv(key, "")
+	}
+	return home
+}
+
 func TestProviderClassify(t *testing.T) {
-	p := gemini.NewProvider()
+	isolateTestEnv(t)
+	p := gemini.NewProvider(gemini.WithHTTPClient(offlineHTTPClient(t)))
 	snap := auth.NewSnapshot(map[string]string{
 		auth.EnvUseEnterprise: "true",
 		auth.EnvCloudProject:  "demo-project",
@@ -42,6 +91,7 @@ func TestProviderClassify(t *testing.T) {
 }
 
 func TestProviderAPIKeyNewClientAndProbe(t *testing.T) {
+	isolateTestEnv(t)
 	// Ensure host process environment variables do not override Snapshot values.
 	t.Setenv(auth.EnvGeminiAPIKey, "host-env-dummy-value")
 	t.Setenv(auth.EnvGoogleAPIKey, "other-host-env-dummy")
@@ -80,6 +130,7 @@ func TestProviderAPIKeyNewClientAndProbe(t *testing.T) {
 }
 
 func TestProviderAPIKeyProbeErrorNeverLeaksSecrets(t *testing.T) {
+	isolateTestEnv(t)
 	const secret = "test-secret-value"
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -112,6 +163,7 @@ func TestProviderAPIKeyProbeErrorNeverLeaksSecrets(t *testing.T) {
 }
 
 func TestProviderEnterpriseNewClientAndProbe(t *testing.T) {
+	isolateTestEnv(t)
 	// Host API key must be ignored when Snapshot selects Enterprise mode.
 	t.Setenv(auth.EnvGeminiAPIKey, "host-env-dummy-value")
 
@@ -148,6 +200,7 @@ func TestProviderEnterpriseNewClientAndProbe(t *testing.T) {
 }
 
 func TestProviderEnterpriseProbeErrorNeverLeaksTokens(t *testing.T) {
+	isolateTestEnv(t)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusUnauthorized)
@@ -181,6 +234,7 @@ func TestProviderEnterpriseProbeErrorNeverLeaksTokens(t *testing.T) {
 }
 
 func TestProviderProbeNetworkAndCustomErrorsNeverLeakSecrets(t *testing.T) {
+	isolateTestEnv(t)
 	t.Run("network error strips raw URL and query string", func(t *testing.T) {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(http.StatusOK)
@@ -210,6 +264,7 @@ func TestProviderProbeNetworkAndCustomErrorsNeverLeakSecrets(t *testing.T) {
 
 	t.Run("custom probe error never echoes raw message", func(t *testing.T) {
 		p := gemini.NewProvider(
+			gemini.WithHTTPClient(offlineHTTPClient(t)),
 			gemini.WithProbeFunc(func(context.Context, *genai.Client) error {
 				return errors.New("upstream failed with test-secret-value")
 			}),
@@ -229,6 +284,7 @@ func TestProviderProbeNetworkAndCustomErrorsNeverLeakSecrets(t *testing.T) {
 
 	t.Run("deadline exceeded preserved", func(t *testing.T) {
 		p := gemini.NewProvider(
+			gemini.WithHTTPClient(offlineHTTPClient(t)),
 			gemini.WithProbeFunc(func(context.Context, *genai.Client) error {
 				return context.DeadlineExceeded
 			}),
@@ -245,6 +301,7 @@ func TestProviderProbeNetworkAndCustomErrorsNeverLeakSecrets(t *testing.T) {
 }
 
 func TestProviderUnconfiguredFailsFast(t *testing.T) {
+	isolateTestEnv(t)
 	called := false
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		called = true
@@ -270,6 +327,7 @@ func TestProviderUnconfiguredFailsFast(t *testing.T) {
 }
 
 func TestProviderProbeRateLimitedWrapsSentinel(t *testing.T) {
+	isolateTestEnv(t)
 	const secret = "test-secret-value"
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -308,6 +366,7 @@ func (fakeTimeoutErr) Timeout() bool   { return true }
 func (fakeTimeoutErr) Temporary() bool { return true }
 
 func TestClassifyError(t *testing.T) {
+	isolateTestEnv(t)
 	if err := gemini.ClassifyError("generate", auth.BackendAPIKey, nil); err != nil {
 		t.Fatalf("ClassifyError(nil) = %v, want nil", err)
 	}
@@ -463,6 +522,7 @@ func TestClassifyError(t *testing.T) {
 }
 
 func TestValidateModelID(t *testing.T) {
+	isolateTestEnv(t)
 	valid := []struct {
 		in   string
 		want string
@@ -505,6 +565,7 @@ func TestValidateModelID(t *testing.T) {
 }
 
 func TestProviderTestModel(t *testing.T) {
+	isolateTestEnv(t)
 	t.Run("valid API key and 200 response verifies exact model path", func(t *testing.T) {
 		const secret = "test-secret-value"
 		var gotAPIKey string
@@ -583,6 +644,7 @@ func TestProviderTestModel(t *testing.T) {
 		// Also confirm WithTestModelFunc receives the exact verbatim model ID.
 		var seenModel string
 		p2 := gemini.NewProvider(
+			gemini.WithHTTPClient(offlineHTTPClient(t)),
 			gemini.WithTestModelFunc(func(_ context.Context, _ *genai.Client, model string) error {
 				seenModel = model
 				return nil
@@ -637,6 +699,7 @@ func TestProviderTestModel(t *testing.T) {
 	t.Run("NOT_FOUND status without HTTP code wraps ErrModelNotFound", func(t *testing.T) {
 		const missingModel = "publishers/google/models/unknown-model"
 		p := gemini.NewProvider(
+			gemini.WithHTTPClient(offlineHTTPClient(t)),
 			gemini.WithTestModelFunc(func(context.Context, *genai.Client, string) error {
 				return genai.APIError{Status: "NOT_FOUND", Message: "leaked-upstream-detail"}
 			}),

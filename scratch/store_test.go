@@ -33,18 +33,46 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
+func isolateTestEnv(t *testing.T) string {
+	t.Helper()
+	base := t.TempDir()
+	home := filepath.Join(base, "home")
+	if err := os.MkdirAll(home, 0o700); err != nil {
+		t.Fatalf("mkdir isolated home: %v", err)
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(base, "xdg-config"))
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(base, "xdg-cache"))
+	t.Setenv("LOCALAPPDATA", filepath.Join(base, "localappdata"))
+	t.Setenv("APPDATA", filepath.Join(base, "appdata"))
+	for _, key := range []string{
+		"PLUGIN_DATA",
+		"PLUGIN_ROOT",
+		"CLOUDSDK_CONFIG",
+		"GOOGLE_APPLICATION_CREDENTIALS",
+		"GEMINI_API_KEY",
+		"GOOGLE_API_KEY",
+		"GOOGLE_CLOUD_PROJECT",
+		"GOOGLE_CLOUD_LOCATION",
+		"GOOGLE_GENAI_USE_VERTEXAI",
+		"GOOGLE_GENAI_USE_ENTERPRISE",
+	} {
+		t.Setenv(key, "")
+	}
+	return home
+}
+
 func TestNewStore_Validation(t *testing.T) {
-	t.Parallel()
+	isolateTestEnv(t)
 
 	t.Run("rejects empty DataDir", func(t *testing.T) {
-		t.Parallel()
 		if _, err := scratch.NewStore(scratch.Options{AppScheme: "demo"}); err == nil {
 			t.Fatal("NewStore with empty DataDir succeeded, want error")
 		}
 	})
 
 	t.Run("rejects invalid AppScheme", func(t *testing.T) {
-		t.Parallel()
 		dir := t.TempDir()
 		for _, scheme := range []string{"", "1demo", "my_app", "my app", "http://", "demo:1"} {
 			_, err := scratch.NewStore(scratch.Options{
@@ -58,7 +86,6 @@ func TestNewStore_Validation(t *testing.T) {
 	})
 
 	t.Run("normalizes uppercase RFC 3986 scheme and sets BaseDir", func(t *testing.T) {
-		t.Parallel()
 		dir := t.TempDir()
 		st, err := scratch.NewStore(scratch.Options{
 			DataDir:   dir,
@@ -85,7 +112,6 @@ func TestNewStore_Validation(t *testing.T) {
 	})
 
 	t.Run("rejects DataDir inside PLUGIN_ROOT", func(t *testing.T) {
-		t.Parallel()
 		pluginRoot := t.TempDir()
 		guard, err := pathguard.New(pathguard.Config{PluginRoot: pluginRoot})
 		if err != nil {
@@ -108,7 +134,6 @@ func TestNewStore_Validation(t *testing.T) {
 	})
 
 	t.Run("rejects negative TTL or MaxSessions", func(t *testing.T) {
-		t.Parallel()
 		dir := t.TempDir()
 		if _, err := scratch.NewStore(scratch.Options{
 			DataDir:   dir,
@@ -128,7 +153,7 @@ func TestNewStore_Validation(t *testing.T) {
 }
 
 func TestStore_MultiSessionIsolation(t *testing.T) {
-	t.Parallel()
+	isolateTestEnv(t)
 
 	st, err := scratch.NewStore(scratch.Options{
 		DataDir:   t.TempDir(),
@@ -218,7 +243,7 @@ func TestStore_MultiSessionIsolation(t *testing.T) {
 }
 
 func TestStore_SecurityAndGuardRejections(t *testing.T) {
-	t.Parallel()
+	isolateTestEnv(t)
 
 	st, err := scratch.NewStore(scratch.Options{
 		DataDir:   t.TempDir(),
@@ -233,7 +258,6 @@ func TestStore_SecurityAndGuardRejections(t *testing.T) {
 	}
 
 	t.Run("rejects invalid session IDs", func(t *testing.T) {
-		t.Parallel()
 		badIDs := []string{
 			"",
 			"short",
@@ -262,7 +286,6 @@ func TestStore_SecurityAndGuardRejections(t *testing.T) {
 	})
 
 	t.Run("rejects traversal, absolute, NUL, and denylisted file names", func(t *testing.T) {
-		t.Parallel()
 		badNames := []string{
 			"",
 			".",
@@ -287,7 +310,6 @@ func TestStore_SecurityAndGuardRejections(t *testing.T) {
 	})
 
 	t.Run("rejects malicious URIs in ParseURI", func(t *testing.T) {
-		t.Parallel()
 		badURIs := []string{
 			"",
 			"other://scratch/" + sess.ID + "/draft.md",
@@ -361,7 +383,6 @@ func TestStore_SecurityAndGuardRejections(t *testing.T) {
 	})
 
 	t.Run("missing file returns ErrNotFound", func(t *testing.T) {
-		t.Parallel()
 		if _, _, err := st.ReadFile(sess.ID, "does-not-exist.md"); !errors.Is(err, scratch.ErrNotFound) {
 			t.Fatalf("ReadFile(missing) err = %v, want ErrNotFound", err)
 		}
@@ -369,11 +390,9 @@ func TestStore_SecurityAndGuardRejections(t *testing.T) {
 }
 
 func TestStore_TTLAndMaxSessionsPruning(t *testing.T) {
-	t.Parallel()
+	isolateTestEnv(t)
 
 	t.Run("TTL expiration with injectable Clock", func(t *testing.T) {
-		t.Parallel()
-
 		now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
 		clock := func() time.Time { return now }
 
@@ -446,8 +465,6 @@ func TestStore_TTLAndMaxSessionsPruning(t *testing.T) {
 	})
 
 	t.Run("MaxSessions trims oldest sessions on NewSession", func(t *testing.T) {
-		t.Parallel()
-
 		now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
 		st, err := scratch.NewStore(scratch.Options{
 			DataDir:     t.TempDir(),
@@ -499,7 +516,7 @@ func TestStore_TTLAndMaxSessionsPruning(t *testing.T) {
 }
 
 func TestStore_MCPResourceTemplateAndResourceLink(t *testing.T) {
-	t.Parallel()
+	isolateTestEnv(t)
 
 	st, err := scratch.NewStore(scratch.Options{
 		DataDir:   t.TempDir(),
@@ -643,7 +660,7 @@ func TestStore_MCPResourceTemplateAndResourceLink(t *testing.T) {
 }
 
 func TestStore_Concurrency(t *testing.T) {
-	t.Parallel()
+	isolateTestEnv(t)
 
 	st, err := scratch.NewStore(scratch.Options{
 		DataDir:     t.TempDir(),
@@ -721,7 +738,7 @@ func TestStore_Concurrency(t *testing.T) {
 }
 
 func TestScratchPathGuards(t *testing.T) {
-	t.Parallel()
+	isolateTestEnv(t)
 
 	dataDir := t.TempDir()
 	workspaceDir := t.TempDir()

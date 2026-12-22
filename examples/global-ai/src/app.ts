@@ -225,7 +225,7 @@ function bootstrap(): void {
   const recentJobsList = requireElement<HTMLDivElement>("recent-jobs-list");
 
   const app = new App(
-    { name: "global-ai-example", version: "0.3.0" },
+    { name: "global-ai-example", version: "0.3.1" },
     {},
     { autoResize: false },
   );

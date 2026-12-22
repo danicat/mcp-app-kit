@@ -26,11 +26,22 @@ function readCss(name) {
 function toShadowHostTokens(tokensCss) {
   // Map :root selectors to :host selectors so Shadow DOM overlays inherit host
   // --color-* / --font-* custom properties while retaining complete Light/Dark defaults.
+  // Keep app-customizable accent & focus-ring tokens (--ui-accent, --ui-accent-hover,
+  // --ui-accent-fg, --ui-ring) as private --_kit-* fallback vars on :host so custom
+  // brand palettes set on :root inherit cleanly across Shadow DOM boundaries and <slot>s.
   const mapped = tokensCss
     .replace(/:root\[data-theme="light"\]/g, ':host([data-theme="light"])')
     .replace(/:root\[data-theme="dark"\]/g, ':host([data-theme="dark"])')
     .replace(/:root:not\(\[data-theme\]\)/g, ":host(:not([data-theme]))")
-    .replace(/:root(?=[,\s{])/g, ":host");
+    .replace(/:root(?=[,\s{])/g, ":host")
+    .replace(/--ui-accent-hover\s*:/g, "--_kit-accent-hover:")
+    .replace(/--ui-accent-fg\s*:/g, "--_kit-accent-fg:")
+    .replace(/--ui-accent\s*:/g, "--_kit-accent:")
+    .replace(/--ui-ring\s*:/g, "--_kit-ring:")
+    .replace(
+      /accent-color:\s*var\(--ui-accent\)/g,
+      "accent-color: var(--ui-accent, var(--_kit-accent))",
+    );
 
   const hostGuard = [
     ":host {",
@@ -48,9 +59,17 @@ function toShadowHostTokens(tokensCss) {
   return `${mapped}\n\n${hostGuard}`;
 }
 
+function toShadowComponentCss(css) {
+  return css
+    .replace(/var\(--ui-accent-hover\)/g, "var(--ui-accent-hover, var(--_kit-accent-hover))")
+    .replace(/var\(--ui-accent-fg\)/g, "var(--ui-accent-fg, var(--_kit-accent-fg))")
+    .replace(/var\(--ui-accent\)/g, "var(--ui-accent, var(--_kit-accent))")
+    .replace(/var\(--ui-ring\)/g, "var(--ui-ring, var(--_kit-ring))");
+}
+
 const tokensCss = readCss("tokens.css");
-const primitivesCss = readCss("primitives.css");
-const authSetupCss = readCss("auth-setup.css");
+const primitivesCss = toShadowComponentCss(readCss("primitives.css"));
+const authSetupCss = toShadowComponentCss(readCss("auth-setup.css"));
 const shadowBaseCss = toShadowHostTokens(tokensCss);
 
 const out = `// Copyright 2026 Daniela Petruzalek

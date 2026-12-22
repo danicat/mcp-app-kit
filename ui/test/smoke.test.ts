@@ -13,11 +13,13 @@
 // limitations under the License.
 
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { describe, it } from "node:test";
+import { fileURLToPath } from "node:url";
 import * as mainBarrel from "../dist/index.js";
 import {
   auditHtmlBundle,
@@ -1059,6 +1061,264 @@ describe("smoke", () => {
         false,
         `Disabled icon button should be exempt from active contrast failures, got:\n${report.browser.details.join("\n")}`,
       );
+    } finally {
+      await rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("real Chromium (requireBrowser: true) supports mockHost RPC bridge (ui/initialize, initialToolResult, tools/call, ui/message)", async () => {
+    const html = buildHealthyCleanHtml(
+      "",
+      `<div id="rpc-status" class="kit-status">disconnected</div>
+       <button id="call-tool-btn" type="button" class="kit-btn">Run Tool</button>
+       <button id="send-msg-btn" type="button" class="kit-btn">Send Msg</button>
+       <script>
+         (() => {
+           let nextId = 1;
+           const pending = new Map();
+           const statusEl = document.getElementById("rpc-status");
+           function sendRpc(method, params) {
+             const id = nextId++;
+             return new Promise((resolve) => {
+               pending.set(id, resolve);
+               window.parent.postMessage({ jsonrpc: "2.0", id, method, params }, "*");
+             });
+           }
+           window.addEventListener("message", (event) => {
+             const msg = event.data;
+             if (!msg || typeof msg !== "object") return;
+             if (msg.id !== undefined && pending.has(msg.id)) {
+               const res = pending.get(msg.id);
+               pending.delete(msg.id);
+               res(msg.result);
+             } else if (msg.method === "ui/notifications/tool-result") {
+               statusEl.textContent = "hydrated:" + (msg.params?.structuredContent?.workspace || "");
+             }
+           });
+           sendRpc("ui/initialize", { protocolVersion: "2025-11-21", appInfo: { name: "test", version: "1.0.0" }, appCapabilities: {} })
+             .then(() => {
+               window.parent.postMessage({ jsonrpc: "2.0", method: "ui/notifications/initialized" }, "*");
+             });
+           document.getElementById("call-tool-btn").addEventListener("click", async () => {
+             const res = await sendRpc("tools/call", { name: "test_ai_model", arguments: { model: "gemini-2.5-pro" } });
+             statusEl.textContent = "tool:" + (res?.structuredContent?.verified ? res.structuredContent.model : "fail");
+           });
+           document.getElementById("send-msg-btn").addEventListener("click", async () => {
+             const res = await sendRpc("ui/message", { role: "user", content: [{ type: "text", text: "hi" }] });
+             statusEl.textContent = "msg:" + (res?.isError ? "err" : "ok");
+           });
+         })();
+       </script>`,
+    );
+
+    const tmpDir = await mkdtemp(join(tmpdir(), "mcp-app-kit-smoke-mockhost-"));
+    try {
+      const htmlPath = join(tmpDir, "mockhost.html");
+      await writeFile(htmlPath, html, "utf8");
+
+      const seenTools: string[] = [];
+      let seenMessages = 0;
+
+      const report = await runSmokeChecks(htmlPath, {
+        requireBrowser: true,
+        viewportWidths: [720],
+        themes: ["light"],
+        mockHost: {
+          initialToolResult: { workspace: "/demo/project" },
+          toolHandlers: {
+            test_ai_model: (args) => {
+              seenTools.push(String(args.model));
+              return { verified: true, model: args.model };
+            },
+          },
+          onMessage: () => {
+            seenMessages++;
+            return { isError: false };
+          },
+        },
+        interactions: [
+          {
+            name: "connected-tool-call",
+            click: "#call-tool-btn",
+            expectVisible: "#rpc-status",
+            expectText: "tool:gemini-2.5-pro",
+          },
+          {
+            name: "connected-ui-message",
+            click: "#send-msg-btn",
+            expectVisible: "#rpc-status",
+            expectText: "msg:ok",
+          },
+        ],
+      });
+
+      assert.equal(report.ok, true, JSON.stringify(report.browser.details, null, 2));
+      assert.deepEqual(seenTools, ["gemini-2.5-pro"]);
+      assert.equal(seenMessages, 1);
+    } finally {
+      await rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("real Chromium (requireBrowser: true) traverses Shadow-DOM <slot> text, resets blocking modals across sequential interactions, and preserves app --ui-accent", async () => {
+    const { KIT_PRIMITIVES_CSS, KIT_SHADOW_BASE_CSS } = await import("../dist/embedded-styles.js");
+    const html = `<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="utf-8" />
+  <meta name="color-scheme" content="light dark" />
+  <title>Slotted Shadow Accent & Modal Reset</title>
+  <style>
+    ${CLEAN_UNLAYERED_CSS}
+    :root, :root[data-theme="light"], :root[data-theme="dark"] {
+      --ui-accent: rgb(124, 58, 237);
+      --ui-accent-hover: rgb(109, 40, 217);
+      --ui-accent-fg: rgb(255, 255, 255);
+      --ui-ring: rgb(124, 58, 237);
+    }
+  </style>
+</head>
+<body>
+  <div class="kit-app">
+    <header class="kit-zone-header">
+      <h2>Brand App</h2>
+      <button type="button" class="kit-btn" id="open-settings" data-kit-settings-trigger>Settings</button>
+    </header>
+    <main class="kit-zone-stage">
+      <button type="button" class="kit-btn" id="outside-action-btn">Outside Action</button>
+      <p id="outside-result" hidden>Outside Clicked</p>
+      <div id="settings-host" class="kit-settings-host">
+        <div class="kit-settings-custom-body">
+          <p id="slotted-label">Slotted App AI Model</p>
+          <button type="button" class="kit-btn kit-btn-primary" id="slotted-accent-btn">Save Brand</button>
+        </div>
+      </div>
+    </main>
+  </div>
+  <script>
+    (() => {
+      const host = document.getElementById("settings-host");
+      const shadow = host.attachShadow({ mode: "open" });
+      const style = document.createElement("style");
+      style.textContent = ${JSON.stringify(KIT_SHADOW_BASE_CSS + "\n" + KIT_PRIMITIVES_CSS)};
+      shadow.appendChild(style);
+      const dialog = document.createElement("dialog");
+      dialog.className = "kit-settings-dialog";
+      dialog.setAttribute("closedby", "any");
+      dialog.setAttribute("aria-label", "Settings");
+      const shell = document.createElement("div");
+      shell.className = "kit-settings-shell";
+      const body = document.createElement("div");
+      body.className = "kit-settings-body";
+      const shadowBtn = document.createElement("button");
+      shadowBtn.type = "button";
+      shadowBtn.id = "shadow-accent-btn";
+      shadowBtn.className = "kit-btn kit-btn-primary";
+      shadowBtn.textContent = "Shadow Primary";
+      const slot = document.createElement("slot");
+      body.append(shadowBtn, slot);
+      shell.appendChild(body);
+      dialog.appendChild(shell);
+      shadow.appendChild(dialog);
+
+      document.getElementById("open-settings").addEventListener("click", () => {
+        if (!dialog.open) dialog.showModal();
+      });
+      document.getElementById("outside-action-btn").addEventListener("click", () => {
+        const bgShadow = getComputedStyle(shadowBtn).backgroundColor;
+        const bgSlotted = getComputedStyle(document.getElementById("slotted-accent-btn")).backgroundColor;
+        const out = document.getElementById("outside-result");
+        out.textContent = "Outside Clicked|" + bgShadow + "|" + bgSlotted;
+        out.hidden = false;
+      });
+    })();
+  </script>
+</body>
+</html>`;
+
+    const tmpDir = await mkdtemp(join(tmpdir(), "mcp-app-kit-smoke-slot-accent-"));
+    try {
+      const htmlPath = join(tmpDir, "slot-accent.html");
+      await writeFile(htmlPath, html, "utf8");
+
+      const report = await runSmokeChecks(htmlPath, {
+        requireBrowser: true,
+        viewportWidths: [720],
+        themes: ["light"],
+        interactions: [
+          {
+            // Step 1 opens Shadow-DOM Settings dialog and asserts slotted Light-DOM text matches!
+            name: "slotted-text-inside-shadow-dialog",
+            click: "#open-settings",
+            expectVisible: "dialog.kit-settings-dialog",
+            expectText: "Slotted App AI Model",
+          },
+          {
+            // Step 2 clicks an outside button while Settings is still open -> auto-resets modal AND verifies brand accent!
+            name: "auto-reset-modal-and-preserve-accent",
+            click: "#outside-action-btn",
+            expectVisible: "#outside-result",
+            expectText: "Outside Clicked|rgb(124, 58, 237)|rgb(124, 58, 237)",
+          },
+        ],
+      });
+
+      assert.equal(report.ok, true, JSON.stringify(report.browser.details, null, 2));
+    } finally {
+      await rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("real Chromium (requireBrowser: true) auto-locates Playwright ffmpeg cache when HOME is isolated and PLAYWRIGHT_BROWSERS_PATH is unset", async () => {
+    const html = buildShadowIsolatedHostileResetHtml();
+    const tmpDir = await mkdtemp(join(tmpdir(), "mcp-app-kit-smoke-isolated-vid-"));
+    const fakeHome = join(tmpDir, "fake-home");
+    const videoDir = join(tmpDir, "videos");
+
+    try {
+      const htmlPath = join(tmpDir, "vid-isolated.html");
+      await writeFile(htmlPath, html, "utf8");
+
+      // Spawn a fresh Node child process so playwright-core evaluates its
+      // module-level registryDirectory IIFE strictly under isolated HOME/XDG_CACHE_HOME.
+      const isolatedEnv: Record<string, string | undefined> = {
+        ...process.env,
+        HOME: fakeHome,
+        USERPROFILE: fakeHome,
+        XDG_CACHE_HOME: join(fakeHome, ".cache"),
+        LOCALAPPDATA: join(fakeHome, "AppData", "Local"),
+      };
+      delete isolatedEnv.PLAYWRIGHT_BROWSERS_PATH;
+
+      const cliPath = fileURLToPath(new URL("../dist/smoke-cli.js", import.meta.url));
+      const cliOut = execFileSync(
+        process.execPath,
+        [
+          cliPath,
+          "--html",
+          htmlPath,
+          "--require-browser",
+          "--video-dir",
+          videoDir,
+          "--video-format",
+          "webm",
+          "--prefix",
+          "iso",
+          "--json",
+        ],
+        {
+          encoding: "utf8",
+          env: isolatedEnv as NodeJS.ProcessEnv,
+        },
+      );
+      const report = JSON.parse(cliOut) as {
+        ok: boolean;
+        browser: { details: string[]; videos: string[] };
+      };
+
+      assert.equal(report.ok, true, JSON.stringify(report.browser.details, null, 2));
+      assert.ok(report.browser.videos.length >= 1, `Expected >= 1 video under isolated HOME`);
+      assert.equal(existsSync(report.browser.videos[0]!), true);
     } finally {
       await rm(tmpDir, { recursive: true, force: true });
     }

@@ -26,6 +26,36 @@ import (
 	"testing"
 )
 
+func isolateTestEnv(t *testing.T) string {
+	t.Helper()
+	base := t.TempDir()
+	home := filepath.Join(base, "home")
+	if err := os.MkdirAll(home, 0o700); err != nil {
+		t.Fatalf("mkdir isolated home: %v", err)
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(base, "xdg-config"))
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(base, "xdg-cache"))
+	t.Setenv("LOCALAPPDATA", filepath.Join(base, "localappdata"))
+	t.Setenv("APPDATA", filepath.Join(base, "appdata"))
+	for _, key := range []string{
+		"PLUGIN_DATA",
+		"PLUGIN_ROOT",
+		"CLOUDSDK_CONFIG",
+		"GOOGLE_APPLICATION_CREDENTIALS",
+		"GEMINI_API_KEY",
+		"GOOGLE_API_KEY",
+		"GOOGLE_CLOUD_PROJECT",
+		"GOOGLE_CLOUD_LOCATION",
+		"GOOGLE_GENAI_USE_VERTEXAI",
+		"GOOGLE_GENAI_USE_ENTERPRISE",
+	} {
+		t.Setenv(key, "")
+	}
+	return home
+}
+
 func fakeEnv(values map[string]string) func(string) string {
 	return func(key string) string {
 		return values[key]
@@ -33,7 +63,7 @@ func fakeEnv(values map[string]string) func(string) string {
 }
 
 func TestIsUnexpandedPlaceholder(t *testing.T) {
-	t.Parallel()
+	isolateTestEnv(t)
 
 	cases := []struct {
 		input string
@@ -58,12 +88,10 @@ func TestIsUnexpandedPlaceholder(t *testing.T) {
 }
 
 func TestParse_VersionFlag(t *testing.T) {
-	t.Parallel()
+	isolateTestEnv(t)
 
 	for _, flag := range []string{"--version", "-version"} {
 		t.Run(flag, func(t *testing.T) {
-			t.Parallel()
-
 			var stdout, stderr bytes.Buffer
 			rt, err := Parse(Config{
 				Name:           "example-mcp",
@@ -94,14 +122,12 @@ func TestParse_VersionFlag(t *testing.T) {
 }
 
 func TestParse_DataDirPrecedenceAndFallback(t *testing.T) {
-	t.Parallel()
+	isolateTestEnv(t)
 
 	flagPath := filepath.Join("tmp", "from-flag")
 	envPath := filepath.Join("tmp", "from-env")
 
 	t.Run("flag space syntax overrides PLUGIN_DATA", func(t *testing.T) {
-		t.Parallel()
-
 		var stdout, stderr bytes.Buffer
 		rt, err := Parse(Config{
 			Args:   []string{"--data-dir", flagPath},
@@ -118,8 +144,6 @@ func TestParse_DataDirPrecedenceAndFallback(t *testing.T) {
 	})
 
 	t.Run("flag equals syntax overrides unexpanded PLUGIN_DATA", func(t *testing.T) {
-		t.Parallel()
-
 		var stdout, stderr bytes.Buffer
 		rt, err := Parse(Config{
 			Args:   []string{"--data-dir=" + flagPath},
@@ -136,8 +160,6 @@ func TestParse_DataDirPrecedenceAndFallback(t *testing.T) {
 	})
 
 	t.Run("falls back to PLUGIN_DATA when flag omitted", func(t *testing.T) {
-		t.Parallel()
-
 		var stdout, stderr bytes.Buffer
 		rt, err := Parse(Config{
 			Args:   []string{},
@@ -154,8 +176,6 @@ func TestParse_DataDirPrecedenceAndFallback(t *testing.T) {
 	})
 
 	t.Run("RequireDataDir fails when both missing", func(t *testing.T) {
-		t.Parallel()
-
 		var stdout, stderr bytes.Buffer
 		_, err := Parse(Config{
 			Args:           []string{},
@@ -171,11 +191,9 @@ func TestParse_DataDirPrecedenceAndFallback(t *testing.T) {
 }
 
 func TestParse_RejectsUnexpandedPlaceholders(t *testing.T) {
-	t.Parallel()
+	isolateTestEnv(t)
 
 	t.Run("rejects literal placeholder in --data-dir flag", func(t *testing.T) {
-		t.Parallel()
-
 		var stdout, stderr bytes.Buffer
 		_, err := Parse(Config{
 			Args:   []string{"--data-dir", "${PLUGIN_DATA}"},
@@ -189,8 +207,6 @@ func TestParse_RejectsUnexpandedPlaceholders(t *testing.T) {
 	})
 
 	t.Run("rejects literal placeholder in --data-dir= syntax", func(t *testing.T) {
-		t.Parallel()
-
 		var stdout, stderr bytes.Buffer
 		_, err := Parse(Config{
 			Args:   []string{"--data-dir=${PLUGIN_DATA}/state"},
@@ -204,8 +220,6 @@ func TestParse_RejectsUnexpandedPlaceholders(t *testing.T) {
 	})
 
 	t.Run("rejects literal placeholder in PLUGIN_DATA env", func(t *testing.T) {
-		t.Parallel()
-
 		var stdout, stderr bytes.Buffer
 		_, err := Parse(Config{
 			Args:   []string{},
@@ -219,8 +233,6 @@ func TestParse_RejectsUnexpandedPlaceholders(t *testing.T) {
 	})
 
 	t.Run("rejects missing or empty --data-dir values", func(t *testing.T) {
-		t.Parallel()
-
 		for _, args := range [][]string{
 			{"--data-dir"},
 			{"--data-dir="},
@@ -240,7 +252,7 @@ func TestParse_RejectsUnexpandedPlaceholders(t *testing.T) {
 }
 
 func TestParse_LoggerWritesStrictlyToStderr(t *testing.T) {
-	t.Parallel()
+	isolateTestEnv(t)
 
 	var stdout, stderr bytes.Buffer
 	rt, err := Parse(Config{
@@ -267,7 +279,7 @@ func TestParse_LoggerWritesStrictlyToStderr(t *testing.T) {
 }
 
 func TestParse_RemainingArgsPassthrough(t *testing.T) {
-	t.Parallel()
+	isolateTestEnv(t)
 
 	dataPath := filepath.Join("var", "data")
 	var stdout, stderr bytes.Buffer
@@ -293,7 +305,7 @@ func TestParse_RemainingArgsPassthrough(t *testing.T) {
 }
 
 func TestSignalContext_Cancellation(t *testing.T) {
-	t.Parallel()
+	isolateTestEnv(t)
 
 	parent, cancelParent := context.WithCancel(context.Background())
 	ctx, stop := SignalContext(parent)
@@ -317,6 +329,7 @@ func TestSignalContext_Cancellation(t *testing.T) {
 }
 
 func TestParse_EmptyArgsIgnoresOSArgs(t *testing.T) {
+	isolateTestEnv(t)
 	origArgs := os.Args
 	defer func() { os.Args = origArgs }()
 
@@ -372,13 +385,11 @@ func TestParse_EmptyArgsIgnoresOSArgs(t *testing.T) {
 }
 
 func TestParse_Subcommand(t *testing.T) {
-	t.Parallel()
+	isolateTestEnv(t)
 
 	dataPath := filepath.Join("tmp", "state")
 
 	t.Run("skips matching leading subcommand before flags", func(t *testing.T) {
-		t.Parallel()
-
 		var stdout, stderr bytes.Buffer
 		rt, err := Parse(Config{
 			Name:       "demo",
@@ -401,8 +412,6 @@ func TestParse_Subcommand(t *testing.T) {
 	})
 
 	t.Run("skips matching leading subcommand before --version", func(t *testing.T) {
-		t.Parallel()
-
 		var stdout, stderr bytes.Buffer
 		rt, err := Parse(Config{
 			Name:       "demo",
@@ -425,8 +434,6 @@ func TestParse_Subcommand(t *testing.T) {
 	})
 
 	t.Run("leaves non-matching first arg intact", func(t *testing.T) {
-		t.Parallel()
-
 		var stdout, stderr bytes.Buffer
 		rt, err := Parse(Config{
 			Name:       "demo",
@@ -449,8 +456,6 @@ func TestParse_Subcommand(t *testing.T) {
 	})
 
 	t.Run("handles empty args with Subcommand configured", func(t *testing.T) {
-		t.Parallel()
-
 		var stdout, stderr bytes.Buffer
 		rt, err := Parse(Config{
 			Name:       "demo",
@@ -471,14 +476,12 @@ func TestParse_Subcommand(t *testing.T) {
 }
 
 func TestParse_UnderscoreDataDirFlags(t *testing.T) {
-	t.Parallel()
+	isolateTestEnv(t)
 
 	flagPath := filepath.Join("tmp", "underscore-flag")
 	envPath := filepath.Join("tmp", "from-env")
 
 	t.Run("accepts all --data_dir and -data_dir forms with precedence over PLUGIN_DATA", func(t *testing.T) {
-		t.Parallel()
-
 		cases := []struct {
 			name string
 			args []string
@@ -492,8 +495,6 @@ func TestParse_UnderscoreDataDirFlags(t *testing.T) {
 
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
-				t.Parallel()
-
 				var stdout, stderr bytes.Buffer
 				rt, err := Parse(Config{
 					Args:   tc.args,
@@ -512,8 +513,6 @@ func TestParse_UnderscoreDataDirFlags(t *testing.T) {
 	})
 
 	t.Run("rejects missing or empty --data_dir and -data_dir values", func(t *testing.T) {
-		t.Parallel()
-
 		for _, args := range [][]string{
 			{"--data_dir"},
 			{"--data_dir="},
@@ -535,8 +534,6 @@ func TestParse_UnderscoreDataDirFlags(t *testing.T) {
 	})
 
 	t.Run("rejects unexpanded placeholders in --data_dir and -data_dir", func(t *testing.T) {
-		t.Parallel()
-
 		for _, args := range [][]string{
 			{"--data_dir", "${PLUGIN_DATA}"},
 			{"--data_dir=${PLUGIN_DATA}/state"},

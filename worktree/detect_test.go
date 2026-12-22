@@ -23,6 +23,42 @@ import (
 	"testing"
 )
 
+func isolateTestEnv(t *testing.T) string {
+	t.Helper()
+	base := t.TempDir()
+	home := filepath.Join(base, "home")
+	if err := os.MkdirAll(home, 0o700); err != nil {
+		t.Fatalf("mkdir isolated home: %v", err)
+	}
+	gitConfig := filepath.Join(base, "gitconfig")
+	if err := os.WriteFile(gitConfig, nil, 0o600); err != nil {
+		t.Fatalf("create isolated gitconfig: %v", err)
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(base, "xdg-config"))
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(base, "xdg-cache"))
+	t.Setenv("LOCALAPPDATA", filepath.Join(base, "localappdata"))
+	t.Setenv("APPDATA", filepath.Join(base, "appdata"))
+	t.Setenv("GIT_CONFIG_GLOBAL", gitConfig)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	for _, key := range []string{
+		"PLUGIN_DATA",
+		"PLUGIN_ROOT",
+		"CLOUDSDK_CONFIG",
+		"GOOGLE_APPLICATION_CREDENTIALS",
+		"GEMINI_API_KEY",
+		"GOOGLE_API_KEY",
+		"GOOGLE_CLOUD_PROJECT",
+		"GOOGLE_CLOUD_LOCATION",
+		"GOOGLE_GENAI_USE_VERTEXAI",
+		"GOOGLE_GENAI_USE_ENTERPRISE",
+	} {
+		t.Setenv(key, "")
+	}
+	return home
+}
+
 func runGit(t *testing.T, dir string, args ...string) {
 	t.Helper()
 	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
@@ -39,6 +75,7 @@ func runGit(t *testing.T, dir string, args ...string) {
 }
 
 func TestDetectInputValidation(t *testing.T) {
+	isolateTestEnv(t)
 	ctx := context.Background()
 	tmp := t.TempDir()
 	filePath := filepath.Join(tmp, "not-a-dir.txt")
@@ -67,6 +104,7 @@ func TestDetectInputValidation(t *testing.T) {
 }
 
 func TestDetectNonGitDirectory(t *testing.T) {
+	isolateTestEnv(t)
 	dir := t.TempDir()
 	info, err := Detect(context.Background(), dir)
 	if err != nil {
@@ -81,6 +119,7 @@ func TestDetectNonGitDirectory(t *testing.T) {
 }
 
 func TestDetectPrimaryUnbornLinkedAndDetached(t *testing.T) {
+	isolateTestEnv(t)
 	base := t.TempDir()
 	repoDir := filepath.Join(base, "demo-repo")
 	if err := os.MkdirAll(repoDir, 0o755); err != nil {
@@ -214,6 +253,7 @@ func TestDetectPrimaryUnbornLinkedAndDetached(t *testing.T) {
 }
 
 func TestRepoKeyFallbackAndJSON(t *testing.T) {
+	isolateTestEnv(t)
 	dir := t.TempDir()
 	info := Info{
 		Kind: KindPrimary,

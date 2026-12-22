@@ -34,6 +34,36 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
+func isolateTestEnv(t *testing.T) string {
+	t.Helper()
+	base := t.TempDir()
+	home := filepath.Join(base, "home")
+	if err := os.MkdirAll(home, 0o700); err != nil {
+		t.Fatalf("mkdir isolated home: %v", err)
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(base, "xdg-config"))
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(base, "xdg-cache"))
+	t.Setenv("LOCALAPPDATA", filepath.Join(base, "localappdata"))
+	t.Setenv("APPDATA", filepath.Join(base, "appdata"))
+	for _, key := range []string{
+		"PLUGIN_DATA",
+		"PLUGIN_ROOT",
+		"CLOUDSDK_CONFIG",
+		"GOOGLE_APPLICATION_CREDENTIALS",
+		"GEMINI_API_KEY",
+		"GOOGLE_API_KEY",
+		"GOOGLE_CLOUD_PROJECT",
+		"GOOGLE_CLOUD_LOCATION",
+		"GOOGLE_GENAI_USE_VERTEXAI",
+		"GOOGLE_GENAI_USE_ENTERPRISE",
+	} {
+		t.Setenv(key, "")
+	}
+	return home
+}
+
 func connectTestServer(t *testing.T, caps *mcp.ClientCapabilities) (*mcp.ClientSession, *bind.Store[workspaceBinding], *scratch.Store) {
 	t.Helper()
 
@@ -88,7 +118,7 @@ func connectTestServer(t *testing.T, caps *mcp.ClientCapabilities) (*mcp.ClientS
 
 	client := mcp.NewClient(&mcp.Implementation{
 		Name:    "sidepanel-test-client",
-		Version: "0.3.0",
+		Version: "0.3.1",
 	}, &mcp.ClientOptions{
 		Capabilities: caps,
 	})
@@ -141,7 +171,7 @@ func uiExperimentalCaps() *mcp.ClientCapabilities {
 }
 
 func TestOpenSidepanelScratchIsolationAndResources(t *testing.T) {
-	t.Parallel()
+	isolateTestEnv(t)
 
 	ctx := context.Background()
 	cs, _, _ := connectTestServer(t, uiExtensionsCaps())
@@ -272,12 +302,11 @@ func TestOpenSidepanelScratchIsolationAndResources(t *testing.T) {
 }
 
 func TestAppSaveScratchCapabilitiesAndValidation(t *testing.T) {
-	t.Parallel()
+	isolateTestEnv(t)
 
 	ctx := context.Background()
 
 	t.Run("non_ui_client_rejected", func(t *testing.T) {
-		t.Parallel()
 		cs, _, _ := connectTestServer(t, &mcp.ClientCapabilities{})
 
 		openRes, err := cs.CallTool(ctx, &mcp.CallToolParams{
@@ -310,7 +339,6 @@ func TestAppSaveScratchCapabilitiesAndValidation(t *testing.T) {
 	})
 
 	t.Run("rejects_traversal_and_unknown_session", func(t *testing.T) {
-		t.Parallel()
 		cs, _, _ := connectTestServer(t, uiExtensionsCaps())
 
 		openRes, err := cs.CallTool(ctx, &mcp.CallToolParams{
@@ -358,7 +386,7 @@ func TestAppSaveScratchCapabilitiesAndValidation(t *testing.T) {
 }
 
 func TestConnectWorkspaceBindTokenRendezvous(t *testing.T) {
-	t.Parallel()
+	isolateTestEnv(t)
 
 	ctx := context.Background()
 	cs, _, _ := connectTestServer(t, uiExtensionsCaps())
@@ -514,14 +542,13 @@ func TestConnectWorkspaceBindTokenRendezvous(t *testing.T) {
 }
 
 func TestAppListFilesCapabilitiesAndPathGuard(t *testing.T) {
-	t.Parallel()
+	isolateTestEnv(t)
 
 	ctx := context.Background()
 	ws := makeSampleWorkspace(t)
 
 	// 1. UI-capable client via Extensions succeeds.
 	t.Run("extensions_capability_succeeds", func(t *testing.T) {
-		t.Parallel()
 		cs, _, _ := connectTestServer(t, uiExtensionsCaps())
 
 		res, err := cs.CallTool(ctx, &mcp.CallToolParams{
@@ -553,7 +580,6 @@ func TestAppListFilesCapabilitiesAndPathGuard(t *testing.T) {
 
 	// 2. UI-capable client via Experimental succeeds.
 	t.Run("experimental_capability_succeeds", func(t *testing.T) {
-		t.Parallel()
 		cs, _, _ := connectTestServer(t, uiExperimentalCaps())
 
 		res, err := cs.CallTool(ctx, &mcp.CallToolParams{
@@ -577,7 +603,6 @@ func TestAppListFilesCapabilitiesAndPathGuard(t *testing.T) {
 
 	// 3. Non-UI CLI client is rejected.
 	t.Run("non_ui_client_rejected", func(t *testing.T) {
-		t.Parallel()
 		cs, _, _ := connectTestServer(t, &mcp.ClientCapabilities{})
 
 		res, err := cs.CallTool(ctx, &mcp.CallToolParams{
@@ -600,7 +625,6 @@ func TestAppListFilesCapabilitiesAndPathGuard(t *testing.T) {
 
 	// 4. Path traversal and denylist paths are blocked.
 	t.Run("blocks_traversal_and_denylist", func(t *testing.T) {
-		t.Parallel()
 		cs, _, _ := connectTestServer(t, uiExtensionsCaps())
 
 		blocked := []struct {
@@ -643,7 +667,7 @@ func TestAppListFilesCapabilitiesAndPathGuard(t *testing.T) {
 }
 
 func TestEmptyHomeExecutionAndUIResource(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	isolateTestEnv(t)
 
 	ctx := context.Background()
 	cs, _, _ := connectTestServer(t, uiExtensionsCaps())
@@ -678,6 +702,7 @@ func TestEmptyHomeExecutionAndUIResource(t *testing.T) {
 }
 
 func TestBindErrorRejectionAndTwoTierSettingsTools(t *testing.T) {
+	isolateTestEnv(t)
 	ctx := context.Background()
 	cs, _, _ := connectTestServer(t, uiExtensionsCaps())
 	ws := makeSampleWorkspace(t)
@@ -771,7 +796,7 @@ func TestBindErrorRejectionAndTwoTierSettingsTools(t *testing.T) {
 }
 
 func TestScratchWorkspaceRejection(t *testing.T) {
-	t.Parallel()
+	isolateTestEnv(t)
 
 	ctx := context.Background()
 	cs, bindStore, scratchStore := connectTestServer(t, uiExtensionsCaps())
@@ -817,9 +842,7 @@ func TestScratchWorkspaceRejection(t *testing.T) {
 }
 
 func TestFilePickerToolsUnboundBoundAndScratchGuard(t *testing.T) {
-	homeDir := t.TempDir()
-	t.Setenv("HOME", homeDir)
-	t.Setenv("USERPROFILE", homeDir)
+	homeDir := isolateTestEnv(t)
 
 	ctx := context.Background()
 	cs, _, scratchStore := connectTestServer(t, uiExtensionsCaps())

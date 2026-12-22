@@ -23,8 +23,38 @@ import (
 	"testing"
 )
 
+func isolateTestEnv(t *testing.T) string {
+	t.Helper()
+	base := t.TempDir()
+	home := filepath.Join(base, "home")
+	if err := os.MkdirAll(home, 0o700); err != nil {
+		t.Fatalf("mkdir isolated home: %v", err)
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(base, "xdg-config"))
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(base, "xdg-cache"))
+	t.Setenv("LOCALAPPDATA", filepath.Join(base, "localappdata"))
+	t.Setenv("APPDATA", filepath.Join(base, "appdata"))
+	for _, key := range []string{
+		"PLUGIN_DATA",
+		"PLUGIN_ROOT",
+		"CLOUDSDK_CONFIG",
+		"GOOGLE_APPLICATION_CREDENTIALS",
+		"GEMINI_API_KEY",
+		"GOOGLE_API_KEY",
+		"GOOGLE_CLOUD_PROJECT",
+		"GOOGLE_CLOUD_LOCATION",
+		"GOOGLE_GENAI_USE_VERTEXAI",
+		"GOOGLE_GENAI_USE_ENTERPRISE",
+	} {
+		t.Setenv(key, "")
+	}
+	return home
+}
+
 func TestStoreTwoTierMergeAndOverrides(t *testing.T) {
-	t.Parallel()
+	isolateTestEnv(t)
 
 	base := t.TempDir()
 	dataDir := filepath.Join(base, "data")
@@ -138,7 +168,7 @@ func TestStoreTwoTierMergeAndOverrides(t *testing.T) {
 }
 
 func TestStoreValidationAndFailFast(t *testing.T) {
-	t.Parallel()
+	isolateTestEnv(t)
 
 	base := t.TempDir()
 	pluginRoot := filepath.Join(base, "plugin")
@@ -187,7 +217,7 @@ func TestStoreValidationAndFailFast(t *testing.T) {
 }
 
 func TestStoreConcurrentSaves(t *testing.T) {
-	t.Parallel()
+	isolateTestEnv(t)
 
 	base := t.TempDir()
 	wsDir := filepath.Join(base, "ws")
