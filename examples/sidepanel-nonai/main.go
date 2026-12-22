@@ -41,7 +41,7 @@ import (
 
 const (
 	serverName             = "sidepanel-nonai-example"
-	serverVersion          = "0.3.2"
+	serverVersion          = "0.3.3"
 	appName                = "Sidepanel Example"
 	resourceURI            = "ui://sidepanel-nonai-example/app.html"
 	scratchScheme          = "sidepanel"

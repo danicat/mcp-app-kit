@@ -118,7 +118,7 @@ func connectTestServer(t *testing.T, caps *mcp.ClientCapabilities) (*mcp.ClientS
 
 	client := mcp.NewClient(&mcp.Implementation{
 		Name:    "sidepanel-test-client",
-		Version: "0.3.2",
+		Version: "0.3.3",
 	}, &mcp.ClientOptions{
 		Capabilities: caps,
 	})
