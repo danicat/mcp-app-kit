@@ -121,9 +121,10 @@ jobs:
           npx --no-install tsc --noEmit
           npx --no-install tsc -p tsconfig.test.json --noEmit
 
-          # Install Playwright's lightweight ffmpeg binary outside CLEAN_HOME so
-          # real-Chromium video recording tests pass on both Linux and Windows.
-          export PLAYWRIGHT_BROWSERS_PATH="${RUNNER_TEMP}/ms-playwright"
+          # Install Playwright's lightweight ffmpeg binary into the real OS user
+          # cache BEFORE isolating HOME so real-Chromium video recording tests
+          # also verify automatic ms-playwright/ffmpeg cache discovery under
+          # isolated HOME with PLAYWRIGHT_BROWSERS_PATH unset on Linux and Windows.
           npx --no-install playwright-core install ffmpeg
 
           CLEAN_HOME="${RUNNER_TEMP}/clean-home-ui"

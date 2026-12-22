@@ -349,6 +349,9 @@ function getCandidatePlaywrightCacheDirs(): string[] {
     add(join(h, ".cache", "ms-playwright"));
     add(join(h, "AppData", "Local", "ms-playwright"));
   }
+  if (process.env.XDG_CACHE_HOME) {
+    add(join(process.env.XDG_CACHE_HOME, "ms-playwright"));
+  }
   if (process.env.LOCALAPPDATA) {
     add(join(process.env.LOCALAPPDATA, "ms-playwright"));
   }
