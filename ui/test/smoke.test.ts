@@ -13,9 +13,9 @@
 // limitations under the License.
 
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { describe, it } from "node:test";
@@ -1278,20 +1278,31 @@ describe("smoke", () => {
     try {
       const htmlPath = join(tmpDir, "vid-isolated.html");
       await writeFile(htmlPath, html, "utf8");
+      await mkdir(join(fakeHome, ".cache"), { recursive: true });
+      await mkdir(join(fakeHome, "AppData", "Local"), { recursive: true });
 
       // Spawn a fresh Node child process so playwright-core evaluates its
       // module-level registryDirectory IIFE strictly under isolated HOME/XDG_CACHE_HOME.
-      const isolatedEnv: Record<string, string | undefined> = {
-        ...process.env,
-        HOME: fakeHome,
-        USERPROFILE: fakeHome,
-        XDG_CACHE_HOME: join(fakeHome, ".cache"),
-        LOCALAPPDATA: join(fakeHome, "AppData", "Local"),
-      };
-      delete isolatedEnv.PLAYWRIGHT_BROWSERS_PATH;
+      const isolatedEnv: Record<string, string | undefined> = { ...process.env };
+      const overrideKeys = new Set([
+        "HOME",
+        "USERPROFILE",
+        "XDG_CACHE_HOME",
+        "LOCALAPPDATA",
+        "PLAYWRIGHT_BROWSERS_PATH",
+      ]);
+      for (const k of Object.keys(isolatedEnv)) {
+        if (overrideKeys.has(k.toUpperCase())) {
+          delete isolatedEnv[k];
+        }
+      }
+      isolatedEnv.HOME = fakeHome;
+      isolatedEnv.USERPROFILE = fakeHome;
+      isolatedEnv.XDG_CACHE_HOME = join(fakeHome, ".cache");
+      isolatedEnv.LOCALAPPDATA = join(fakeHome, "AppData", "Local");
 
       const cliPath = fileURLToPath(new URL("../dist/smoke-cli.js", import.meta.url));
-      const cliOut = execFileSync(
+      const res = spawnSync(
         process.execPath,
         [
           cliPath,
@@ -1311,7 +1322,12 @@ describe("smoke", () => {
           env: isolatedEnv as NodeJS.ProcessEnv,
         },
       );
-      const report = JSON.parse(cliOut) as {
+      assert.equal(
+        res.status,
+        0,
+        `smoke-cli exited with ${res.status}\nstdout:\n${res.stdout}\nstderr:\n${res.stderr}`,
+      );
+      const report = JSON.parse(res.stdout) as {
         ok: boolean;
         browser: { details: string[]; videos: string[] };
       };
