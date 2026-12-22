@@ -642,8 +642,7 @@ func TestProviderTestModel(t *testing.T) {
 			}),
 		)
 		snap := auth.NewSnapshot(map[string]string{
-			auth.EnvUseEnterprise: "true",
-			auth.EnvCloudProject:  "demo-project",
+			auth.EnvGeminiAPIKey: "test-api-key-not-found",
 		}, p)
 
 		_, err := p.TestModel(context.Background(), snap, missingModel)

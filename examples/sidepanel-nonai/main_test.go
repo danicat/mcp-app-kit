@@ -819,6 +819,7 @@ func TestScratchWorkspaceRejection(t *testing.T) {
 func TestFilePickerToolsUnboundBoundAndScratchGuard(t *testing.T) {
 	homeDir := t.TempDir()
 	t.Setenv("HOME", homeDir)
+	t.Setenv("USERPROFILE", homeDir)
 
 	ctx := context.Background()
 	cs, _, scratchStore := connectTestServer(t, uiExtensionsCaps())
