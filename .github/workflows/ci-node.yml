@@ -49,13 +49,213 @@ on:
         description: 'Optional built HTML bundle path for fast static verification on ubuntu-24.04 (no browser)'
         type: string
         default: ''
+      skip-version-bump:
+        description: 'Skip code CI matrix when push/PR changes only SemVer version fields in plugin.json/package.json/package-lock.json (plus optional docs)'
+        type: boolean
+        default: true
 
 permissions:
   contents: read
 
 jobs:
+  preflight:
+    name: Preflight (Change Scope)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      run-tests: ${{ steps.scope.outputs.run-tests }}
+      reason: ${{ steps.scope.outputs.reason }}
+    steps:
+      - name: Checkout repository
+        if: inputs.skip-version-bump
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Classify Node version-bump-only commits (fail-closed)
+        id: scope
+        shell: bash
+        env:
+          SKIP_VERSION_BUMP: ${{ inputs.skip-version-bump }}
+          EVENT_NAME: ${{ github.event_name }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          HEAD_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          node -e '
+            const { execFileSync, spawnSync } = require("node:child_process");
+            const fs = require("node:fs");
+
+            const out = process.env.GITHUB_OUTPUT;
+            function emit(runTests, reason) {
+              const safeReason = String(reason || "unspecified").replace(/[\r\n\0]+/g, " ").trim().slice(0, 500);
+              fs.appendFileSync(out, `reason=${safeReason}\n`);
+              fs.appendFileSync(out, `run-tests=${runTests ? "true" : "false"}\n`);
+              console.log(`Preflight decision: run-tests=${runTests} (${safeReason})`);
+            }
+
+            if (process.env.SKIP_VERSION_BUMP !== "true") {
+              emit(true, "skip-version-bump disabled");
+              process.exit(0);
+            }
+
+            const eventName = process.env.EVENT_NAME || "";
+            const ZERO_SHA = /^0+$/;
+            const hasCommit = (sha) => spawnSync("git", ["cat-file", "-e", `${sha}^{commit}`]).status === 0;
+            let baseSha = "";
+            let headSha = "";
+            if (eventName === "push") {
+              baseSha = (process.env.PUSH_BEFORE || "").trim();
+              headSha = (process.env.HEAD_SHA || "").trim();
+              if (!baseSha || !headSha || ZERO_SHA.test(baseSha) || ZERO_SHA.test(headSha)) {
+                emit(true, "missing or initial base commit SHA");
+                process.exit(0);
+              }
+              if (!hasCommit(baseSha) || !hasCommit(headSha)) {
+                emit(true, "base or head commit outside shallow clone depth (multi-commit push)");
+                process.exit(0);
+              }
+            } else if (eventName === "pull_request") {
+              const prHead = (process.env.PR_HEAD || "").trim();
+              const parents = spawnSync("git", ["rev-list", "--parents", "-n", "1", "HEAD"], { encoding: "utf8" });
+              const parts = parents.status === 0 ? parents.stdout.trim().split(/\s+/) : [];
+              // On pull_request, actions/checkout checks out the synthetic merge commit:
+              // parts[0] = HEAD (merge commit), parts[1] = base tip (HEAD^1), parts[2] = PR head (HEAD^2).
+              if (parts.length !== 3 || !prHead || parts[2] !== prHead) {
+                emit(true, "pull_request checkout is not a verified 2-parent merge commit");
+                process.exit(0);
+              }
+              baseSha = parts[1];
+              headSha = parts[0];
+              if (!hasCommit(baseSha) || !hasCommit(headSha)) {
+                emit(true, "merge commit parent missing from shallow clone");
+                process.exit(0);
+              }
+            } else {
+              emit(true, `event ${eventName || "unknown"} always runs full CI`);
+              process.exit(0);
+            }
+
+            const diffRaw = execFileSync("git", ["diff", "--name-status", "-z", baseSha, headSha]);
+            const tokens = diffRaw.toString("utf8").split("\0");
+            const changes = [];
+            for (let i = 0; i < tokens.length; ) {
+              const status = tokens[i++];
+              if (!status) break;
+              if (status.startsWith("R") || status.startsWith("C")) {
+                const oldPath = tokens[i++] || "";
+                const newPath = tokens[i++] || "";
+                changes.push({ status, file: newPath || oldPath });
+              } else {
+                const file = tokens[i++] || "";
+                changes.push({ status, file });
+              }
+            }
+
+            if (changes.length === 0) {
+              emit(true, "empty diff");
+              process.exit(0);
+            }
+
+            const SEMVER = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?$/;
+            const RELEASE_DOC = /^(?:README|CHANGELOG|HISTORY|RELEASES)\.md$|^LICENSE$/i;
+            const TEST_OR_FIXTURE_PATH = /(^|\/)(?:test|tests|__tests__|fixtures|testdata)\//i;
+            const MANIFEST_JSON = /^(?:(?:[A-Za-z0-9._-]+\/)*)?(?:plugin|package)\.json$/;
+            const LOCK_JSON = /^(?:(?:[A-Za-z0-9._-]+\/)*)?package-lock\.json$/;
+
+            function canonicalize(value) {
+              if (Array.isArray(value)) return value.map(canonicalize);
+              if (value && typeof value === "object") {
+                const sorted = Object.create(null);
+                for (const k of Object.keys(value).sort()) {
+                  sorted[k] = canonicalize(value[k]);
+                }
+                return sorted;
+              }
+              return value;
+            }
+
+            function readJsonAt(sha, file) {
+              const txt = execFileSync("git", ["show", `${sha}:${file}`], { encoding: "utf8", maxBuffer: 32 * 1024 * 1024 });
+              return JSON.parse(txt);
+            }
+
+            function isVersionOnlyManifestDiff(file, isLock) {
+              const before = readJsonAt(baseSha, file);
+              const after = readJsonAt(headSha, file);
+              if (!before || !after || typeof before !== "object" || typeof after !== "object" || Array.isArray(before) || Array.isArray(after)) {
+                return false;
+              }
+              if (typeof before.version !== "string" || typeof after.version !== "string") {
+                return false;
+              }
+              if (!SEMVER.test(before.version) || !SEMVER.test(after.version)) {
+                return false;
+              }
+              const cloneBefore = structuredClone(before);
+              const cloneAfter = structuredClone(after);
+              delete cloneBefore.version;
+              delete cloneAfter.version;
+              if (isLock) {
+                const bRoot = cloneBefore.packages && typeof cloneBefore.packages === "object" ? cloneBefore.packages[""] : null;
+                const aRoot = cloneAfter.packages && typeof cloneAfter.packages === "object" ? cloneAfter.packages[""] : null;
+                if (bRoot && aRoot && typeof bRoot === "object" && typeof aRoot === "object") {
+                  if (bRoot.version !== undefined || aRoot.version !== undefined) {
+                    if (typeof bRoot.version !== "string" || typeof aRoot.version !== "string" || !SEMVER.test(bRoot.version) || !SEMVER.test(aRoot.version)) {
+                      return false;
+                    }
+                    delete bRoot.version;
+                    delete aRoot.version;
+                  }
+                }
+              }
+              return JSON.stringify(canonicalize(cloneBefore)) === JSON.stringify(canonicalize(cloneAfter));
+            }
+
+            let sawVersionManifest = false;
+            try {
+              for (const { status, file } of changes) {
+                if (RELEASE_DOC.test(file) && (status === "A" || status === "M" || status === "D")) {
+                  continue;
+                }
+                if (status === "M" && !TEST_OR_FIXTURE_PATH.test(file) && MANIFEST_JSON.test(file)) {
+                  if (!isVersionOnlyManifestDiff(file, false)) {
+                    emit(true, `non-version change in ${file}`);
+                    process.exit(0);
+                  }
+                  sawVersionManifest = true;
+                  continue;
+                }
+                if (status === "M" && !TEST_OR_FIXTURE_PATH.test(file) && LOCK_JSON.test(file)) {
+                  if (!isVersionOnlyManifestDiff(file, true)) {
+                    emit(true, `non-version change in ${file}`);
+                    process.exit(0);
+                  }
+                  sawVersionManifest = true;
+                  continue;
+                }
+                emit(true, `code or config file changed (${status} ${file})`);
+                process.exit(0);
+              }
+            } catch (err) {
+              emit(true, `fail-closed on diff inspection error: ${err && err.message ? err.message : String(err)}`);
+              process.exit(0);
+            }
+
+            if (!sawVersionManifest) {
+              emit(true, "no version manifest changed (leave docs-only skipping to caller paths-ignore)");
+              process.exit(0);
+            }
+            emit(false, "version-bump-only manifest change");
+          '
+
   test:
     name: Test (${{ matrix.os }})
+    needs: preflight
+    if: needs.preflight.outputs.run-tests == 'true'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     strategy:
@@ -162,3 +362,33 @@ jobs:
           export APPDATA="$CLEAN_HOME/AppData/Roaming"
 
           bash --noprofile --norc -eo pipefail -c "$TEST_CMD"
+
+  ci-status:
+    name: CI Gate
+    needs: [preflight, test]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Verify preflight and test outcomes
+        shell: bash
+        env:
+          PREFLIGHT_RESULT: ${{ needs.preflight.result }}
+          TEST_RESULT: ${{ needs.test.result }}
+          RUN_TESTS: ${{ needs.preflight.outputs.run-tests }}
+          REASON: ${{ needs.preflight.outputs.reason }}
+        run: |
+          set -euo pipefail
+          if [ "$PREFLIGHT_RESULT" != "success" ]; then
+            echo "Preflight job did not succeed (${PREFLIGHT_RESULT})." >&2
+            exit 1
+          fi
+          if [ "$RUN_TESTS" = "false" ] && [ "$TEST_RESULT" = "skipped" ]; then
+            echo "OK: Code CI skipped cleanly (${REASON})."
+            exit 0
+          fi
+          if [ "$TEST_RESULT" != "success" ]; then
+            echo "Test matrix did not succeed (${TEST_RESULT})." >&2
+            exit 1
+          fi
+          echo "OK: All CI checks passed."

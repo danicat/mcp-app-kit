@@ -57,6 +57,10 @@ on:
         description: 'Comma-separated GOOS/GOARCH pure-Go targets to cross-compile in parallel'
         type: string
         default: 'linux/amd64,linux/arm64,darwin/amd64,darwin/arm64,windows/amd64,windows/arm64'
+      max-workers:
+        description: 'Parallel Go cross-build workers ("auto" caps to floor(vCPU/2) with per-build -p=floor(vCPU/workers), or integer 1..16)'
+        type: string
+        default: 'auto'
       smoke-args:
         description: 'Space-separated arguments passed to bin/launch.mjs during Gate 2 read-only bootstrap smoke test'
         type: string
@@ -98,7 +102,7 @@ jobs:
         with:
           go-version: ${{ inputs.go-version }}
           cache: true
-          cache-dependency-path: ${{ inputs.go-dir }}/go.sum
+          cache-dependency-path: ${{ inputs.go-dir == '.' && 'go.sum' || format('{0}/go.sum', inputs.go-dir) }}
 
       - name: Set up Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
@@ -113,6 +117,7 @@ jobs:
           INPUT_CMD_PATH: ${{ inputs.cmd-path }}
           INPUT_GO_DIR: ${{ inputs.go-dir }}
           INPUT_TARGETS: ${{ inputs.targets }}
+          INPUT_MAX_WORKERS: ${{ inputs.max-workers }}
         run: |
           set -euo pipefail
           node -e '
@@ -175,6 +180,12 @@ jobs:
               }
               seenTargets.add(pair);
               targets.push(pair);
+            }
+
+            const rawMaxWorkers = (process.env.INPUT_MAX_WORKERS || "auto").trim();
+            if (rawMaxWorkers !== "auto" && (!/^[1-9]\d?$/.test(rawMaxWorkers) || Number(rawMaxWorkers) > 16)) {
+              console.error(`Invalid max-workers input "${rawMaxWorkers}": expected "auto" or integer 1..16.`);
+              process.exit(1);
             }
 
             let configBinaryName = "";
@@ -266,6 +277,7 @@ jobs:
             fs.appendFileSync(out, `prerelease=${isPrerelease}\n`);
             fs.appendFileSync(out, `binary-name=${binaryName}\n`);
             fs.appendFileSync(out, `targets=${targets.join(",")}\n`);
+            fs.appendFileSync(out, `max-workers=${rawMaxWorkers}\n`);
             fs.appendFileSync(out, `companions=${JSON.stringify(companions)}\n`);
             const compSummary = companions.map((c) => (c.os ? `${c.name}[${c.os.join("|")}]` : c.name)).join(",") || "none";
             console.log(`Verified tag ${expectedTag} for ${manifest.name} (binary: ${binaryName}, targets: ${targets.length}, prerelease: ${isPrerelease}, companions: ${compSummary})`);
@@ -291,12 +303,18 @@ jobs:
           TAG: ${{ steps.meta.outputs.tag }}
           LDFLAGS_TMPL: ${{ inputs.ldflags }}
           TARGETS: ${{ steps.meta.outputs.targets }}
+          MAX_WORKERS: ${{ steps.meta.outputs.max-workers }}
           COMPANIONS_JSON: ${{ steps.meta.outputs.companions }}
         run: |
           set -euo pipefail
           RELEASE_DIR="${RUNNER_TEMP}/release-artifacts"
           rm -rf "$RELEASE_DIR"
           mkdir -p "$RELEASE_DIR"
+          # Share a single Go build cache across all targets and companions so
+          # companion binaries reuse stdlib and shared package objects per GOOS/GOARCH.
+          export GOCACHE="${GOCACHE:-$(go env GOCACHE)}"
+          export GOCACHE="${GOCACHE:-${RUNNER_TEMP}/go-buildcache}"
+          mkdir -p "$GOCACHE"
 
           RELEASE_DIR="$RELEASE_DIR" node -e '
             const { spawn } = require("node:child_process");
@@ -308,6 +326,7 @@ jobs:
             const tag = process.env.TAG;
             const goDir = path.resolve(process.env.GO_DIR || ".");
             const releaseDir = path.resolve(process.env.RELEASE_DIR);
+            const sharedGoCache = path.resolve(process.env.GOCACHE);
             const targets = process.env.TARGETS.split(",").map((s) => s.trim()).filter(Boolean);
             const companions = JSON.parse(process.env.COMPANIONS_JSON || "[]");
             const ldflags = (process.env.LDFLAGS_TMPL || "")
@@ -320,27 +339,38 @@ jobs:
               binaries.push({ name: comp.name, cmd: comp.cmd, os: comp.os });
             }
 
+            // Order binary-outer, target-inner so the primary binary populates
+            // GOCACHE for every GOOS/GOARCH before companion binaries build.
             const tasks = [];
-            for (const pair of targets) {
-              const [goos, goarch] = pair.split("/");
-              const ext = goos === "windows" ? ".exe" : "";
-              for (const bin of binaries) {
+            for (const bin of binaries) {
+              for (const pair of targets) {
+                const [goos, goarch] = pair.split("/");
                 if (bin.os && !bin.os.includes(goos)) {
                   console.log(`Skipping OS-scoped companion ${bin.name} for ${goos}/${goarch} (os: ${bin.os.join(",")})`);
                   continue;
                 }
+                const ext = goos === "windows" ? ".exe" : "";
                 const asset = `${bin.name}-v${version}-${goos}-${goarch}${ext}`;
                 tasks.push({ goos, goarch, bin, asset, outPath: path.join(releaseDir, asset) });
               }
             }
 
-            const concurrency = Math.max(1, Math.min(tasks.length, os.cpus().length || 4));
-            console.log(`Cross-compiling ${tasks.length} binary target(s) in parallel (workers=${concurrency}, CGO_ENABLED=0)...`);
+            const detectedCpus = typeof os.availableParallelism === "function"
+              ? os.availableParallelism()
+              : (os.cpus().length || 4);
+            const cpus = Math.max(1, detectedCpus || 4);
+            const rawMaxWorkers = (process.env.MAX_WORKERS || "auto").trim();
+            const requestedWorkers = rawMaxWorkers === "auto"
+              ? Math.max(1, Math.floor(cpus / 2))
+              : Number(rawMaxWorkers);
+            const concurrency = Math.max(1, Math.min(tasks.length, requestedWorkers));
+            const perBuildProcs = Math.max(1, Math.floor(cpus / concurrency));
+            console.log(`Cross-compiling ${tasks.length} binary target(s) on ${cpus} vCPU (workers=${concurrency}, -p=${perBuildProcs}, GOMAXPROCS=${perBuildProcs}, GOGC=200, CGO_ENABLED=0)...`);
             const startedAt = Date.now();
 
             function buildOne(task) {
               return new Promise((resolve, reject) => {
-                const args = ["build", "-trimpath"];
+                const args = ["build", "-trimpath", `-p=${perBuildProcs}`];
                 if (ldflags) {
                   args.push(`-ldflags=${ldflags}`);
                 }
@@ -349,7 +379,15 @@ jobs:
                 const child = spawn("go", args, {
                   cwd: goDir,
                   stdio: ["ignore", "pipe", "pipe"],
-                  env: { ...process.env, CGO_ENABLED: "0", GOOS: task.goos, GOARCH: task.goarch },
+                  env: {
+                    ...process.env,
+                    CGO_ENABLED: "0",
+                    GOOS: task.goos,
+                    GOARCH: task.goarch,
+                    GOMAXPROCS: String(perBuildProcs),
+                    GOGC: "200",
+                    GOCACHE: sharedGoCache,
+                  },
                 });
                 let stderr = "";
                 child.stderr.on("data", (d) => { stderr += d.toString("utf8"); });

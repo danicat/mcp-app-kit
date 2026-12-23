@@ -25,6 +25,10 @@ on:
         description: 'Optional directory containing the Go module (go.mod) to vet and test'
         type: string
         default: '.'
+      go-packages:
+        description: 'Optional space-separated Go package patterns to vet, test, and inspect for //go:embed files'
+        type: string
+        default: './...'
       node-version:
         description: 'Node.js version for Linux-only UI build/test and static HTML checks'
         type: string
@@ -46,7 +50,15 @@ on:
         type: string
         default: ''
       check-launcher:
-        description: 'Verify bin/launch.mjs matches canonical mcp-app-kit launcher via SHA-256 (ubuntu-24.04 only)'
+        description: 'Verify launcher script matches canonical mcp-app-kit launcher via SHA-256 (ubuntu-24.04 only)'
+        type: boolean
+        default: true
+      launcher-path:
+        description: 'Relative path to the plugin launcher script verified when check-launcher is enabled'
+        type: string
+        default: 'bin/launch.mjs'
+      check-embedded-tracked:
+        description: 'Fail fast if any //go:embed file resolved by Go packages is untracked or gitignored (ubuntu-24.04 only)'
         type: boolean
         default: true
       kit-repo:
@@ -86,12 +98,12 @@ jobs:
         with:
           go-version: ${{ inputs.go-version }}
           cache: true
-          cache-dependency-path: ${{ inputs.go-dir }}/go.sum
+          cache-dependency-path: ${{ inputs.go-dir == '.' && 'go.sum' || format('{0}/go.sum', inputs.go-dir) }}
 
       # Platform-independent JS/HTML UI builds, UI tests, and static HTML checks
       # run strictly once on ubuntu-24.04; windows-latest runs Go vet/tests only.
       - name: Set up Node.js (Linux only)
-        if: runner.os == 'Linux' && (inputs.ui-dir != '' || inputs.html-bundle-path != '')
+        if: runner.os == 'Linux' && (inputs.ui-dir != '' || inputs.html-bundle-path != '' || inputs.check-embedded-tracked)
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: ${{ inputs.node-version }}
@@ -142,10 +154,138 @@ jobs:
             console.log(`HTML bundle OK: ${p} (${Buffer.byteLength(html, "utf8")} bytes)`);
           '
 
+      - name: Verify //go:embed files are tracked in Git (Linux only)
+        if: inputs.check-embedded-tracked && runner.os == 'Linux'
+        shell: bash
+        env:
+          GO_DIR: ${{ inputs.go-dir }}
+          GO_PACKAGES: ${{ inputs.go-packages }}
+        run: |
+          set -euo pipefail
+          node -e '
+            const { execFileSync, spawnSync } = require("node:child_process");
+            const fs = require("node:fs");
+            const path = require("node:path");
+
+            const SAFE_DIR = /^(\.|[A-Za-z0-9._-]+(\/[A-Za-z0-9._-]+)*)$/;
+            const SAFE_PKG = /^\.(\/[A-Za-z0-9._-]+)*(\/\.\.\.)?$|^\.\/\.\.\.$/;
+            const goDirInput = (process.env.GO_DIR || ".").trim();
+            if (!SAFE_DIR.test(goDirInput) || goDirInput.split("/").includes("..")) {
+              console.error(`Invalid go-dir input: ${goDirInput}`);
+              process.exit(1);
+            }
+            const pkgPatterns = (process.env.GO_PACKAGES || "./...").trim().split(/\s+/).filter(Boolean);
+            if (pkgPatterns.length === 0) {
+              console.error("go-packages input must specify at least one Go package pattern.");
+              process.exit(1);
+            }
+            for (const p of pkgPatterns) {
+              const segs = p.split("/");
+              const hasTraversal = segs.some((seg, i) => seg === ".." || (seg === "..." && i !== segs.length - 1));
+              if (!SAFE_PKG.test(p) || hasTraversal) {
+                console.error(`Invalid go-packages pattern: ${p}`);
+                process.exit(1);
+              }
+            }
+
+            function parseJsonStream(text) {
+              const objs = [];
+              let depth = 0;
+              let inString = false;
+              let escaped = false;
+              let start = -1;
+              for (let i = 0; i < text.length; i++) {
+                const ch = text[i];
+                if (inString) {
+                  if (escaped) {
+                    escaped = false;
+                  } else if (ch === "\\") {
+                    escaped = true;
+                  } else if (ch === "\"") {
+                    inString = false;
+                  }
+                  continue;
+                }
+                if (ch === "\"") {
+                  inString = true;
+                } else if (ch === "{") {
+                  if (depth === 0) start = i;
+                  depth++;
+                } else if (ch === "}") {
+                  depth--;
+                  if (depth === 0 && start >= 0) {
+                    objs.push(JSON.parse(text.slice(start, i + 1)));
+                    start = -1;
+                  }
+                }
+              }
+              if (depth !== 0 || inString) {
+                throw new Error("Malformed JSON stream from go list -json");
+              }
+              return objs;
+            }
+
+            const repoRoot = fs.realpathSync(execFileSync("git", ["rev-parse", "--show-toplevel"], { encoding: "utf8" }).trim());
+            const goDir = fs.realpathSync(path.resolve(repoRoot, goDirInput));
+            const trackedRaw = execFileSync("git", ["ls-files", "-z"], { cwd: repoRoot });
+            const tracked = new Set(trackedRaw.toString("utf8").split("\0").filter(Boolean));
+
+            const embeddedRelPaths = new Set();
+            const listEnvs = [
+              { label: "linux", env: { ...process.env } },
+              { label: "windows", env: { ...process.env, GOOS: "windows", GOARCH: "amd64", CGO_ENABLED: "0" } },
+            ];
+            for (const { label, env } of listEnvs) {
+              const out = execFileSync("go", ["list", "-json=Dir,EmbedFiles,TestEmbedFiles,XTestEmbedFiles", ...pkgPatterns], {
+                cwd: goDir,
+                env,
+                encoding: "utf8",
+                maxBuffer: 32 * 1024 * 1024,
+              });
+              for (const pkg of parseJsonStream(out)) {
+                const files = [
+                  ...(pkg.EmbedFiles || []),
+                  ...(pkg.TestEmbedFiles || []),
+                  ...(pkg.XTestEmbedFiles || []),
+                ];
+                for (const relToPkg of files) {
+                  const absFile = path.resolve(pkg.Dir, relToPkg);
+                  const relToRepo = path.relative(repoRoot, absFile).split(path.sep).join("/");
+                  if (!relToRepo || relToRepo.startsWith("..") || path.isAbsolute(relToRepo)) {
+                    console.error(`Embedded file escapes repository root (${label}): ${absFile}`);
+                    process.exit(1);
+                  }
+                  embeddedRelPaths.add(relToRepo);
+                }
+              }
+            }
+
+            const missing = [];
+            for (const rel of [...embeddedRelPaths].sort()) {
+              if (!tracked.has(rel)) {
+                const ignored = spawnSync("git", ["check-ignore", "-q", "--", rel], { cwd: repoRoot }).status === 0;
+                missing.push({ rel, ignored });
+              }
+            }
+            if (missing.length > 0) {
+              console.error("Untracked //go:embed file(s) detected. Because windows-latest runs Go tests without Node/UI builds, every Go-embedded asset must be tracked in Git:");
+              for (const item of missing) {
+                if (item.ignored) {
+                  console.error(`  - ${item.rel} (ignored by .gitignore — add !${item.rel} to .gitignore and run git add ${item.rel})`);
+                } else {
+                  console.error(`  - ${item.rel} (run git add ${item.rel})`);
+                }
+              }
+              process.exit(1);
+            }
+            console.log(`OK: verified ${embeddedRelPaths.size} //go:embed file(s) are tracked in Git.`);
+          '
+
       - name: Run go vet and race-enabled go test in clean isolated HOME
         shell: bash
         working-directory: ${{ inputs.go-dir }}
         env:
+          GO_PACKAGES: ${{ inputs.go-packages }}
           GO_TEST_ARGS: ${{ inputs.go-test-args }}
         run: |
           set -euo pipefail
@@ -172,17 +312,33 @@ jobs:
           export LOCALAPPDATA="$CLEAN_HOME/AppData/Local"
           export APPDATA="$CLEAN_HOME/AppData/Roaming"
 
-          go vet ./...
           set -f
+          read -r -a PKG_ARRAY <<< "${GO_PACKAGES:-./...}"
+          if [ "${#PKG_ARRAY[@]}" -eq 0 ]; then
+            echo "go-packages input must specify at least one Go package pattern." >&2
+            exit 1
+          fi
+          for pkg in "${PKG_ARRAY[@]}"; do
+            if [[ ! "$pkg" =~ ^\.(/[A-Za-z0-9._-]+)*(/\.\.\.)?$ ]] && [[ "$pkg" != "./..." ]]; then
+              echo "Invalid go-packages pattern: $pkg" >&2
+              exit 1
+            fi
+            if [[ "/$pkg/" == *"/../"* ]]; then
+              echo "Path traversal not allowed in go-packages: $pkg" >&2
+              exit 1
+            fi
+          done
+          go vet "${PKG_ARRAY[@]}"
           # shellcheck disable=SC2086
-          go test -race -count=1 $GO_TEST_ARGS ./...
+          go test -race -count=1 $GO_TEST_ARGS "${PKG_ARRAY[@]}"
 
-      - name: Verify bin/launch.mjs SHA-256 against canonical kit-ref (Linux only)
+      - name: Verify launcher script SHA-256 against canonical kit-ref (Linux only)
         if: inputs.check-launcher && runner.os == 'Linux'
         shell: bash
         env:
           KIT_REPO: ${{ inputs.kit-repo }}
           KIT_REF: ${{ inputs.kit-ref }}
+          LAUNCHER_PATH: ${{ inputs.launcher-path }}
         run: |
           set -euo pipefail
           if [[ ! "$KIT_REPO" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]]; then
@@ -193,8 +349,12 @@ jobs:
             echo "Invalid kit-ref format: $KIT_REF" >&2
             exit 1
           fi
-          if [ ! -f "bin/launch.mjs" ]; then
-            echo "Missing required bin/launch.mjs when check-launcher is enabled." >&2
+          if [[ ! "$LAUNCHER_PATH" =~ ^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$ ]] || [[ "$LAUNCHER_PATH" == *".."* ]]; then
+            echo "Invalid launcher-path format: $LAUNCHER_PATH" >&2
+            exit 1
+          fi
+          if [ ! -f "$LAUNCHER_PATH" ]; then
+            echo "Missing required launcher script ($LAUNCHER_PATH) when check-launcher is enabled." >&2
             exit 1
           fi
           CANONICAL="${RUNNER_TEMP}/canonical-launch.mjs"
@@ -202,10 +362,10 @@ jobs:
           # Fetch only inert data (never execute remote scripts) and compare SHA-256 directly.
           curl -fsSL "https://raw.githubusercontent.com/${KIT_REPO}/${KIT_REF}/distribution/bin/launch.mjs" -o "$CANONICAL"
           WANT_SHA="$(sha256sum "$CANONICAL" | awk '{print $1}')"
-          GOT_SHA="$(sha256sum bin/launch.mjs | awk '{print $1}')"
+          GOT_SHA="$(sha256sum "$LAUNCHER_PATH" | awk '{print $1}')"
           if [ "$GOT_SHA" != "$WANT_SHA" ]; then
-            echo "Launcher drift detected: bin/launch.mjs (sha256:${GOT_SHA}) != ${KIT_REPO}@${KIT_REF} (sha256:${WANT_SHA})." >&2
-            echo "Run distribution/scripts/sync-launcher.mjs to refresh bin/launch.mjs." >&2
+            echo "Launcher drift detected: ${LAUNCHER_PATH} (sha256:${GOT_SHA}) != ${KIT_REPO}@${KIT_REF} (sha256:${WANT_SHA})." >&2
+            echo "Run distribution/scripts/sync-launcher.mjs to refresh ${LAUNCHER_PATH}." >&2
             exit 1
           fi
-          echo "OK: bin/launch.mjs matches ${KIT_REPO}@${KIT_REF} (sha256:${GOT_SHA})"
+          echo "OK: ${LAUNCHER_PATH} matches ${KIT_REPO}@${KIT_REF} (sha256:${GOT_SHA})"

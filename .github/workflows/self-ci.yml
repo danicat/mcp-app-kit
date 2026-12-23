@@ -193,3 +193,20 @@ jobs:
               console.log(`Static audit PASS: ${p} (${report.byteSize} bytes)`);
             }
           '
+
+  consumer-smoke:
+    name: Consumer Smoke (ci-go.yml)
+    uses: ./.github/workflows/ci-go.yml
+    with:
+      go-version: '1.26'
+      go-dir: '.'
+      go-packages: './examples/sidepanel-nonai/...'
+      node-version: '22'
+      ui-dir: 'examples/sidepanel-nonai'
+      ui-build-cmd: '(cd ../../ui && npm ci && npm run build) && npm ci && npm run build'
+      html-bundle-path: 'examples/sidepanel-nonai/app.html'
+      check-launcher: ${{ github.event_name == 'push' }}
+      launcher-path: 'examples/sidepanel-nonai/bin/launch.mjs'
+      check-embedded-tracked: true
+      kit-repo: ${{ github.repository }}
+      kit-ref: ${{ github.sha }}
