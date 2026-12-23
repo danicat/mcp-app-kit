@@ -19,6 +19,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 )
@@ -180,10 +181,16 @@ func TestStoreValidationAndFailFast(t *testing.T) {
 		}
 	}
 
-	// Invalid AppName rejected.
-	for _, bad := range []string{"", "../evil", "BadUpper", "-leading-dash", "has space"} {
+	// Invalid AppName rejected (including 65-char overflow and ASCII boundary neighbors).
+	for _, bad := range []string{"", "../evil", "BadUpper", "-leading-dash", "has space", "@app", "[app", "a{b", strings.Repeat("a", 65)} {
 		if _, err := NewStore(Options{AppName: bad, DataDir: dataDir}); err == nil {
 			t.Fatalf("NewStore(AppName=%q) = nil, want error", bad)
+		}
+	}
+	// Exact 64-char and [a-z0-9_-] boundary AppNames accepted.
+	for _, okName := range []string{"0a9z_-", strings.Repeat("a", 64)} {
+		if _, err := NewStore(Options{AppName: okName, DataDir: dataDir}); err != nil {
+			t.Fatalf("NewStore(AppName=%q) = %v, want nil", okName, err)
 		}
 	}
 
@@ -197,9 +204,18 @@ func TestStoreValidationAndFailFast(t *testing.T) {
 		t.Fatalf("NewStore() error: %v", err)
 	}
 
-	// Invalid scope rejected.
+	// Invalid scope, empty/NUL keys, and empty ResetWorkspaceKey rejected.
 	if _, err := store.Save(Scope("bogus"), wsDir, map[string]any{"a": 1}); err == nil {
 		t.Fatal("Save(bogus scope) = nil, want error")
+	}
+	if _, err := store.Save(ScopeGlobal, wsDir, map[string]any{"   ": 1}); err == nil {
+		t.Fatal("Save(blank key) = nil, want error")
+	}
+	if _, err := store.Save(ScopeGlobal, wsDir, map[string]any{"bad\x00key": 1}); err == nil {
+		t.Fatal("Save(NUL key) = nil, want error")
+	}
+	if _, err := store.ResetWorkspaceKey(wsDir, "   "); err == nil {
+		t.Fatal("ResetWorkspaceKey(blank key) = nil, want error")
 	}
 
 	// Workspace inside PluginRoot rejected.

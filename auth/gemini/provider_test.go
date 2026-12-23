@@ -518,6 +518,7 @@ func TestValidateModelID(t *testing.T) {
 		{"publishers/google/models/gemini-2.5-flash", "publishers/google/models/gemini-2.5-flash"},
 		{"tunedModels/my-custom-model-v1.2", "tunedModels/my-custom-model-v1.2"},
 		{"projects/demo-proj/locations/us-central1/models/custom_model@001", "projects/demo-proj/locations/us-central1/models/custom_model@001"},
+		{strings.Repeat("a", 256), strings.Repeat("a", 256)},
 	}
 	for _, tc := range valid {
 		got, err := gemini.ValidateModelID(tc.in)
@@ -790,4 +791,102 @@ func TestProviderTestModel(t *testing.T) {
 			t.Fatal("expected zero HTTP calls for invalid model ID or unconfigured auth")
 		}
 	})
+}
+
+type fakeNetNonTimeoutErr struct{}
+
+func (fakeNetNonTimeoutErr) Error() string   { return "dial failed with dummy-net-secret" }
+func (fakeNetNonTimeoutErr) Timeout() bool   { return false }
+func (fakeNetNonTimeoutErr) Temporary() bool { return false }
+
+func TestClassifyErrorAndTestModelEdges(t *testing.T) {
+	isolateTestEnv(t)
+
+	if got := gemini.ClassifyError("op", auth.BackendAPIKey, nil); got != nil {
+		t.Fatalf("ClassifyError(nil) = %v, want nil", got)
+	}
+	if got := gemini.ClassifyError("", auth.BackendEnterprise, errors.New("boom dummy-ent-secret")); got == nil ||
+		!strings.Contains(got.Error(), "Gemini Enterprise request") || strings.Contains(got.Error(), "dummy-ent-secret") {
+		t.Fatalf("ClassifyError(empty op enterprise) = %v", got)
+	}
+	if got := gemini.ClassifyError("op", auth.BackendAPIKey, gemini.ErrRateLimited); !errors.Is(got, gemini.ErrRateLimited) {
+		t.Fatalf("ClassifyError(ErrRateLimited) = %v, want ErrRateLimited", got)
+	}
+
+	// All 7 gRPC status-only (Code=0) cases + pointer *genai.APIError + 5xx/4xx boundaries.
+	statusCases := []struct {
+		name         string
+		backend      auth.Backend
+		err          error
+		wantTarget   error
+		wantSubstr   string
+		forbidSubstr string
+	}{
+		{"grpc DEADLINE_EXCEEDED", auth.BackendAPIKey, genai.APIError{Status: "DEADLINE_EXCEEDED"}, context.DeadlineExceeded, "timed out", ""},
+		{"grpc UNAUTHENTICATED", auth.BackendEnterprise, &genai.APIError{Status: "UNAUTHENTICATED"}, nil, "401", ""},
+		{"grpc PERMISSION_DENIED", auth.BackendAPIKey, genai.APIError{Status: "PERMISSION_DENIED"}, nil, "403", ""},
+		{"grpc NOT_FOUND", auth.BackendAPIKey, &genai.APIError{Status: "NOT_FOUND"}, nil, "404", ""},
+		{"grpc INVALID_ARGUMENT", auth.BackendAPIKey, genai.APIError{Status: "INVALID_ARGUMENT"}, nil, "400", ""},
+		{"grpc INTERNAL", auth.BackendAPIKey, genai.APIError{Status: "INTERNAL"}, nil, "500", ""},
+		{"grpc UNAVAILABLE", auth.BackendAPIKey, genai.APIError{Status: "UNAVAILABLE"}, nil, "503", ""},
+		{"http 599 upstream boundary", auth.BackendAPIKey, &genai.APIError{Code: 599}, nil, "upstream service error", ""},
+		{"http 418 non-5xx boundary", auth.BackendAPIKey, genai.APIError{Code: http.StatusTeapot}, nil, "HTTP 418", "upstream service error"},
+		{"http 600 above-5xx boundary", auth.BackendAPIKey, genai.APIError{Code: 600}, nil, "HTTP 600", "upstream service error"},
+		{"http 999 unknown status text", auth.BackendAPIKey, genai.APIError{Code: 999}, nil, "HTTP error", "upstream service error"},
+		{"net.Error timeout", auth.BackendAPIKey, fakeTimeoutErr{}, context.DeadlineExceeded, "timed out", ""},
+		{"net.Error non-timeout", auth.BackendAPIKey, fakeNetNonTimeoutErr{}, nil, "network transport error", ""},
+		{"plain text resource_exhausted", auth.BackendAPIKey, errors.New("RESOURCE_EXHAUSTED for key"), gemini.ErrRateLimited, "rate limit", ""},
+		{"plain text rate limit", auth.BackendAPIKey, errors.New("hit rate limit"), gemini.ErrRateLimited, "rate limit", ""},
+		{"plain text too many requests", auth.BackendAPIKey, errors.New("Too Many Requests"), gemini.ErrRateLimited, "rate limit", ""},
+	}
+	for _, tc := range statusCases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := gemini.ClassifyError("call", tc.backend, tc.err)
+			if got == nil {
+				t.Fatal("expected non-nil error")
+			}
+			if tc.wantTarget != nil && !errors.Is(got, tc.wantTarget) {
+				t.Fatalf("got %v, want target %v", got, tc.wantTarget)
+			}
+			if !strings.Contains(got.Error(), tc.wantSubstr) {
+				t.Fatalf("error %q missing %q", got.Error(), tc.wantSubstr)
+			}
+			if tc.forbidSubstr != "" && strings.Contains(got.Error(), tc.forbidSubstr) {
+				t.Fatalf("error %q unexpectedly contained %q", got.Error(), tc.forbidSubstr)
+			}
+			if strings.Contains(got.Error(), "dummy-net-secret") {
+				t.Fatalf("error leaked secret: %q", got.Error())
+			}
+		})
+	}
+
+	// Nil provider rejected.
+	var nilProv *gemini.Provider
+	if _, err := nilProv.TestModel(context.Background(), auth.Snapshot{}, "gemini-2.5-flash"); err == nil {
+		t.Fatal("nil Provider.TestModel = nil, want error")
+	}
+
+	// Direct ErrModelNotFound from testModelFn + Enterprise TestModel success and 404 wording.
+	entSnap := auth.NewSnapshot(map[string]string{
+		auth.EnvUseEnterprise: "true",
+		auth.EnvCloudProject:  "demo-proj",
+		auth.EnvCloudLocation: "global",
+	}, nil)
+	okProv := gemini.NewProvider(
+		gemini.WithHTTPClient(offlineHTTPClient(t)),
+		gemini.WithTestModelFunc(func(context.Context, *genai.Client, string) error { return nil }),
+	)
+	res, err := okProv.TestModel(context.Background(), entSnap, "gemini-2.5-flash")
+	if err != nil || !res.Verified || !strings.Contains(res.Detail, "Gemini Enterprise") {
+		t.Fatalf("Enterprise TestModel success = (%+v, %v)", res, err)
+	}
+
+	nfProv := gemini.NewProvider(
+		gemini.WithHTTPClient(offlineHTTPClient(t)),
+		gemini.WithTestModelFunc(func(context.Context, *genai.Client, string) error { return gemini.ErrModelNotFound }),
+	)
+	_, err = nfProv.TestModel(context.Background(), entSnap, "custom-missing")
+	if !errors.Is(err, gemini.ErrModelNotFound) || !strings.Contains(err.Error(), "Gemini Enterprise model") {
+		t.Fatalf("Enterprise TestModel ErrModelNotFound = %v", err)
+	}
 }

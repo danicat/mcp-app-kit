@@ -73,6 +73,7 @@ func TestIsUnexpandedPlaceholder(t *testing.T) {
 		{input: "${PLUGIN_ROOT}/bin", want: true},
 		{input: "/var/lib/${PLUGIN_DATA}/db", want: true},
 		{input: "${} ${PLUGIN_DATA}", want: true},
+		{input: "${}${PLUGIN_DATA}", want: true},
 		{input: "", want: false},
 		{input: "/tmp/plugin-data", want: false},
 		{input: "${}", want: false},
@@ -491,6 +492,8 @@ func TestParse_UnderscoreDataDirFlags(t *testing.T) {
 			{name: "--data_dir equals", args: []string{"--data_dir=" + flagPath}, env: "${PLUGIN_DATA}"},
 			{name: "-data_dir space", args: []string{"-data_dir", flagPath}, env: envPath},
 			{name: "-data_dir equals", args: []string{"-data_dir=" + flagPath}, env: "${PLUGIN_DATA}"},
+			{name: "-data-dir space", args: []string{"-data-dir", flagPath}, env: envPath},
+			{name: "-data-dir equals", args: []string{"-data-dir=" + flagPath}, env: "${PLUGIN_DATA}"},
 		}
 
 		for _, tc := range cases {

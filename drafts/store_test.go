@@ -19,8 +19,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 func isolateTestEnv(t *testing.T) string {
@@ -192,9 +194,14 @@ func TestStoreValidationAndSecurityGuards(t *testing.T) {
 		}
 	}
 
-	for _, badApp := range []string{"", "../evil", "Upper", "-dash"} {
+	for _, badApp := range []string{"", "../evil", "Upper", "-dash", "@app", "[app", "a{b", strings.Repeat("a", 65)} {
 		if _, err := NewStore(Options{AppName: badApp, DataDir: dataDir}); err == nil {
 			t.Fatalf("NewStore(AppName=%q) = nil, want error", badApp)
+		}
+	}
+	for _, okApp := range []string{"0a9z_-", strings.Repeat("a", 64)} {
+		if _, err := NewStore(Options{AppName: okApp, DataDir: dataDir}); err != nil {
+			t.Fatalf("NewStore(AppName=%q) = %v, want nil", okApp, err)
 		}
 	}
 	if _, err := NewStore(Options{
@@ -214,13 +221,40 @@ func TestStoreValidationAndSecurityGuards(t *testing.T) {
 		t.Fatalf("NewStore() error: %v", err)
 	}
 
-	for _, badName := range []string{"", ".", "..", "../escape.txt", "/abs/file.txt", "a\x00b"} {
+	for _, badName := range []string{"", "   ", ".", "..", "../escape.txt", "a/../../escape.txt", "/abs/file.txt", "a\x00b"} {
 		if _, err := store.Save(ws, badName, []byte("x")); err == nil {
 			t.Fatalf("Save(badName=%q) = nil, want error", badName)
 		}
 	}
 	if _, err := store.Save(pluginRoot, "draft.md", []byte("x")); err == nil {
 		t.Fatal("Save(workspace=PluginRoot) = nil, want error")
+	}
+
+	// List must skip transient atomic temp files and deterministically tie-break equal mtimes by Name.
+	mB, err := store.Save(ws, "b.md", []byte("b"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mA, err := store.Save(ws, "a.md", []byte("a"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sameTime := time.Date(2026, 4, 1, 10, 0, 0, 0, time.UTC)
+	for _, p := range []string{mA.Path, mB.Path} {
+		if err := os.Chtimes(p, sameTime, sameTime); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tmpPath := filepath.Join(filepath.Dir(mA.Path), ".a.md.tmp-12345")
+	if err := os.WriteFile(tmpPath, []byte("partial"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	listed, err := store.List(ws)
+	if err != nil {
+		t.Fatalf("List(ws) error: %v", err)
+	}
+	if len(listed) != 2 || listed[0].Name != "a.md" || listed[1].Name != "b.md" {
+		t.Fatalf("List(ws) = %+v, want [a.md, b.md] skipping .tmp- file", listed)
 	}
 }
 

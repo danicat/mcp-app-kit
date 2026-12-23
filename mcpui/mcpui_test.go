@@ -807,3 +807,120 @@ func TestValidateWorkspaceBinding(t *testing.T) {
 		}
 	}
 }
+
+func TestAppVisibilityAndPayloadBoundaries(t *testing.T) {
+	t.Parallel()
+
+	// Nil-safe capability checks.
+	if mcpui.HasUICapability(nil) {
+		t.Fatal("HasUICapability(nil) = true, want false")
+	}
+	if mcpui.HasUICapability(&mcp.CallToolRequest{}) {
+		t.Fatal("HasUICapability(empty req) = true, want false")
+	}
+
+	// Exact MaxToolResultBytes (1 MiB) JSON payload must succeed; +1 byte must fail fast.
+	// JSON string `"` + payload + `"` has encoded length len(payload) + 2.
+	exactPayload := strings.Repeat("x", mcpui.MaxToolResultBytes-2)
+	if _, _, err := mcpui.StructuredResult("ok", exactPayload); err != nil {
+		t.Fatalf("StructuredResult(exact 1 MiB) = %v, want nil", err)
+	}
+	if _, _, err := mcpui.StructuredResult("too-big", exactPayload+"x"); err == nil {
+		t.Fatal("StructuredResult(1 MiB + 1) = nil, want error")
+	}
+
+	// AddAppTool preserves existing visibility variants and appends "app" without mutating caller slices.
+	ctx := context.Background()
+	server := mcp.NewServer(&mcp.Implementation{Name: "vis-server", Version: "0.1.0"}, nil)
+
+	callerVis := []string{"model"}
+	cases := []struct {
+		name string
+		meta mcp.Meta
+		want []any
+	}{
+		{
+			name: "string_slice_appends_app",
+			meta: mcp.Meta{"ui": map[string]any{"visibility": callerVis}},
+			want: []any{"model", "app"},
+		},
+		{
+			name: "string_slice_empty_defaults_to_app",
+			meta: mcp.Meta{"ui": map[string]any{"visibility": []string{}}},
+			want: []any{"app"},
+		},
+		{
+			name: "string_slice_with_app_preserved",
+			meta: mcp.Meta{"ui": map[string]any{"visibility": []string{"app", "model"}}},
+			want: []any{"app", "model"},
+		},
+		{
+			name: "any_slice_appends_app",
+			meta: mcp.Meta{"ui": map[string]any{"visibility": []any{"model"}}},
+			want: []any{"model", "app"},
+		},
+		{
+			name: "any_slice_with_app_not_duplicated",
+			meta: mcp.Meta{"ui": map[string]any{"visibility": []any{"app"}}},
+			want: []any{"app"},
+		},
+		{
+			name: "invalid_visibility_type_defaults_to_app",
+			meta: mcp.Meta{"ui": map[string]any{"visibility": 42}},
+			want: []any{"app"},
+		},
+	}
+
+	for _, tc := range cases {
+		mcpui.AddAppTool(server, &mcp.Tool{
+			Name:        tc.name,
+			Description: tc.name,
+			Meta:        tc.meta,
+		}, func(_ context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, struct{}, error) {
+			return mcpui.StructuredResult("ok", struct{}{})
+		})
+	}
+	if !reflect.DeepEqual(callerVis, []string{"model"}) {
+		t.Fatalf("caller visibility slice mutated to %#v", callerVis)
+	}
+
+	// Verify exact MaxHTMLBytes succeeds on AddUIResource while +1 fails.
+	if err := mcpui.AddUIResource(server, "ui://vis/exact.html", "Exact", make([]byte, mcpui.MaxHTMLBytes), mcpui.ResourceMetaOptions{}); err != nil {
+		t.Fatalf("AddUIResource(exact MaxHTMLBytes) = %v, want nil", err)
+	}
+	if err := mcpui.AddUIResource(server, "ui://vis/over.html", "Over", make([]byte, mcpui.MaxHTMLBytes+1), mcpui.ResourceMetaOptions{}); err == nil {
+		t.Fatal("AddUIResource(MaxHTMLBytes+1) = nil, want error")
+	}
+
+	t1, t2 := mcp.NewInMemoryTransports()
+	ss, err := server.Connect(ctx, t1, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ss.Close()
+	client := mcp.NewClient(&mcp.Implementation{Name: "vis-client", Version: "0.1.0"}, nil)
+	cs, err := client.Connect(ctx, t2, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cs.Close()
+
+	listRes, err := cs.ListTools(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byName := make(map[string]*mcp.Tool, len(listRes.Tools))
+	for _, tool := range listRes.Tools {
+		byName[tool.Name] = tool
+	}
+	for _, tc := range cases {
+		tool := byName[tc.name]
+		if tool == nil {
+			t.Fatalf("tool %q missing from ListTools", tc.name)
+		}
+		ui, ok := tool.Meta["ui"].(map[string]any)
+		if !ok || !reflect.DeepEqual(ui["visibility"], tc.want) {
+			t.Errorf("tool %q visibility = %#v, want %#v", tc.name, ui["visibility"], tc.want)
+		}
+	}
+}

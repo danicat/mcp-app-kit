@@ -1094,3 +1094,146 @@ func TestResolveStandaloneAndModeContainment(t *testing.T) {
 		t.Fatalf("ResolveStandaloneWrite(default home) = %q, want %q", gotDefaultHome, want)
 	}
 }
+
+func TestSeleneSecurityBoundaries(t *testing.T) {
+	isolateTestEnv(t)
+
+	g, err := New(Config{})
+	if err != nil {
+		t.Fatalf("New() error: %v", err)
+	}
+
+	t.Run("missing tail dotdot and symlink hop budget", func(t *testing.T) {
+		ws := t.TempDir()
+		resolvedWS, err := g.ResolveRoot(ws)
+		if err != nil {
+			t.Fatalf("ResolveRoot: %v", err)
+		}
+
+		// Relative parent collapse inside a non-existent tail must resolve cleanly inside root.
+		got, err := evalDeepest(filepath.Join(ws, "missing", "sub", "..", "leaf.txt"))
+		if err != nil {
+			t.Fatalf("evalDeepest(missing tail ..) error: %v", err)
+		}
+		want := filepath.Join(resolvedWS, "missing", "leaf.txt")
+		if got != want {
+			t.Fatalf("evalDeepest(missing tail ..) = %q, want %q", got, want)
+		}
+
+		// Symlink chain exceeding maxSymlinkHops must fail fast.
+		if runtime.GOOS != "windows" {
+			chainDir := filepath.Join(ws, "chain")
+			if err := os.MkdirAll(chainDir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			prev := filepath.Join(chainDir, "target.txt")
+			if err := os.WriteFile(prev, []byte("ok"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			for i := range maxSymlinkHops + 2 {
+				next := filepath.Join(chainDir, fmt.Sprintf("link-%02d", i))
+				if err := os.Symlink(prev, next); err != nil {
+					t.Fatal(err)
+				}
+				prev = next
+			}
+			if _, err := evalDeepest(prev); err == nil {
+				t.Fatal("evalDeepest(deep symlink chain) = nil, want hop-limit error")
+			}
+		}
+	})
+
+	t.Run("denylist drive-relative and prefix boundaries", func(t *testing.T) {
+		for _, denied := range []string{
+			"C:Windows/System32/cmd.exe",
+			"c:windows",
+			"/etc",
+			"/etc/passwd",
+			"C:/Windows/System32",
+		} {
+			if err := g.checkDenied(denied); err == nil {
+				t.Errorf("checkDenied(%q) = nil, want error", denied)
+			}
+		}
+		for _, allowed := range []string{
+			"/etc2/app.conf",
+			"C:/WindowsOld/file.txt",
+			"0:/Windows/file.txt",
+			"@:/Windows/file.txt",
+		} {
+			if err := g.checkDenied(allowed); err != nil {
+				t.Errorf("checkDenied(%q) = %v, want nil", allowed, err)
+			}
+		}
+		for _, tc := range []struct {
+			in   string
+			want bool
+		}{
+			{"a:/x", true}, {"z:/x", true}, {"A:/x", true}, {"Z:/x", true},
+			{"@:/x", false}, {"[:/x", false}, {"`:/x", false}, {"{:/x", false}, {"a", false},
+		} {
+			if got := hasDrivePrefix(tc.in); got != tc.want {
+				t.Errorf("hasDrivePrefix(%q) = %v, want %v", tc.in, got, tc.want)
+			}
+		}
+		for _, reserved := range []string{"CON", "nul", "COM1.txt", "LPT9.log"} {
+			if err := g.ValidateLocal(reserved); err == nil {
+				t.Errorf("ValidateLocal(%q) = nil, want reserved device error", reserved)
+			}
+		}
+		if err := g.ValidateLocal("CONSOLE.txt"); err != nil {
+			t.Errorf("ValidateLocal(CONSOLE.txt) = %v, want nil", err)
+		}
+	})
+
+	t.Run("atomic write empty file, dir collision cleanup, and validation", func(t *testing.T) {
+		ws := t.TempDir()
+		emptyPath := filepath.Join(ws, "empty.txt")
+		if err := WriteFileAtomic(emptyPath, nil, 0o600); err != nil {
+			t.Fatalf("WriteFileAtomic(empty) error: %v", err)
+		}
+		raw, err := os.ReadFile(emptyPath)
+		if err != nil || len(raw) != 0 {
+			t.Fatalf("ReadFile(empty) = (%q, %v), want empty", raw, err)
+		}
+
+		// Writing onto an existing directory must fail and clean up its sibling temp file.
+		existingDir := filepath.Join(ws, "subdir")
+		if err := os.MkdirAll(existingDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := WriteFileAtomic(existingDir, []byte("x"), 0o600); err == nil {
+			t.Fatal("WriteFileAtomic(existing dir) = nil, want error")
+		}
+		entries, err := os.ReadDir(ws)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range entries {
+			if strings.Contains(e.Name(), ".tmp-") {
+				t.Fatalf("leaked temp file after failed WriteFileAtomic: %s", e.Name())
+			}
+		}
+
+		root, err := g.OpenRoot(ws)
+		if err != nil {
+			t.Fatalf("OpenRoot: %v", err)
+		}
+		defer root.Close()
+		if err := WriteFileAtomicInRoot(root, "subdir", []byte("x"), 0o600); err == nil {
+			t.Fatal("WriteFileAtomicInRoot(existing dir) = nil, want error")
+		}
+		if err := WriteFileAtomic("", []byte("x"), 0o600); err == nil {
+			t.Fatal("WriteFileAtomic(empty path) = nil, want error")
+		}
+		if err := WriteFileAtomic(filepath.Join(ws, "bad\x00name"), []byte("x"), 0o600); err == nil {
+			t.Fatal("WriteFileAtomic(null path) = nil, want error")
+		}
+		if err := WriteFileAtomicInRoot(nil, "a.txt", []byte("x"), 0o600); err == nil {
+			t.Fatal("WriteFileAtomicInRoot(nil root) = nil, want error")
+		}
+		if err := WriteFileAtomicInRoot(root, "bad\x00.txt", []byte("x"), 0o600); err == nil {
+			t.Fatal("WriteFileAtomicInRoot(null rel) = nil, want error")
+		}
+	})
+}

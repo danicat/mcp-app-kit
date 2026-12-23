@@ -1118,3 +1118,179 @@ func TestStoreCustomEnvTemplate(t *testing.T) {
 		t.Fatalf(".env overwritten: got %q, want %q", string(data), existing)
 	}
 }
+
+func TestEnvFileParsingAndCLIHardening(t *testing.T) {
+	isolateTestEnv(t)
+
+	t.Run("dotenv quoting, escapes, deduplication, and invalid keys", func(t *testing.T) {
+		store := newTestStore(t, func(o *auth.StoreOptions) {
+			o.ManagedKeys = []string{
+				"GEMINI_API_KEY",
+				"GOOGLE_API_KEY",
+				"GOOGLE_CLOUD_PROJECT",
+				"GOOGLE_CLOUD_LOCATION",
+				"GOOGLE_GENAI_USE_VERTEXAI",
+				"GOOGLE_GENAI_USE_ENTERPRISE",
+				"az_09",
+			}
+		})
+
+		// Write raw .env exercising single quotes, double-quoted escapes, export\t,
+		// empty-quote clearing, invalid key lines (=val, 1BAD=val), and no trailing newline.
+		rawEnv := strings.Join([]string{
+			"# comment",
+			"=missing-key",
+			"1INVALID=ignored",
+			"export\tGOOGLE_API_KEY='single quoted # value'",
+			`GEMINI_API_KEY="escaped \"quote\" \\slash \n\r\t \x"`,
+			`GOOGLE_CLOUD_PROJECT=initial`,
+			`GOOGLE_CLOUD_PROJECT=""`,
+			"GEMINI_API_KEY=dup-second",
+			"az_09=ok-boundary",
+		}, "\n") // intentionally no trailing newline
+		if err := os.MkdirAll(filepath.Dir(store.EnvPath()), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(store.EnvPath(), []byte(rawEnv), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		snap, err := store.Reload()
+		if err != nil {
+			t.Fatalf("Reload() error: %v", err)
+		}
+		if got := snap.Get("GOOGLE_API_KEY"); got != "single quoted # value" {
+			t.Fatalf("GOOGLE_API_KEY = %q, want single-quoted value", got)
+		}
+		if got := snap.Get("GEMINI_API_KEY"); got != "dup-second" {
+			t.Fatalf("GEMINI_API_KEY = %q, want last duplicate value", got)
+		}
+		if got := snap.Get("GOOGLE_CLOUD_PROJECT"); got != "" {
+			t.Fatalf("GOOGLE_CLOUD_PROJECT = %q, want cleared by empty quotes", got)
+		}
+		if got := snap.Get("az_09"); got != "ok-boundary" {
+			t.Fatalf("az_09 = %q, want ok-boundary", got)
+		}
+
+		// Verify double-quoted escapes directly on single-line reload.
+		if err := os.WriteFile(store.EnvPath(), []byte(`GEMINI_API_KEY="a\"b\\c\nd\re\tf\q"`+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		snap, err = store.Reload()
+		if err != nil {
+			t.Fatalf("Reload(escapes) error: %v", err)
+		}
+		wantEscaped := "a\"b\\c\nd\re\tf\\q"
+		if got := snap.Get("GEMINI_API_KEY"); got != wantEscaped {
+			t.Fatalf("unescaped GEMINI_API_KEY = %q, want %q", got, wantEscaped)
+		}
+
+		// WriteKeys deduplicates duplicate managed keys and round-trips values requiring quotes.
+		if err := os.WriteFile(store.EnvPath(), []byte("GEMINI_API_KEY=old1\nGEMINI_API_KEY=old2"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		special := `val with "quotes", \slash, #hash, $var, =eq`
+		if err := store.WriteKeys(map[string]string{"GEMINI_API_KEY": special}, nil); err != nil {
+			t.Fatalf("WriteKeys(special) error: %v", err)
+		}
+		disk, err := os.ReadFile(store.EnvPath())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if count := strings.Count(string(disk), "GEMINI_API_KEY="); count != 1 {
+			t.Fatalf("expected deduplicated GEMINI_API_KEY line, got %d in:\n%s", count, string(disk))
+		}
+		snap, err = store.Reload()
+		if err != nil {
+			t.Fatalf("Reload(round-trip) error: %v", err)
+		}
+		if got := snap.Get("GEMINI_API_KEY"); got != special {
+			t.Fatalf("round-tripped value = %q, want %q", got, special)
+		}
+
+		// Leading-digit managed key is rejected by NewStore.
+		if _, err := auth.NewStore(auth.StoreOptions{
+			DataDir:     filepath.Join(t.TempDir(), "bad-key"),
+			ManagedKeys: []string{"0BAD_KEY"},
+			Provider:    newTestProvider(nil),
+		}); err == nil {
+			t.Fatal("expected NewStore to reject key starting with digit")
+		}
+	})
+
+	t.Run("RunSetupCLI mutual exclusion and check output", func(t *testing.T) {
+		store := newTestStore(t)
+
+		// Multiple action flags must fail fast.
+		for _, badArgs := range [][]string{
+			{"--path", "--check"},
+			{"--init", "--enterprise", "demo-proj"},
+			{"--path", "--init"},
+			{"--check", "--enterprise", "demo-proj"},
+		} {
+			var out, errBuf bytes.Buffer
+			err := auth.RunSetupCLI(context.Background(), badArgs, auth.SetupCLIConfig{
+				PluginName: "demo",
+				Store:      store,
+				Stdout:     &out,
+				Stderr:     &errBuf,
+			})
+			if err == nil {
+				t.Errorf("RunSetupCLI(%v) = nil, want conflict error", badArgs)
+			}
+		}
+
+		// --check on unconfigured store returns error.
+		var out, errBuf bytes.Buffer
+		if err := auth.RunSetupCLI(context.Background(), []string{"--check"}, auth.SetupCLIConfig{
+			PluginName: "demo",
+			Store:      store,
+			Stdout:     &out,
+			Stderr:     &errBuf,
+		}); err == nil {
+			t.Fatal("RunSetupCLI(--check unconfigured) = nil, want error")
+		}
+
+		// Configure Enterprise -> --check prints Project and Location and succeeds.
+		out.Reset()
+		errBuf.Reset()
+		if err := auth.RunSetupCLI(context.Background(), []string{"--enterprise", "my-proj", "--location", "us-central1"}, auth.SetupCLIConfig{
+			PluginName: "demo",
+			Store:      store,
+			Stdout:     &out,
+			Stderr:     &errBuf,
+		}); err != nil {
+			t.Fatalf("RunSetupCLI(--enterprise) error: %v", err)
+		}
+		out.Reset()
+		if err := auth.RunSetupCLI(context.Background(), []string{"--check"}, auth.SetupCLIConfig{
+			PluginName: "demo",
+			Store:      store,
+			Stdout:     &out,
+			Stderr:     &errBuf,
+		}); err != nil {
+			t.Fatalf("RunSetupCLI(--check enterprise) error: %v", err)
+		}
+		if !strings.Contains(out.String(), "Project:    my-proj") || !strings.Contains(out.String(), "Location:   us-central1") {
+			t.Fatalf("unexpected enterprise --check output:\n%s", out.String())
+		}
+
+		// API key mode -> --check omits Project/Location and never prints secret.
+		const secret = "super-secret-check-key"
+		if err := os.WriteFile(store.EnvPath(), []byte("GEMINI_API_KEY="+secret+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		out.Reset()
+		if err := auth.RunSetupCLI(context.Background(), []string{"--check"}, auth.SetupCLIConfig{
+			PluginName: "demo",
+			Store:      store,
+			Stdout:     &out,
+			Stderr:     &errBuf,
+		}); err != nil {
+			t.Fatalf("RunSetupCLI(--check api key) error: %v", err)
+		}
+		if strings.Contains(out.String(), secret) || strings.Contains(out.String(), "Project:") || strings.Contains(out.String(), "Location:") {
+			t.Fatalf("unexpected API key --check output:\n%s", out.String())
+		}
+	})
+}

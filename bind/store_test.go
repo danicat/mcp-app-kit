@@ -719,3 +719,107 @@ func TestStoreValidatorRejectsScratchWorkspaceOnFulfill(t *testing.T) {
 		t.Fatalf("SetValidator Fulfill(sibling) = %v, want nil", err)
 	}
 }
+
+func TestStoreHardeningAndDanglingSymlinkGuard(t *testing.T) {
+	t.Parallel()
+
+	// RejectedError nil and blank-reason fallback to DefaultRejectReason.
+	var nilRej *RejectedError
+	if got := nilRej.Error(); got != DefaultRejectReason {
+		t.Fatalf("(*RejectedError)(nil).Error() = %q, want DefaultRejectReason", got)
+	}
+	if got := (&RejectedError{Reason: "   "}).Error(); got != DefaultRejectReason {
+		t.Fatalf("blank RejectedError.Error() = %q, want DefaultRejectReason", got)
+	}
+
+	// Token ASCII boundary characters.
+	if err := ValidateToken("azAZ09_-azAZ09_-azAZ09_-"); err != nil {
+		t.Fatalf("ValidateToken(boundary allowed) = %v, want nil", err)
+	}
+	for _, badChar := range []byte{'/', ':', '@', '[', '`', '{'} {
+		tok := "azAZ09_-azAZ09_-azAZ09_" + string(badChar)
+		if err := ValidateToken(tok); err == nil {
+			t.Errorf("ValidateToken(%q) = nil, want error for %q", tok, badChar)
+		}
+	}
+
+	// Equal-expiresAt eviction tie-break by seq + Fail eviction at capacity + Fail overwriting fulfilled slot.
+	fixedNow := time.Date(2026, 4, 1, 12, 0, 0, 0, time.UTC)
+	s := NewStore[string](Options{
+		TTL:        time.Minute,
+		MaxEntries: 2,
+		MaxWait:    25 * time.Millisecond,
+		Clock:      func() time.Time { return fixedNow },
+	})
+	tok1 := "token_tie_evict_00000001"
+	tok2 := "token_tie_evict_00000002"
+	tok3 := "token_tie_evict_00000003"
+	if err := s.Fulfill(tok1, "v1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Fulfill(tok2, "v2"); err != nil {
+		t.Fatal(err)
+	}
+	// Fail on a 3rd token at MaxEntries=2 with identical expiresAt must evict tok1 (lowest seq).
+	if err := s.Fail(tok3, "no workspace"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := s.Wait(context.Background(), tok1, 5*time.Millisecond); err != nil || ok {
+		t.Fatalf("expected tok1 evicted by seq tie-break, got ok=%v err=%v", ok, err)
+	}
+	// Fail overwriting an already-fulfilled tok2 must convert it to rejected (clearing fulfilled).
+	if err := s.Fail(tok2, "overwritten rejection"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := s.Wait(context.Background(), tok2, time.Second); ok || !errors.Is(err, ErrRejected) {
+		t.Fatalf("Wait(overwritten tok2) = (ok=%v, err=%v), want ErrRejected", ok, err)
+	}
+	if _, ok, err := s.Wait(context.Background(), tok3, time.Second); ok || !errors.Is(err, ErrRejected) {
+		t.Fatalf("Wait(tok3) = (ok=%v, err=%v), want ErrRejected", ok, err)
+	}
+
+	// Wait with timeout <= 0 clamps to MaxWait (25ms), and pre-cancelled ctx fails immediately without leaking a slot.
+	start := time.Now()
+	if _, ok, err := s.Wait(context.Background(), "token_nonpos_timeout_001", 0); err != nil || ok {
+		t.Fatalf("Wait(timeout=0) = (ok=%v, err=%v), want timeout", ok, err)
+	}
+	if elapsed := time.Since(start); elapsed < 15*time.Millisecond || elapsed > 500*time.Millisecond {
+		t.Fatalf("Wait(timeout=0) elapsed %v, expected ~MaxWait (25ms)", elapsed)
+	}
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, ok, err := s.Wait(canceledCtx, "token_precanceled_ctx_01", time.Second); ok || !errors.Is(err, context.Canceled) {
+		t.Fatalf("Wait(pre-canceled) = (ok=%v, err=%v), want context.Canceled", ok, err)
+	}
+	if got := activeSlots(s); got != 0 {
+		t.Fatalf("activeSlots() = %d, want 0", got)
+	}
+
+	// Dangling symlink pointing into scratch root (absolute and relative targets) must be rejected.
+	if runtime.GOOS != "windows" {
+		base := t.TempDir()
+		dataDir := filepath.Join(base, "data")
+		scratchRoot := filepath.Join(dataDir, "scratch")
+		ws := filepath.Join(base, "workspace")
+		if err := os.MkdirAll(scratchRoot, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(ws, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		absDangling := filepath.Join(ws, "abs-dangling-scratch")
+		if err := os.Symlink(filepath.Join(scratchRoot, "future-session"), absDangling); err != nil {
+			t.Fatal(err)
+		}
+		if err := RejectScratchPath(dataDir, absDangling); !errors.Is(err, ErrScratchWorkspace) {
+			t.Fatalf("RejectScratchPath(abs dangling symlink) = %v, want ErrScratchWorkspace", err)
+		}
+		relDangling := filepath.Join(ws, "rel-dangling-scratch")
+		if err := os.Symlink(filepath.Join("..", "data", "scratch", "future-rel"), relDangling); err != nil {
+			t.Fatal(err)
+		}
+		if err := RejectScratchPath(dataDir, filepath.Join(relDangling, "nested")); !errors.Is(err, ErrScratchWorkspace) {
+			t.Fatalf("RejectScratchPath(rel dangling symlink child) = %v, want ErrScratchWorkspace", err)
+		}
+	}
+}

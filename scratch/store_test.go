@@ -905,5 +905,141 @@ func TestScratchPathGuards(t *testing.T) {
 		if err := scratch.ValidateWorkspaceDir(dataDir, danglingLink); !errors.Is(err, scratch.ErrScratchPath) {
 			t.Errorf("ValidateWorkspaceDir(dangling symlink) = %v, want ErrScratchPath", err)
 		}
+
+		// Relative dangling symlink targeting a not-yet-created path inside scratch.
+		relDangling := filepath.Join(workspaceDir, "rel-dangling-to-scratch")
+		relTarget, rerr := filepath.Rel(workspaceDir, filepath.Join(rootFromPkg, "future-rel-session"))
+		if rerr != nil {
+			t.Fatalf("filepath.Rel: %v", rerr)
+		}
+		if err := os.Symlink(relTarget, relDangling); err != nil {
+			t.Fatalf("relative dangling symlink: %v", err)
+		}
+		if err := scratch.ValidateWorkspaceDir(dataDir, filepath.Join(relDangling, "nested")); !errors.Is(err, scratch.ErrScratchPath) {
+			t.Errorf("ValidateWorkspaceDir(rel dangling symlink) = %v, want ErrScratchPath", err)
+		}
 	})
+}
+
+func TestStorePruningMIMEAndSchemeBoundaries(t *testing.T) {
+	isolateTestEnv(t)
+
+	// Scheme character boundaries: [a-z][a-z0-9+.-]* accepted; outside neighbors rejected.
+	for _, good := range []string{"a", "z", "a09+-."} {
+		if _, err := scratch.NewStore(scratch.Options{DataDir: t.TempDir(), AppScheme: good}); err != nil {
+			t.Errorf("NewStore(AppScheme=%q) = %v, want nil", good, err)
+		}
+	}
+	for _, bad := range []string{"", "0app", "@app", "[app", "{app", "app_bad", "app/bad"} {
+		if _, err := scratch.NewStore(scratch.Options{DataDir: t.TempDir(), AppScheme: bad}); !errors.Is(err, scratch.ErrInvalidScheme) {
+			t.Errorf("NewStore(AppScheme=%q) = %v, want ErrInvalidScheme", bad, err)
+		}
+	}
+
+	// Restarted store prunes pre-existing on-disk sessions by directory mtime strictly beyond TTL,
+	// preserving sessions at exact TTL boundary (now.Sub(createdAt) == ttl).
+	dataDir := t.TempDir()
+	now := time.Date(2026, 4, 10, 12, 0, 0, 0, time.UTC)
+	st, err := scratch.NewStore(scratch.Options{
+		DataDir:     dataDir,
+		AppScheme:   "demo",
+		TTL:         time.Hour,
+		MaxSessions: 2,
+		Clock:       func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	exactSessionDir := filepath.Join(st.BaseDir(), "exact_ttl_session_01")
+	expiredSessionDir := filepath.Join(st.BaseDir(), "expired_ttl_sess_01")
+	for _, d := range []string{exactSessionDir, expiredSessionDir} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Chtimes(exactSessionDir, now.Add(-time.Hour), now.Add(-time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	expiredAt := now.Add(-time.Hour - time.Second)
+	if err := os.Chtimes(expiredSessionDir, expiredAt, expiredAt); err != nil {
+		t.Fatal(err)
+	}
+	pruned, err := st.Prune()
+	if err != nil {
+		t.Fatalf("Prune() error: %v", err)
+	}
+	if pruned != 1 {
+		t.Fatalf("Prune() = %d, want 1 (expired pruned, exact TTL kept)", pruned)
+	}
+	if _, err := os.Stat(exactSessionDir); err != nil {
+		t.Fatalf("exact-TTL session was unexpectedly pruned: %v", err)
+	}
+	if _, err := os.Stat(expiredSessionDir); !os.IsNotExist(err) {
+		t.Fatalf("expired session still exists: %v", err)
+	}
+
+	// RegisterResourceTemplate: empty template name defaults cleanly, +json/+xml/charset=utf-8
+	// serve as Text, binary serves as Blob, and missing files return error.
+	sess, err := st.NewSession()
+	if err != nil {
+		t.Fatal(err)
+	}
+	metaJSON, err := st.WriteFile(sess.ID, "payload.vnd", []byte(`{"k":1}`), "application/vnd.api+json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	metaXML, err := st.WriteFile(sess.ID, "feed.atom", []byte(`<a/>`), "application/atom+xml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	metaCharset, err := st.WriteFile(sess.ID, "custom.dat", []byte("hello"), "application/x-custom; charset=utf-8")
+	if err != nil {
+		t.Fatal(err)
+	}
+	metaBin, err := st.WriteFile(sess.ID, "raw.bin", []byte{0x01, 0x02}, "application/octet-stream")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx := context.Background()
+	srv := mcp.NewServer(&mcp.Implementation{Name: "scratch-edge", Version: "0.1.0"}, nil)
+	if err := st.RegisterResourceTemplate(srv, "", "Scratch files"); err != nil {
+		t.Fatalf("RegisterResourceTemplate(empty name) error: %v", err)
+	}
+	t1, t2 := mcp.NewInMemoryTransports()
+	ss, err := srv.Connect(ctx, t1, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ss.Close()
+	client := mcp.NewClient(&mcp.Implementation{Name: "scratch-edge-client", Version: "0.1.0"}, nil)
+	cs, err := client.Connect(ctx, t2, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cs.Close()
+
+	for _, meta := range []scratch.FileMeta{metaJSON, metaXML, metaCharset} {
+		res, err := cs.ReadResource(ctx, &mcp.ReadResourceParams{URI: meta.URI})
+		if err != nil {
+			t.Fatalf("ReadResource(%s) error: %v", meta.URI, err)
+		}
+		if len(res.Contents) != 1 || res.Contents[0].Text == "" || len(res.Contents[0].Blob) != 0 {
+			t.Fatalf("ReadResource(%s) = %#v, want Text content", meta.URI, res.Contents)
+		}
+	}
+	binRes, err := cs.ReadResource(ctx, &mcp.ReadResourceParams{URI: metaBin.URI})
+	if err != nil {
+		t.Fatalf("ReadResource(binary) error: %v", err)
+	}
+	if len(binRes.Contents) != 1 || !bytes.Equal(binRes.Contents[0].Blob, []byte{0x01, 0x02}) || binRes.Contents[0].Text != "" {
+		t.Fatalf("ReadResource(binary) = %#v, want Blob [1 2]", binRes.Contents)
+	}
+	missingURI, err := st.URI(sess.ID, "does-not-exist.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cs.ReadResource(ctx, &mcp.ReadResourceParams{URI: missingURI}); err == nil {
+		t.Fatal("ReadResource(missing) = nil, want resource-not-found error")
+	}
 }
