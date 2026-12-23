@@ -3,7 +3,7 @@ module github.com/danicat/mcp-app-kit/auth/gemini
 go 1.26
 
 require (
-	github.com/danicat/mcp-app-kit v0.3.3
+	github.com/danicat/mcp-app-kit v0.3.4
 	google.golang.org/genai v1.85.0
 )
 

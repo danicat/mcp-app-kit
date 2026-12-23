@@ -56,7 +56,7 @@ on:
       kit-ref:
         description: 'Pinned git tag or commit SHA for canonical launcher check'
         type: string
-        default: 'v0.3.3'
+        default: 'v0.3.4'
       go-test-args:
         description: 'Optional extra flags appended to go test -race -count=1'
         type: string
