@@ -22,22 +22,42 @@ on:
         type: string
         default: '22'
       build-cmd:
-        description: 'Build command'
+        description: 'Build command (runs on ubuntu-24.04; also runs on windows-latest unless windows-build-cmd is set)'
         type: string
         default: 'npm run build'
+      ui-build-cmd:
+        description: 'Optional platform-independent UI build command (runs once on ubuntu-24.04 only; skipped on windows-latest)'
+        type: string
+        default: ''
+      ui-test-cmd:
+        description: 'Optional UI test command (runs once on ubuntu-24.04 only; skipped on windows-latest)'
+        type: string
+        default: ''
+      windows-build-cmd:
+        description: 'Optional Windows-specific build command (set to "skip" to skip redundant UI builds on windows-latest)'
+        type: string
+        default: ''
       test-cmd:
         description: 'Test command executed in a clean isolated HOME'
         type: string
         default: 'npm test'
-      html-bundle-path:
-        description: 'Optional built HTML bundle path for fast static verification (no browser)'
+      windows-test-cmd:
+        description: 'Optional Windows-specific test command (defaults to test-cmd when empty)'
         type: string
         default: ''
+      html-bundle-path:
+        description: 'Optional built HTML bundle path for fast static verification on ubuntu-24.04 (no browser)'
+        type: string
+        default: ''
+
+permissions:
+  contents: read
 
 jobs:
   test:
     name: Test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
@@ -45,12 +65,15 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - name: Set up Node.js
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: ${{ inputs.node-version }}
+          cache: npm
 
       - name: Install dependencies
         shell: bash
@@ -58,16 +81,44 @@ jobs:
           set -euo pipefail
           npm ci
 
-      - name: Build project
+      - name: Build project (Linux)
+        if: runner.os == 'Linux' && inputs.build-cmd != ''
         shell: bash
         env:
           BUILD_CMD: ${{ inputs.build-cmd }}
         run: |
           set -euo pipefail
-          bash -lc "$BUILD_CMD"
+          bash --noprofile --norc -eo pipefail -c "$BUILD_CMD"
 
-      - name: Static-check HTML bundle
-        if: inputs.html-bundle-path != ''
+      - name: Build UI bundle (Linux only)
+        if: runner.os == 'Linux' && inputs.ui-build-cmd != ''
+        shell: bash
+        env:
+          UI_BUILD_CMD: ${{ inputs.ui-build-cmd }}
+        run: |
+          set -euo pipefail
+          bash --noprofile --norc -eo pipefail -c "$UI_BUILD_CMD"
+
+      - name: Test UI bundle (Linux only)
+        if: runner.os == 'Linux' && inputs.ui-test-cmd != ''
+        shell: bash
+        env:
+          UI_TEST_CMD: ${{ inputs.ui-test-cmd }}
+        run: |
+          set -euo pipefail
+          bash --noprofile --norc -eo pipefail -c "$UI_TEST_CMD"
+
+      - name: Build project (Windows)
+        if: runner.os == 'Windows' && inputs.windows-build-cmd != 'skip' && (inputs.windows-build-cmd != '' || inputs.build-cmd != '')
+        shell: bash
+        env:
+          WIN_BUILD_CMD: ${{ inputs.windows-build-cmd != '' && inputs.windows-build-cmd || inputs.build-cmd }}
+        run: |
+          set -euo pipefail
+          bash --noprofile --norc -eo pipefail -c "$WIN_BUILD_CMD"
+
+      - name: Static-check HTML bundle (Linux only)
+        if: runner.os == 'Linux' && inputs.html-bundle-path != ''
         shell: bash
         env:
           HTML_BUNDLE_PATH: ${{ inputs.html-bundle-path }}
@@ -95,7 +146,7 @@ jobs:
       - name: Run tests in clean isolated HOME
         shell: bash
         env:
-          TEST_CMD: ${{ inputs.test-cmd }}
+          TEST_CMD: ${{ runner.os == 'Windows' && inputs.windows-test-cmd != '' && inputs.windows-test-cmd || inputs.test-cmd }}
         run: |
           set -euo pipefail
           export npm_config_cache="${RUNNER_TEMP}/npm-cache"
@@ -110,4 +161,4 @@ jobs:
           export LOCALAPPDATA="$CLEAN_HOME/AppData/Local"
           export APPDATA="$CLEAN_HOME/AppData/Roaming"
 
-          bash -lc "$TEST_CMD"
+          bash --noprofile --norc -eo pipefail -c "$TEST_CMD"

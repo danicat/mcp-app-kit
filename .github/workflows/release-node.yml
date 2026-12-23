@@ -26,13 +26,13 @@ on:
         type: string
         default: 'npm run build'
       required-files:
-        description: 'Comma-separated paths required inside the unpacked plugin archive'
+        description: 'Comma-separated relative paths required inside the unpacked plugin archive'
         type: string
         default: 'plugin.json,mcp_config.json,rules/AGENTS.md,dist/server.mjs'
       archive-paths:
-        description: 'Space-separated files and directories to include in the release archive when present'
+        description: 'Space- or comma-separated built directories or files to include alongside git-tracked plugin metadata'
         type: string
-        default: 'plugin.json mcp_config.json rules skills dist assets LICENSE README.md'
+        default: 'dist'
       smoke-entry:
         description: 'Relative path to Node entry script inside the unpacked archive for startup smoke check'
         type: string
@@ -49,12 +49,15 @@ on:
         value: ${{ jobs.release.outputs.archive-sha256 }}
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   release:
-    name: Build, Verify, and Release
-    runs-on: ubuntu-24.04
+    name: Build, Verify, and Release (Single Runner)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
     outputs:
       tag: ${{ steps.meta.outputs.tag }}
       release-url: ${{ steps.publish.outputs.release-url }}
@@ -62,25 +65,50 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - name: Set up Node.js
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: ${{ inputs.node-version }}
+          cache: npm
 
-      - name: Gate 1 — Verify git tag matches plugin.json version
+      - name: Gate 1 — Strict SemVer and git tag validation
         id: meta
         shell: bash
+        env:
+          SMOKE_ENTRY: ${{ inputs.smoke-entry }}
         run: |
           set -euo pipefail
           node -e '
             const fs = require("node:fs");
+            const path = require("node:path");
+            const SAFE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+            // Reject +build metadata because GitHub Releases rewrites "+" to "." in asset URLs.
+            const SEMVER = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?$/;
+
             const manifest = JSON.parse(fs.readFileSync("plugin.json", "utf8"));
             if (!manifest.name || !manifest.version) {
               console.error("plugin.json must define name and version.");
               process.exit(1);
             }
+            if (typeof manifest.name !== "string" || !SAFE_NAME.test(manifest.name) || manifest.name.includes("..")) {
+              console.error(`Invalid plugin.json name: ${String(manifest.name)}`);
+              process.exit(1);
+            }
+            if (typeof manifest.version !== "string" || !SEMVER.test(manifest.version)) {
+              console.error(`Invalid SemVer in plugin.json version (build metadata "+" is unsupported on GitHub Releases): ${String(manifest.version)}`);
+              process.exit(1);
+            }
+
+            const smoke = (process.env.SMOKE_ENTRY || "").trim().replace(/\\/g, "/");
+            if (!smoke || smoke === "." || smoke.startsWith("/") || /^[A-Za-z]:/.test(smoke) || smoke.includes("\0") || path.posix.normalize(smoke).split("/").includes("..")) {
+              console.error(`Invalid smoke-entry path: ${String(process.env.SMOKE_ENTRY)}`);
+              process.exit(1);
+            }
+
             const refType = process.env.GITHUB_REF_TYPE;
             const refName = process.env.GITHUB_REF_NAME;
             const expectedTag = `v${manifest.version}`;
@@ -88,11 +116,13 @@ jobs:
               console.error(`Tag mismatch: git ref is ${refType}:${refName}, expected tag ${expectedTag} from plugin.json.`);
               process.exit(1);
             }
+            const isPrerelease = manifest.version.includes("-");
             const out = process.env.GITHUB_OUTPUT;
             fs.appendFileSync(out, `plugin-name=${manifest.name}\n`);
             fs.appendFileSync(out, `version=${manifest.version}\n`);
             fs.appendFileSync(out, `tag=${expectedTag}\n`);
-            console.log(`Verified tag ${expectedTag} for ${manifest.name}`);
+            fs.appendFileSync(out, `prerelease=${isPrerelease}\n`);
+            console.log(`Verified tag ${expectedTag} for ${manifest.name} (prerelease: ${isPrerelease})`);
           '
 
       - name: Install dependencies and build
@@ -102,9 +132,9 @@ jobs:
         run: |
           set -euo pipefail
           npm ci
-          bash -lc "$BUILD_CMD"
+          bash --noprofile --norc -eo pipefail -c "$BUILD_CMD"
 
-      - name: Bundle plugin archive and SHA-256 checksums.txt
+      - name: Stage git-tracked metadata + built archive and SHA-256 checksums.txt
         id: package
         shell: bash
         env:
@@ -115,55 +145,116 @@ jobs:
         run: |
           set -euo pipefail
           STAGE_DIR="${RUNNER_TEMP}/plugin-stage"
-          rm -rf "$STAGE_DIR"
-          mkdir -p "$STAGE_DIR" release-artifacts
+          RELEASE_DIR="${RUNNER_TEMP}/release-artifacts"
+          rm -rf "$STAGE_DIR" "$RELEASE_DIR"
+          mkdir -p "$STAGE_DIR" "$RELEASE_DIR"
 
-          copy_if_exists() {
-            local src="$1"
-            if [ -e "$src" ]; then
-              mkdir -p "$STAGE_DIR/$(dirname "$src")"
-              cp -R "$src" "$STAGE_DIR/$src"
-            fi
-          }
+          STAGE_DIR="$STAGE_DIR" node -e '
+            const { execFileSync } = require("node:child_process");
+            const fs = require("node:fs");
+            const path = require("node:path");
 
-          # shellcheck disable=SC2086
-          for item in $ARCHIVE_PATHS; do
-            copy_if_exists "$item"
-          done
+            const root = fs.realpathSync(process.cwd());
+            const stageDir = path.resolve(process.env.STAGE_DIR);
 
-          IFS=',' read -ra REQ_ARR <<< "$REQUIRED_FILES"
-          for raw in "${REQ_ARR[@]}"; do
-            req="$(echo "$raw" | xargs)"
-            [ -z "$req" ] && continue
-            if [ ! -e "$req" ]; then
-              echo "Required plugin file missing from workspace: $req" >&2
-              exit 1
-            fi
-            copy_if_exists "$req"
-          done
+            function assertSafeRel(raw, label) {
+              const p = raw.trim().replace(/\\/g, "/");
+              if (!p || p === "." || p.startsWith("/") || /^[A-Za-z]:/.test(p) || p.includes("\0")) {
+                throw new Error(`Invalid ${label} path "${raw}": must be a safe relative path.`);
+              }
+              const parts = path.posix.normalize(p).split("/");
+              if (parts.some((seg) => seg === ".." || seg === ".git" || seg === ".env")) {
+                throw new Error(`Disallowed ${label} path "${raw}".`);
+              }
+              const full = path.resolve(root, p);
+              if (full !== root && !full.startsWith(root + path.sep)) {
+                throw new Error(`Path "${raw}" escapes repository root.`);
+              }
+              return p;
+            }
+
+            function copySafe(rel) {
+              const src = path.resolve(root, rel);
+              const lst = fs.lstatSync(src);
+              if (lst.isSymbolicLink()) {
+                const targetReal = fs.realpathSync(src);
+                if (targetReal !== root && !targetReal.startsWith(root + path.sep)) {
+                  throw new Error(`Symlink "${rel}" points outside repository root.`);
+                }
+              }
+              const dest = path.join(stageDir, rel);
+              if (lst.isDirectory()) {
+                fs.mkdirSync(dest, { recursive: true });
+                for (const entry of fs.readdirSync(src)) {
+                  if (entry === ".git" || entry === ".env") continue;
+                  copySafe(path.posix.join(rel, entry));
+                }
+                return;
+              }
+              fs.mkdirSync(path.dirname(dest), { recursive: true });
+              fs.cpSync(src, dest, { force: true, verbatimSymlinks: true, preserveTimestamps: true });
+            }
+
+            // Stage git-tracked plugin metadata and assets first so untracked secrets never leak.
+            const trackedRaw = execFileSync(
+              "git",
+              ["ls-files", "-z", "--", "plugin.json", "mcp_config.json", "rules", "skills", "assets", "LICENSE", "README.md"],
+              { encoding: "utf8" },
+            );
+            for (const rel of trackedRaw.split("\0").filter(Boolean)) {
+              const safe = assertSafeRel(rel, "git-tracked");
+              if (fs.existsSync(path.resolve(root, safe))) {
+                copySafe(safe);
+              }
+            }
+
+            // Stage explicitly declared built outputs without glob expansion or double-nesting.
+            const rawArchive = (process.env.ARCHIVE_PATHS || "").trim();
+            const archiveItems = rawArchive.includes(",")
+              ? rawArchive.split(",").map((s) => s.trim()).filter(Boolean)
+              : rawArchive.split(/\s+/).filter(Boolean);
+            for (const raw of archiveItems) {
+              const safe = assertSafeRel(raw, "archive-paths");
+              if (!fs.existsSync(path.resolve(root, safe))) {
+                throw new Error(`Declared archive-paths entry missing from workspace: ${safe}`);
+              }
+              copySafe(safe);
+            }
+
+            const required = (process.env.REQUIRED_FILES || "").split(",").map((s) => s.trim()).filter(Boolean);
+            for (const raw of required) {
+              const safe = assertSafeRel(raw, "required-files");
+              if (!fs.existsSync(path.resolve(root, safe))) {
+                throw new Error(`Required plugin file missing from workspace: ${safe}`);
+              }
+              copySafe(safe);
+            }
+          '
 
           ARCHIVE_NAME="${PLUGIN_NAME}-v${VERSION}.tar.gz"
-          tar -C "$STAGE_DIR" -czf "release-artifacts/${ARCHIVE_NAME}" .
+          tar -C "$STAGE_DIR" -czf "${RELEASE_DIR}/${ARCHIVE_NAME}" .
 
           (
-            cd release-artifacts
+            cd "$RELEASE_DIR"
             rm -f checksums.txt
             LC_ALL=C sha256sum * > checksums.txt
           )
 
-          ARCHIVE_SHA="$(sha256sum "release-artifacts/${ARCHIVE_NAME}" | awk '{print $1}')"
+          ARCHIVE_SHA="$(sha256sum "${RELEASE_DIR}/${ARCHIVE_NAME}" | awk '{print $1}')"
           echo "archive-name=${ARCHIVE_NAME}" >> "$GITHUB_OUTPUT"
           echo "archive-sha256=${ARCHIVE_SHA}" >> "$GITHUB_OUTPUT"
-          echo "Built release-artifacts/${ARCHIVE_NAME} (sha256:${ARCHIVE_SHA})"
+          echo "Built ${RELEASE_DIR}/${ARCHIVE_NAME} (sha256:${ARCHIVE_SHA})"
 
-      - name: Gate 2 — Read-only unpacked archive verification and clean-HOME startup smoke check
+      - name: Gate 2 — Verify archive layout, checksums, and read-only clean-HOME startup smoke check
         shell: bash
         env:
+          VERSION: ${{ steps.meta.outputs.version }}
           ARCHIVE_NAME: ${{ steps.package.outputs.archive-name }}
           REQUIRED_FILES: ${{ inputs.required-files }}
           SMOKE_ENTRY: ${{ inputs.smoke-entry }}
         run: |
           set -euo pipefail
+          RELEASE_DIR="${RUNNER_TEMP}/release-artifacts"
           UNPACKED="${RUNNER_TEMP}/unpacked-plugin"
           rm -rf "$UNPACKED"
           mkdir -p "$UNPACKED"
@@ -173,19 +264,37 @@ jobs:
           }
           trap cleanup EXIT
 
-          tar -xzf "release-artifacts/${ARCHIVE_NAME}" -C "$UNPACKED"
+          tar -xzf "${RELEASE_DIR}/${ARCHIVE_NAME}" -C "$UNPACKED"
 
-          IFS=',' read -ra REQ_ARR <<< "$REQUIRED_FILES"
-          for raw in "${REQ_ARR[@]}"; do
-            req="$(echo "$raw" | xargs)"
-            [ -z "$req" ] && continue
-            if [ ! -e "${UNPACKED}/${req}" ]; then
-              echo "Unpacked archive missing required file: ${req}" >&2
-              exit 1
-            fi
-          done
+          UNPACKED_DIR="$UNPACKED" node -e '
+            const { execFileSync } = require("node:child_process");
+            const fs = require("node:fs");
+            const path = require("node:path");
 
-          (cd release-artifacts && sha256sum -c checksums.txt)
+            const unpacked = path.resolve(process.env.UNPACKED_DIR);
+            const required = (process.env.REQUIRED_FILES || "").split(",").map((s) => s.trim()).filter(Boolean);
+            for (const req of required) {
+              const target = path.resolve(unpacked, req);
+              if (!target.startsWith(unpacked + path.sep) || !fs.existsSync(target)) {
+                console.error(`Unpacked archive missing required file: ${req}`);
+                process.exit(1);
+              }
+            }
+            for (const dir of ["rules", "skills"]) {
+              const tracked = execFileSync("git", ["ls-files", "--", dir], { encoding: "utf8" }).trim();
+              if (tracked && !fs.existsSync(path.join(unpacked, dir))) {
+                console.error(`Unpacked archive missing git-tracked directory: ${dir}/`);
+                process.exit(1);
+              }
+            }
+            const manifest = JSON.parse(fs.readFileSync(path.join(unpacked, "plugin.json"), "utf8"));
+            if (manifest.version !== process.env.VERSION) {
+              console.error(`Unpacked plugin.json version mismatch: got ${manifest.version}, want ${process.env.VERSION}`);
+              process.exit(1);
+            }
+          '
+
+          (cd "$RELEASE_DIR" && sha256sum -c checksums.txt)
 
           chmod -R a-w "$UNPACKED"
 
@@ -213,7 +322,7 @@ jobs:
                 XDG_CACHE_HOME: path.join(cleanHome, ".cache"),
                 PLUGIN_ROOT: process.env.UNPACKED_DIR,
               },
-              stdio: ["pipe", "pipe", "pipe"],
+              stdio: ["pipe", "ignore", "pipe"],
             });
 
             child.stdin.end();
@@ -221,20 +330,17 @@ jobs:
             child.stderr.on("data", (d) => { stderr += d.toString("utf8"); });
 
             new Promise((resolve) => {
-              let settled = false;
+              let timedOutCleanly = false;
+              let killTimer;
               const timer = setTimeout(() => {
-                if (!settled) {
-                  settled = true;
-                  child.kill("SIGTERM");
-                  resolve({ timedOutCleanly: true, code: 0 });
-                }
+                timedOutCleanly = true;
+                child.kill("SIGTERM");
+                killTimer = setTimeout(() => child.kill("SIGKILL"), 1000);
               }, 2500);
               child.on("exit", (code) => {
-                if (!settled) {
-                  settled = true;
-                  clearTimeout(timer);
-                  resolve({ timedOutCleanly: false, code });
-                }
+                clearTimeout(timer);
+                if (killTimer) clearTimeout(killTimer);
+                resolve({ timedOutCleanly, code });
               });
             }).then((res) => {
               fs.rmSync(cleanHome, { recursive: true, force: true });
@@ -252,9 +358,15 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.meta.outputs.tag }}
+          IS_PRERELEASE: ${{ steps.meta.outputs.prerelease }}
         run: |
           set -euo pipefail
-          gh release create "$TAG" release-artifacts/* --title "$TAG" --generate-notes
+          RELEASE_DIR="${RUNNER_TEMP}/release-artifacts"
+          ARGS=("release" "create" "$TAG" "${RELEASE_DIR}"/* "--title" "$TAG" "--generate-notes")
+          if [ "$IS_PRERELEASE" = "true" ]; then
+            ARGS+=("--prerelease")
+          fi
+          gh "${ARGS[@]}"
           RELEASE_URL="$(gh release view "$TAG" --json url --jq .url)"
           echo "release-url=${RELEASE_URL}" >> "$GITHUB_OUTPUT"
           echo "Published release: ${RELEASE_URL}"

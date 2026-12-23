@@ -21,6 +21,10 @@ on:
         description: 'Go toolchain version'
         type: string
         default: '1.26'
+      go-dir:
+        description: 'Optional directory containing the Go module (go.mod) to build from'
+        type: string
+        default: '.'
       node-version:
         description: 'Node.js version for UI build and pre-publish launcher smoke gate'
         type: string
@@ -30,9 +34,13 @@ on:
         type: string
         required: true
       binary-name:
-        description: 'Optional primary binary name (defaults to bin/launch.config.json binaryName, then plugin.json name)'
+        description: 'Optional primary binary name (must match bin/launch.config.json binaryName or plugin.json name when set)'
         type: string
         default: ''
+      ldflags:
+        description: 'Optional Go -ldflags template (supports ${VERSION} and ${TAG}; defaults to -s -w -X main.version=${VERSION})'
+        type: string
+        default: '-s -w -X main.version=${VERSION}'
       ui-dir:
         description: 'Optional UI directory to build before cross-compiling Go binaries'
         type: string
@@ -42,13 +50,13 @@ on:
         type: string
         default: 'npm ci && npm run build'
       required-files:
-        description: 'Comma-separated paths required inside the unpacked plugin archive'
+        description: 'Comma-separated relative paths required inside the unpacked plugin archive'
         type: string
         default: 'plugin.json,mcp_config.json,rules/AGENTS.md,bin/launch.mjs'
       targets:
-        description: 'Comma-separated GOOS/GOARCH targets to cross-compile'
+        description: 'Comma-separated GOOS/GOARCH pure-Go targets to cross-compile in parallel'
         type: string
-        default: 'darwin/arm64,darwin/amd64,linux/amd64,linux/arm64,windows/amd64'
+        default: 'linux/amd64,linux/arm64,darwin/amd64,darwin/arm64,windows/amd64,windows/arm64'
       smoke-args:
         description: 'Space-separated arguments passed to bin/launch.mjs during Gate 2 read-only bootstrap smoke test'
         type: string
@@ -65,12 +73,15 @@ on:
         value: ${{ jobs.release.outputs.archive-sha256 }}
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   release:
-    name: Build, Verify, and Release
-    runs-on: ubuntu-24.04
+    name: Build, Verify, and Release (Single Runner)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
     outputs:
       tag: ${{ steps.meta.outputs.tag }}
       release-url: ${{ steps.publish.outputs.release-url }}
@@ -78,39 +89,92 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - name: Set up Go
-        uses: actions/setup-go@v7
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version: ${{ inputs.go-version }}
+          cache: true
+          cache-dependency-path: ${{ inputs.go-dir }}/go.sum
 
       - name: Set up Node.js
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: ${{ inputs.node-version }}
 
-      - name: Gate 1 — Verify git tag matches plugin.json version
+      - name: Gate 1 — Strict SemVer, tag, targets, and launch config validation
         id: meta
         shell: bash
         env:
           INPUT_BINARY_NAME: ${{ inputs.binary-name }}
+          INPUT_CMD_PATH: ${{ inputs.cmd-path }}
+          INPUT_GO_DIR: ${{ inputs.go-dir }}
+          INPUT_TARGETS: ${{ inputs.targets }}
         run: |
           set -euo pipefail
           node -e '
             const fs = require("node:fs");
             const SAFE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+            const SAFE_CMD = /^\.(\/[A-Za-z0-9._-]+)*$/;
+            const SAFE_DIR = /^(\.|[A-Za-z0-9._-]+(\/[A-Za-z0-9._-]+)*)$/;
+            // Reject +build metadata because GitHub Releases rewrites "+" to "." in asset URLs.
+            const SEMVER = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?$/;
+            const VALID_TARGET = /^(linux|darwin|windows)\/(amd64|arm64)$/;
+
             const manifest = JSON.parse(fs.readFileSync("plugin.json", "utf8"));
             if (!manifest.name || !manifest.version || !manifest.repository) {
               console.error("plugin.json must define name, version, and repository.");
               process.exit(1);
             }
+            if (typeof manifest.name !== "string" || !SAFE_NAME.test(manifest.name) || manifest.name.includes("..")) {
+              console.error(`Invalid plugin.json name: ${String(manifest.name)}`);
+              process.exit(1);
+            }
+            if (typeof manifest.version !== "string" || !SEMVER.test(manifest.version)) {
+              console.error(`Invalid SemVer in plugin.json version (build metadata "+" is unsupported on GitHub Releases): ${String(manifest.version)}`);
+              process.exit(1);
+            }
+
             const refType = process.env.GITHUB_REF_TYPE;
             const refName = process.env.GITHUB_REF_NAME;
             const expectedTag = `v${manifest.version}`;
             if (refType !== "tag" || refName !== expectedTag) {
               console.error(`Tag mismatch: git ref is ${refType}:${refName}, expected tag ${expectedTag} from plugin.json.`);
               process.exit(1);
+            }
+
+            const goDir = (process.env.INPUT_GO_DIR || ".").trim();
+            if (!SAFE_DIR.test(goDir) || goDir.includes("..")) {
+              console.error(`Invalid go-dir input: ${goDir}`);
+              process.exit(1);
+            }
+            const cmdPath = (process.env.INPUT_CMD_PATH || "").trim();
+            if (!SAFE_CMD.test(cmdPath) || cmdPath.includes("..")) {
+              console.error(`Invalid cmd-path input: ${cmdPath} (expected relative Go package path like "." or "./cmd/server")`);
+              process.exit(1);
+            }
+
+            const rawTargets = (process.env.INPUT_TARGETS || "").split(",").map((s) => s.trim()).filter(Boolean);
+            if (rawTargets.length === 0) {
+              console.error("targets input must list at least one GOOS/GOARCH target.");
+              process.exit(1);
+            }
+            const targets = [];
+            const seenTargets = new Set();
+            for (const pair of rawTargets) {
+              if (!VALID_TARGET.test(pair)) {
+                console.error(`Invalid target "${pair}"; expected (linux|darwin|windows)/(amd64|arm64).`);
+                process.exit(1);
+              }
+              if (seenTargets.has(pair)) {
+                console.error(`Duplicate target in targets input: "${pair}"`);
+                process.exit(1);
+              }
+              seenTargets.add(pair);
+              targets.push(pair);
             }
 
             let configBinaryName = "";
@@ -168,6 +232,10 @@ jobs:
                     console.error(`Invalid companion binary name in bin/launch.config.json: ${name}`);
                     process.exit(1);
                   }
+                  if (!SAFE_CMD.test(cmd) || cmd.includes("..")) {
+                    console.error(`Invalid companion cmd path in bin/launch.config.json for "${name}": ${cmd}`);
+                    process.exit(1);
+                  }
                   if (!seen.has(name)) {
                     seen.add(name);
                     companions.push(osList ? { name, cmd, os: osList } : { name, cmd });
@@ -176,15 +244,31 @@ jobs:
               }
             }
 
-            const binaryName = (process.env.INPUT_BINARY_NAME || "").trim() || configBinaryName || manifest.name;
+            const launcherBinaryName = configBinaryName || manifest.name;
+            const inputBinaryName = (process.env.INPUT_BINARY_NAME || "").trim();
+            if (inputBinaryName && inputBinaryName !== launcherBinaryName) {
+              console.error(`binary-name input (${inputBinaryName}) mismatches launcher binary name (${launcherBinaryName}); set binaryName in bin/launch.config.json instead.`);
+              process.exit(1);
+            }
+            const binaryName = launcherBinaryName;
+            for (const comp of companions) {
+              if (comp.name === binaryName) {
+                console.error(`Companion binary name "${comp.name}" collides with primary binary name "${binaryName}".`);
+                process.exit(1);
+              }
+            }
+
+            const isPrerelease = manifest.version.includes("-");
             const out = process.env.GITHUB_OUTPUT;
             fs.appendFileSync(out, `plugin-name=${manifest.name}\n`);
             fs.appendFileSync(out, `version=${manifest.version}\n`);
             fs.appendFileSync(out, `tag=${expectedTag}\n`);
+            fs.appendFileSync(out, `prerelease=${isPrerelease}\n`);
             fs.appendFileSync(out, `binary-name=${binaryName}\n`);
+            fs.appendFileSync(out, `targets=${targets.join(",")}\n`);
             fs.appendFileSync(out, `companions=${JSON.stringify(companions)}\n`);
             const compSummary = companions.map((c) => (c.os ? `${c.name}[${c.os.join("|")}]` : c.name)).join(",") || "none";
-            console.log(`Verified tag ${expectedTag} for ${manifest.name} (binary: ${binaryName}, companions: ${compSummary})`);
+            console.log(`Verified tag ${expectedTag} for ${manifest.name} (binary: ${binaryName}, targets: ${targets.length}, prerelease: ${isPrerelease}, companions: ${compSummary})`);
           '
 
       - name: Build UI bundle
@@ -195,39 +279,50 @@ jobs:
           UI_BUILD_CMD: ${{ inputs.ui-build-cmd }}
         run: |
           set -euo pipefail
-          bash -lc "$UI_BUILD_CMD"
+          bash --noprofile --norc -eo pipefail -c "$UI_BUILD_CMD"
 
-      - name: Cross-compile primary and companion binaries
+      - name: Cross-compile all targets in parallel on single runner (CGO_ENABLED=0)
         shell: bash
         env:
+          GO_DIR: ${{ inputs.go-dir }}
           CMD_PATH: ${{ inputs.cmd-path }}
           BINARY_NAME: ${{ steps.meta.outputs.binary-name }}
           VERSION: ${{ steps.meta.outputs.version }}
-          TARGETS: ${{ inputs.targets }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          LDFLAGS_TMPL: ${{ inputs.ldflags }}
+          TARGETS: ${{ steps.meta.outputs.targets }}
           COMPANIONS_JSON: ${{ steps.meta.outputs.companions }}
         run: |
           set -euo pipefail
-          mkdir -p dist/release
+          RELEASE_DIR="${RUNNER_TEMP}/release-artifacts"
+          rm -rf "$RELEASE_DIR"
+          mkdir -p "$RELEASE_DIR"
 
-          node -e '
-            const { execFileSync } = require("node:child_process");
+          RELEASE_DIR="$RELEASE_DIR" node -e '
+            const { spawn } = require("node:child_process");
+            const fs = require("node:fs");
+            const os = require("node:os");
             const path = require("node:path");
 
             const version = process.env.VERSION;
+            const tag = process.env.TAG;
+            const goDir = path.resolve(process.env.GO_DIR || ".");
+            const releaseDir = path.resolve(process.env.RELEASE_DIR);
             const targets = process.env.TARGETS.split(",").map((s) => s.trim()).filter(Boolean);
             const companions = JSON.parse(process.env.COMPANIONS_JSON || "[]");
+            const ldflags = (process.env.LDFLAGS_TMPL || "")
+              .replace(/\$\{VERSION\}/g, version)
+              .replace(/\$\{TAG\}/g, tag)
+              .trim();
 
             const binaries = [{ name: process.env.BINARY_NAME, cmd: process.env.CMD_PATH }];
             for (const comp of companions) {
               binaries.push({ name: comp.name, cmd: comp.cmd, os: comp.os });
             }
 
+            const tasks = [];
             for (const pair of targets) {
               const [goos, goarch] = pair.split("/");
-              if (!goos || !goarch) {
-                console.error(`Invalid target "${pair}"; expected GOOS/GOARCH.`);
-                process.exit(1);
-              }
               const ext = goos === "windows" ? ".exe" : "";
               for (const bin of binaries) {
                 if (bin.os && !bin.os.includes(goos)) {
@@ -235,21 +330,66 @@ jobs:
                   continue;
                 }
                 const asset = `${bin.name}-v${version}-${goos}-${goarch}${ext}`;
-                const outPath = path.join("dist", "release", asset);
-                console.log(`Building ${asset} from ${bin.cmd}...`);
-                execFileSync(
-                  "go",
-                  ["build", "-trimpath", `-ldflags=-s -w -X main.version=${version}`, "-o", outPath, bin.cmd],
-                  {
-                    stdio: "inherit",
-                    env: { ...process.env, CGO_ENABLED: "0", GOOS: goos, GOARCH: goarch },
-                  },
-                );
+                tasks.push({ goos, goarch, bin, asset, outPath: path.join(releaseDir, asset) });
               }
             }
+
+            const concurrency = Math.max(1, Math.min(tasks.length, os.cpus().length || 4));
+            console.log(`Cross-compiling ${tasks.length} binary target(s) in parallel (workers=${concurrency}, CGO_ENABLED=0)...`);
+            const startedAt = Date.now();
+
+            function buildOne(task) {
+              return new Promise((resolve, reject) => {
+                const args = ["build", "-trimpath"];
+                if (ldflags) {
+                  args.push(`-ldflags=${ldflags}`);
+                }
+                args.push("-o", task.outPath, task.bin.cmd);
+                const t0 = Date.now();
+                const child = spawn("go", args, {
+                  cwd: goDir,
+                  stdio: ["ignore", "pipe", "pipe"],
+                  env: { ...process.env, CGO_ENABLED: "0", GOOS: task.goos, GOARCH: task.goarch },
+                });
+                let stderr = "";
+                child.stderr.on("data", (d) => { stderr += d.toString("utf8"); });
+                child.on("error", reject);
+                child.on("close", (code) => {
+                  if (code !== 0) {
+                    reject(new Error(`go build failed for ${task.asset} (exit ${code}):\n${stderr}`));
+                    return;
+                  }
+                  const st = fs.statSync(task.outPath);
+                  if (st.size === 0) {
+                    reject(new Error(`Built binary ${task.asset} is empty (0 bytes)`));
+                    return;
+                  }
+                  if (task.goos !== "windows") {
+                    fs.chmodSync(task.outPath, 0o755);
+                  }
+                  console.log(`Built ${task.asset} (${(st.size / (1024 * 1024)).toFixed(2)} MiB in ${((Date.now() - t0) / 1000).toFixed(2)}s)`);
+                  resolve();
+                });
+              });
+            }
+
+            (async () => {
+              let cursor = 0;
+              const workers = Array.from({ length: concurrency }, async () => {
+                while (cursor < tasks.length) {
+                  const task = tasks[cursor++];
+                  await buildOne(task);
+                }
+              });
+              await Promise.all(workers);
+              console.log(`All ${tasks.length} binary target(s) built in ${((Date.now() - startedAt) / 1000).toFixed(2)}s`);
+            })().catch((err) => {
+              console.error(err && err.message ? err.message : String(err));
+              process.exit(1);
+            });
           '
 
-      - name: Build plugin archive and SHA-256 checksums.txt
+      - name: Stage git-tracked plugin archive and SHA-256 checksums.txt
         id: package
         shell: bash
         env:
@@ -259,49 +399,96 @@ jobs:
         run: |
           set -euo pipefail
           STAGE_DIR="${RUNNER_TEMP}/plugin-stage"
+          RELEASE_DIR="${RUNNER_TEMP}/release-artifacts"
           rm -rf "$STAGE_DIR"
-          mkdir -p "$STAGE_DIR"
+          mkdir -p "$STAGE_DIR" "$RELEASE_DIR"
 
-          copy_if_exists() {
-            local src="$1"
-            if [ -e "$src" ]; then
-              mkdir -p "$STAGE_DIR/$(dirname "$src")"
-              cp -R "$src" "$STAGE_DIR/$src"
-            fi
-          }
+          STAGE_DIR="$STAGE_DIR" node -e '
+            const { execFileSync } = require("node:child_process");
+            const fs = require("node:fs");
+            const path = require("node:path");
 
-          # Include standard plugin package files and directories (excluding compiled binaries in bin/).
-          for item in plugin.json mcp_config.json rules skills assets LICENSE README.md bin/launch.mjs bin/launch.config.json; do
-            copy_if_exists "$item"
-          done
+            const root = fs.realpathSync(process.cwd());
+            const stageDir = path.resolve(process.env.STAGE_DIR);
 
-          # Ensure every path listed in required-files is staged.
-          IFS=',' read -ra REQ_ARR <<< "$REQUIRED_FILES"
-          for raw in "${REQ_ARR[@]}"; do
-            req="$(echo "$raw" | xargs)"
-            [ -z "$req" ] && continue
-            if [ ! -e "$req" ]; then
-              echo "Required plugin file missing from workspace: $req" >&2
-              exit 1
-            fi
-            copy_if_exists "$req"
-          done
+            function assertSafeRel(raw, label) {
+              const p = raw.trim().replace(/\\/g, "/");
+              if (!p || p === "." || p.startsWith("/") || /^[A-Za-z]:/.test(p) || p.includes("\0")) {
+                throw new Error(`Invalid ${label} path "${raw}": must be a safe relative path.`);
+              }
+              const parts = path.posix.normalize(p).split("/");
+              if (parts.some((seg) => seg === ".." || seg === ".git" || seg === ".env")) {
+                throw new Error(`Disallowed ${label} path "${raw}".`);
+              }
+              const full = path.resolve(root, p);
+              if (full !== root && !full.startsWith(root + path.sep)) {
+                throw new Error(`Path "${raw}" escapes repository root.`);
+              }
+              return p;
+            }
+
+            function copySafe(rel) {
+              const src = path.resolve(root, rel);
+              const lst = fs.lstatSync(src);
+              if (lst.isSymbolicLink()) {
+                const targetReal = fs.realpathSync(src);
+                if (targetReal !== root && !targetReal.startsWith(root + path.sep)) {
+                  throw new Error(`Symlink "${rel}" points outside repository root.`);
+                }
+              }
+              const dest = path.join(stageDir, rel);
+              if (lst.isDirectory()) {
+                fs.mkdirSync(dest, { recursive: true });
+                for (const entry of fs.readdirSync(src)) {
+                  if (entry === ".git" || entry === ".env") continue;
+                  copySafe(path.posix.join(rel, entry));
+                }
+                return;
+              }
+              fs.mkdirSync(path.dirname(dest), { recursive: true });
+              fs.cpSync(src, dest, { force: true, verbatimSymlinks: true, preserveTimestamps: true });
+            }
+
+            // Stage strictly git-tracked files from standard plugin paths so untracked
+            // secrets, local caches, or compiled binaries in bin/ never leak into archives.
+            const trackedRaw = execFileSync(
+              "git",
+              ["ls-files", "-z", "--", "plugin.json", "mcp_config.json", "rules", "skills", "assets", "LICENSE", "README.md", "bin/launch.mjs", "bin/launch.config.json"],
+              { encoding: "utf8" },
+            );
+            for (const rel of trackedRaw.split("\0").filter(Boolean)) {
+              const safe = assertSafeRel(rel, "git-tracked");
+              if (fs.existsSync(path.resolve(root, safe))) {
+                copySafe(safe);
+              }
+            }
+
+            // Ensure every path listed in required-files is validated, present, and staged (without nesting).
+            const required = (process.env.REQUIRED_FILES || "").split(",").map((s) => s.trim()).filter(Boolean);
+            for (const raw of required) {
+              const safe = assertSafeRel(raw, "required-files");
+              if (!fs.existsSync(path.resolve(root, safe))) {
+                throw new Error(`Required plugin file missing from workspace: ${safe}`);
+              }
+              copySafe(safe);
+            }
+          '
 
           ARCHIVE_NAME="${PLUGIN_NAME}-v${VERSION}.tar.gz"
-          tar -C "$STAGE_DIR" -czf "dist/release/${ARCHIVE_NAME}" .
+          tar -C "$STAGE_DIR" -czf "${RELEASE_DIR}/${ARCHIVE_NAME}" .
 
           (
-            cd dist/release
+            cd "$RELEASE_DIR"
             rm -f checksums.txt
             LC_ALL=C sha256sum * > checksums.txt
           )
 
-          ARCHIVE_SHA="$(sha256sum "dist/release/${ARCHIVE_NAME}" | awk '{print $1}')"
+          ARCHIVE_SHA="$(sha256sum "${RELEASE_DIR}/${ARCHIVE_NAME}" | awk '{print $1}')"
           echo "archive-name=${ARCHIVE_NAME}" >> "$GITHUB_OUTPUT"
           echo "archive-sha256=${ARCHIVE_SHA}" >> "$GITHUB_OUTPUT"
-          echo "Built dist/release/${ARCHIVE_NAME} (sha256:${ARCHIVE_SHA})"
+          echo "Built ${RELEASE_DIR}/${ARCHIVE_NAME} (sha256:${ARCHIVE_SHA})"
 
-      - name: Gate 2 — Read-only unpacked archive verification and live launcher bootstrap smoke test
+      - name: Gate 2 — Verify archive layout, binary permissions, checksums, and read-only launcher smoke test
         shell: bash
         env:
           PLUGIN_NAME: ${{ steps.meta.outputs.plugin-name }}
@@ -309,10 +496,12 @@ jobs:
           VERSION: ${{ steps.meta.outputs.version }}
           ARCHIVE_NAME: ${{ steps.package.outputs.archive-name }}
           REQUIRED_FILES: ${{ inputs.required-files }}
+          TARGETS: ${{ steps.meta.outputs.targets }}
           COMPANIONS_JSON: ${{ steps.meta.outputs.companions }}
           SMOKE_ARGS: ${{ inputs.smoke-args }}
         run: |
           set -euo pipefail
+          RELEASE_DIR="${RUNNER_TEMP}/release-artifacts"
           UNPACKED="${RUNNER_TEMP}/unpacked-plugin"
           rm -rf "$UNPACKED"
           mkdir -p "$UNPACKED"
@@ -322,26 +511,79 @@ jobs:
           }
           trap cleanup EXIT
 
-          tar -xzf "dist/release/${ARCHIVE_NAME}" -C "$UNPACKED"
+          tar -xzf "${RELEASE_DIR}/${ARCHIVE_NAME}" -C "$UNPACKED"
 
-          # Verify all required files exist in the unpacked archive.
-          IFS=',' read -ra REQ_ARR <<< "$REQUIRED_FILES"
-          for raw in "${REQ_ARR[@]}"; do
-            req="$(echo "$raw" | xargs)"
-            [ -z "$req" ] && continue
-            if [ ! -e "${UNPACKED}/${req}" ]; then
-              echo "Unpacked archive missing required file: ${req}" >&2
-              exit 1
-            fi
-          done
+          # Verify required files, git-tracked rules/ & skills/, plugin.json version, and target binaries + +x bits.
+          UNPACKED_DIR="$UNPACKED" RELEASE_DIR="$RELEASE_DIR" node -e '
+            const { execFileSync } = require("node:child_process");
+            const fs = require("node:fs");
+            const path = require("node:path");
+
+            const unpacked = path.resolve(process.env.UNPACKED_DIR);
+            const releaseDir = path.resolve(process.env.RELEASE_DIR);
+            const version = process.env.VERSION;
+            const binaryName = process.env.BINARY_NAME;
+            const targets = process.env.TARGETS.split(",").map((s) => s.trim()).filter(Boolean);
+            const companions = JSON.parse(process.env.COMPANIONS_JSON || "[]");
+            const required = (process.env.REQUIRED_FILES || "").split(",").map((s) => s.trim()).filter(Boolean);
+
+            for (const req of required) {
+              const target = path.resolve(unpacked, req);
+              if (!target.startsWith(unpacked + path.sep) || !fs.existsSync(target)) {
+                console.error(`Unpacked archive missing required file: ${req}`);
+                process.exit(1);
+              }
+            }
+            for (const dir of ["rules", "skills"]) {
+              const tracked = execFileSync("git", ["ls-files", "--", dir], { encoding: "utf8" }).trim();
+              if (tracked && !fs.existsSync(path.join(unpacked, dir))) {
+                console.error(`Unpacked archive missing git-tracked directory: ${dir}/`);
+                process.exit(1);
+              }
+            }
+
+            const manifest = JSON.parse(fs.readFileSync(path.join(unpacked, "plugin.json"), "utf8"));
+            if (manifest.version !== version) {
+              console.error(`Unpacked plugin.json version mismatch: got ${manifest.version}, want ${version}`);
+              process.exit(1);
+            }
+
+            const binaries = [{ name: binaryName }];
+            for (const comp of companions) {
+              binaries.push({ name: comp.name, os: comp.os });
+            }
+            for (const pair of targets) {
+              const [goos, goarch] = pair.split("/");
+              const ext = goos === "windows" ? ".exe" : "";
+              for (const bin of binaries) {
+                if (bin.os && !bin.os.includes(goos)) continue;
+                const asset = `${bin.name}-v${version}-${goos}-${goarch}${ext}`;
+                const full = path.join(releaseDir, asset);
+                if (!fs.existsSync(full)) {
+                  console.error(`Missing release binary: ${asset}`);
+                  process.exit(1);
+                }
+                const st = fs.statSync(full);
+                if (st.size === 0) {
+                  console.error(`Empty release binary: ${asset}`);
+                  process.exit(1);
+                }
+                if (goos !== "windows" && (st.mode & 0o111) === 0) {
+                  console.error(`Unix release binary lacks executable bit: ${asset}`);
+                  process.exit(1);
+                }
+              }
+            }
+            console.log(`Verified unpacked plugin.json (v${version}) and ${targets.length} target(s).`);
+          '
 
           # Verify checksums.txt integrity for every release artifact.
-          (cd dist/release && sha256sum -c checksums.txt)
+          (cd "$RELEASE_DIR" && sha256sum -c checksums.txt)
 
           # Enforce read-only PLUGIN_ROOT before running live bootstrap smoke test.
           chmod -R a-w "$UNPACKED"
 
-          UNPACKED_DIR="$UNPACKED" node -e '
+          UNPACKED_DIR="$UNPACKED" RELEASE_DIR="$RELEASE_DIR" node -e '
             const { spawn } = require("node:child_process");
             const crypto = require("node:crypto");
             const fs = require("node:fs");
@@ -349,13 +591,19 @@ jobs:
             const os = require("node:os");
             const path = require("node:path");
 
+            const targets = process.env.TARGETS.split(",").map((s) => s.trim()).filter(Boolean);
+            if (!targets.includes("linux/amd64")) {
+              console.log("Skipping live Linux launcher execution smoke test because targets omits linux/amd64.");
+              process.exit(0);
+            }
+
             const unpacked = process.env.UNPACKED_DIR;
             const pluginName = process.env.PLUGIN_NAME;
             const binaryName = process.env.BINARY_NAME;
             const version = process.env.VERSION;
             const companions = JSON.parse(process.env.COMPANIONS_JSON || "[]");
             const smokeArgs = (process.env.SMOKE_ARGS || "").trim().split(/\s+/).filter(Boolean);
-            const releaseDir = path.resolve("dist/release");
+            const releaseDir = path.resolve(process.env.RELEASE_DIR);
             const expectedAsset = `${binaryName}-v${version}-linux-amd64`;
             const sha256 = (p) => crypto.createHash("sha256").update(fs.readFileSync(p)).digest("hex");
             const expectedHash = sha256(path.join(releaseDir, expectedAsset));
@@ -363,7 +611,15 @@ jobs:
             const server = http.createServer((req, res) => {
               const name = path.basename((req.url || "/").split("?")[0]);
               const filePath = path.join(releaseDir, name);
-              if (!fs.existsSync(filePath)) {
+              let st;
+              try {
+                st = fs.statSync(filePath);
+              } catch {
+                res.writeHead(404);
+                res.end("Not found");
+                return;
+              }
+              if (!st.isFile()) {
                 res.writeHead(404);
                 res.end("Not found");
                 return;
@@ -380,30 +636,26 @@ jobs:
                   MCP_APP_KIT_RELEASE_BASE_URL: `http://127.0.0.1:${server.address().port}`,
                   ...envExtra,
                 },
-                stdio: ["pipe", "pipe", "pipe"],
+                stdio: ["pipe", "ignore", "pipe"],
               });
 
-              // Close stdin immediately so stdio MCP servers exit cleanly on EOF.
               child.stdin.end();
 
               let stderr = "";
               child.stderr.on("data", (d) => { stderr += d.toString("utf8"); });
 
               const result = await new Promise((resolve) => {
-                let settled = false;
+                let timedOutCleanly = false;
+                let killTimer;
                 const timer = setTimeout(() => {
-                  if (!settled) {
-                    settled = true;
-                    child.kill("SIGTERM");
-                    resolve({ timedOutCleanly: true, code: 0, stderr });
-                  }
+                  timedOutCleanly = true;
+                  child.kill("SIGTERM");
+                  killTimer = setTimeout(() => child.kill("SIGKILL"), 1000);
                 }, 3000);
                 child.on("exit", (code, signal) => {
-                  if (!settled) {
-                    settled = true;
-                    clearTimeout(timer);
-                    resolve({ timedOutCleanly: false, code, signal, stderr });
-                  }
+                  clearTimeout(timer);
+                  if (killTimer) clearTimeout(killTimer);
+                  resolve({ timedOutCleanly, code, signal, stderr });
                 });
               });
 
@@ -443,7 +695,6 @@ jobs:
               await new Promise((r) => server.listen(0, "127.0.0.1", r));
               const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), "release-go-smoke-"));
               try {
-                // Case 1: PLUGIN_DATA set with clean empty HOME
                 const home1 = path.join(tmpBase, "home1");
                 const data1 = path.join(tmpBase, "data1");
                 fs.mkdirSync(home1, { recursive: true });
@@ -453,7 +704,6 @@ jobs:
                   path.join(data1, "bin"),
                 );
 
-                // Case 2: PLUGIN_DATA unset with clean empty HOME (OS cache fallback)
                 const home2 = path.join(tmpBase, "home2");
                 fs.mkdirSync(home2, { recursive: true });
                 await smokeCase(
@@ -477,9 +727,15 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.meta.outputs.tag }}
+          IS_PRERELEASE: ${{ steps.meta.outputs.prerelease }}
         run: |
           set -euo pipefail
-          gh release create "$TAG" dist/release/* --title "$TAG" --generate-notes
+          RELEASE_DIR="${RUNNER_TEMP}/release-artifacts"
+          ARGS=("release" "create" "$TAG" "${RELEASE_DIR}"/* "--title" "$TAG" "--generate-notes")
+          if [ "$IS_PRERELEASE" = "true" ]; then
+            ARGS+=("--prerelease")
+          fi
+          gh "${ARGS[@]}"
           RELEASE_URL="$(gh release view "$TAG" --json url --jq .url)"
           echo "release-url=${RELEASE_URL}" >> "$GITHUB_OUTPUT"
           echo "Published release: ${RELEASE_URL}"

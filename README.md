@@ -178,15 +178,75 @@ Supported CLI flags: `--html <path>`, `--screenshots-dir <dir>`, `--video-dir <d
 
 ### Reusable GitHub Actions Workflows (`.github/workflows/`)
 
-All workflows run on Node 24-compatible `@v7` actions (`actions/checkout@v7`, `actions/setup-go@v7`, `actions/setup-node@v7`) with zero Playwright/Chromium installs in CI. Call reusable workflows via `uses: danicat/mcp-app-kit/.github/workflows/<name>.yml@<ref>`:
+All workflows pin Node 24-compatible `@v7` actions (`actions/checkout`, `actions/setup-go`, `actions/setup-node`) to immutable 40-character commit SHAs with `persist-credentials: false`, enforce minimal `permissions` (`contents: read` at workflow level; `contents: write` only on single-runner release jobs), cap runtimes with `timeout-minutes: 15`, and run zero Playwright/Chromium installs in CI. Call reusable workflows via `uses: danicat/mcp-app-kit/.github/workflows/<name>.yml@<ref>`:
 
 | Workflow | Purpose | Key Inputs |
 | --- | --- | --- |
 | `self-ci.yml` | Fast zero-browser repository self-verification on `push` (`main`) and `pull_request` (`ubuntu-24.04` + `windows-latest`): root Go module and `auth/gemini` tests, `ui` build/typecheck/unit tests, canonical launcher tests, runnable example builds, launcher drift checks, and Tier 1 static `auditHtmlBundle` checks. | *(Triggered on push / PR)* |
-| `ci-go.yml` | Fast zero-browser Linux + Windows CI: optional UI build, Tier 1 static HTML bundle audit (`html-bundle-path`), `go vet` and `go test -race -count=1` in a clean isolated `HOME` (`go-dir` with matching `cache-dependency-path: <go-dir>/go.sum`), and SHA-256 `bin/launch.mjs` drift check against upstream `mcp-app-kit`. | `go-version`, `go-dir`, `node-version`, `ui-dir`, `ui-build-cmd`, `html-bundle-path`, `check-launcher`, `kit-repo`, `kit-ref`, `go-test-args` |
-| `ci-node.yml` | Fast zero-browser Linux + Windows CI for Node-based MCP Apps: `npm ci`, build, Tier 1 static HTML bundle audit (`html-bundle-path`), and tests in a clean isolated `HOME`. | `node-version`, `build-cmd`, `test-cmd`, `html-bundle-path` |
-| `release-go.yml` | Verifies git tag matches `plugin.json`, builds optional UI, reads primary and OS-scoped companion binaries declaratively from `bin/launch.config.json`, cross-compiles static binaries, packages `.tar.gz` + `checksums.txt`, runs read-only unpacked launcher smoke tests (`PLUGIN_DATA` set and unset, passing `smoke-args` defaulting to `'--version'`), and publishes the GitHub Release. | `go-version`, `node-version`, `cmd-path` (required), `binary-name`, `ui-dir`, `ui-build-cmd`, `required-files`, `targets`, `smoke-args` |
-| `release-node.yml` | Verifies git tag matches `plugin.json`, builds and bundles the archive + `checksums.txt`, runs a read-only clean-`HOME` startup smoke check on `smoke-entry`, and publishes the GitHub Release. | `node-version`, `build-cmd`, `required-files`, `archive-paths`, `smoke-entry` |
+| `ci-go.yml` | Lean Linux + Windows Go CI: builds/tests UI and checks `bin/launch.mjs` **once** on `ubuntu-24.04` only (skips Node setup and UI rebuild completely on `windows-latest`; Windows runs `go vet` and `go test -race -count=1` only). | `go-version`, `go-dir`, `node-version`, `ui-dir`, `ui-build-cmd`, `ui-test-cmd`, `html-bundle-path`, `check-launcher`, `kit-repo`, `kit-ref`, `go-test-args` |
+| `ci-node.yml` | Lean Linux + Windows Node CI: runs `ui-build-cmd`, `ui-test-cmd`, and static HTML checks **once** on `ubuntu-24.04` only (skips redundant UI rebuilds on `windows-latest` via `windows-build-cmd` / `windows-test-cmd`), with warm `npm` caching and clean isolated `HOME`. | `node-version`, `build-cmd`, `ui-build-cmd`, `ui-test-cmd`, `windows-build-cmd`, `test-cmd`, `windows-test-cmd`, `html-bundle-path` |
+| `release-go.yml` | Single-runner (`ubuntu-latest`, 4 cores) pure-Go release: validates strict SemVer + tag match, builds optional UI, cross-compiles all 6 pure-Go targets (`linux`/`darwin`/`windows` x `amd64`/`arm64`, `CGO_ENABLED=0`) in parallel with optional `-ldflags`, stages strictly git-tracked plugin metadata + `rules/`/`skills/`, verifies permissions + `checksums.txt` + read-only launcher smoke test, and publishes directly via `gh release create`. | `go-version`, `go-dir`, `node-version`, `cmd-path` (required), `binary-name`, `ldflags`, `ui-dir`, `ui-build-cmd`, `required-files`, `targets`, `smoke-args` |
+| `release-node.yml` | Single-runner (`ubuntu-latest`) Node release: validates strict SemVer + tag match, builds with warm `npm` cache, stages git-tracked metadata + built outputs into `.tar.gz` + `checksums.txt`, verifies archive layout + read-only clean-`HOME` startup smoke check, and publishes directly via `gh release create`. | `node-version`, `build-cmd`, `required-files`, `archive-paths`, `smoke-entry` |
+
+#### Recommended Caller `ci.yml` (`paths-ignore` for Docs & Version Bumps)
+
+Add `paths-ignore` in your consumer repository's `.github/workflows/ci.yml` so manifest-only version bumps (`plugin.json`) and documentation edits do not re-trigger 2-minute Windows code CI:
+
+```yaml
+name: CI
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - '**/*.md'
+      - 'LICENSE'
+      - 'plugin.json'
+      - '.gitignore'
+      - 'docs/**'
+  pull_request:
+    paths-ignore:
+      - '**/*.md'
+      - 'LICENSE'
+      - 'plugin.json'
+      - '.gitignore'
+      - 'docs/**'
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    uses: danicat/mcp-app-kit/.github/workflows/ci-go.yml@<tag>
+    with:
+      ui-dir: ui
+      ui-build-cmd: npm ci && npm run build
+      ui-test-cmd: npm test
+      html-bundle-path: internal/ui/app.html
+```
+
+Note: Because `windows-latest` runs Go tests only (skipping Node and UI builds), Go repositories using `//go:embed` for a built UI bundle must keep that bundle tracked in git.
+
+For Node MCP Apps, call `ci-node.yml@<tag>` with the same `paths-ignore` block and split UI builds into `ui-build-cmd` (Linux-only) + `windows-build-cmd: 'npm run build:server'` (or `'skip'` if no Windows build step is needed).
+
+#### Recommended Caller `release.yml` (Single-Runner Pure-Go Release)
+
+```yaml
+name: Release
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    uses: danicat/mcp-app-kit/.github/workflows/release-go.yml@<tag>
+    with:
+      cmd-path: ./cmd/my-mcp-app
+      ui-dir: ui
+      ldflags: '-s -w -X main.version=${VERSION}'
+```
 
 ## Examples
 

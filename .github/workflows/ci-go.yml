@@ -26,23 +26,27 @@ on:
         type: string
         default: '.'
       node-version:
-        description: 'Node.js version for UI build and launcher drift checks'
+        description: 'Node.js version for Linux-only UI build/test and static HTML checks'
         type: string
         default: '22'
       ui-dir:
-        description: 'Optional UI directory to build before Go tests'
+        description: 'Optional UI directory to build (and optionally test) once on ubuntu-24.04 only'
         type: string
         default: ''
       ui-build-cmd:
-        description: 'Command to build UI assets inside ui-dir'
+        description: 'Command to build UI assets inside ui-dir (runs on ubuntu-24.04 only)'
         type: string
         default: 'npm ci && npm run build'
+      ui-test-cmd:
+        description: 'Optional UI test command inside ui-dir (runs on ubuntu-24.04 only)'
+        type: string
+        default: ''
       html-bundle-path:
-        description: 'Optional built HTML bundle path for fast static verification (no browser)'
+        description: 'Optional built HTML bundle path for fast static verification on ubuntu-24.04 (no browser)'
         type: string
         default: ''
       check-launcher:
-        description: 'Verify bin/launch.mjs matches canonical mcp-app-kit launcher via SHA-256'
+        description: 'Verify bin/launch.mjs matches canonical mcp-app-kit launcher via SHA-256 (ubuntu-24.04 only)'
         type: boolean
         default: true
       kit-repo:
@@ -58,10 +62,14 @@ on:
         type: string
         default: ''
 
+permissions:
+  contents: read
+
 jobs:
   test:
     name: Test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
@@ -69,31 +77,47 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - name: Set up Go
-        uses: actions/setup-go@v7
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version: ${{ inputs.go-version }}
+          cache: true
           cache-dependency-path: ${{ inputs.go-dir }}/go.sum
 
-      - name: Set up Node.js
-        uses: actions/setup-node@v7
+      # Platform-independent JS/HTML UI builds, UI tests, and static HTML checks
+      # run strictly once on ubuntu-24.04; windows-latest runs Go vet/tests only.
+      - name: Set up Node.js (Linux only)
+        if: runner.os == 'Linux' && (inputs.ui-dir != '' || inputs.html-bundle-path != '')
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: ${{ inputs.node-version }}
 
-      - name: Build UI bundle
-        if: inputs.ui-dir != ''
+      - name: Build UI bundle (Linux only)
+        if: runner.os == 'Linux' && inputs.ui-dir != ''
         shell: bash
         working-directory: ${{ inputs.ui-dir }}
         env:
           UI_BUILD_CMD: ${{ inputs.ui-build-cmd }}
         run: |
           set -euo pipefail
-          bash -lc "$UI_BUILD_CMD"
+          bash --noprofile --norc -eo pipefail -c "$UI_BUILD_CMD"
 
-      - name: Static-check HTML bundle
-        if: inputs.html-bundle-path != ''
+      - name: Test UI bundle (Linux only)
+        if: runner.os == 'Linux' && inputs.ui-dir != '' && inputs.ui-test-cmd != ''
+        shell: bash
+        working-directory: ${{ inputs.ui-dir }}
+        env:
+          UI_TEST_CMD: ${{ inputs.ui-test-cmd }}
+        run: |
+          set -euo pipefail
+          bash --noprofile --norc -eo pipefail -c "$UI_TEST_CMD"
+
+      - name: Static-check HTML bundle (Linux only)
+        if: runner.os == 'Linux' && inputs.html-bundle-path != ''
         shell: bash
         env:
           HTML_BUNDLE_PATH: ${{ inputs.html-bundle-path }}
@@ -149,10 +173,11 @@ jobs:
           export APPDATA="$CLEAN_HOME/AppData/Roaming"
 
           go vet ./...
+          set -f
           # shellcheck disable=SC2086
           go test -race -count=1 $GO_TEST_ARGS ./...
 
-      - name: Check bin/launch.mjs against canonical kit-ref via sync-launcher.mjs
+      - name: Verify bin/launch.mjs SHA-256 against canonical kit-ref (Linux only)
         if: inputs.check-launcher && runner.os == 'Linux'
         shell: bash
         env:
@@ -160,14 +185,27 @@ jobs:
           KIT_REF: ${{ inputs.kit-ref }}
         run: |
           set -euo pipefail
+          if [[ ! "$KIT_REPO" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]]; then
+            echo "Invalid kit-repo format: $KIT_REPO" >&2
+            exit 1
+          fi
+          if [[ ! "$KIT_REF" =~ ^[A-Za-z0-9._/-]+$ ]] || [[ "$KIT_REF" == *".."* ]]; then
+            echo "Invalid kit-ref format: $KIT_REF" >&2
+            exit 1
+          fi
           if [ ! -f "bin/launch.mjs" ]; then
             echo "Missing required bin/launch.mjs when check-launcher is enabled." >&2
             exit 1
           fi
-          KIT_TMP="${RUNNER_TEMP}/mcp-app-kit-sync"
-          rm -rf "$KIT_TMP"
-          mkdir -p "${KIT_TMP}/distribution/scripts" "${KIT_TMP}/distribution/bin"
-          BASE_URL="https://raw.githubusercontent.com/${KIT_REPO}/${KIT_REF}/distribution"
-          curl -fsSL "${BASE_URL}/scripts/sync-launcher.mjs" -o "${KIT_TMP}/distribution/scripts/sync-launcher.mjs"
-          curl -fsSL "${BASE_URL}/bin/launch.mjs" -o "${KIT_TMP}/distribution/bin/launch.mjs"
-          node "${KIT_TMP}/distribution/scripts/sync-launcher.mjs" --check bin/launch.mjs
+          CANONICAL="${RUNNER_TEMP}/canonical-launch.mjs"
+          rm -f "$CANONICAL"
+          # Fetch only inert data (never execute remote scripts) and compare SHA-256 directly.
+          curl -fsSL "https://raw.githubusercontent.com/${KIT_REPO}/${KIT_REF}/distribution/bin/launch.mjs" -o "$CANONICAL"
+          WANT_SHA="$(sha256sum "$CANONICAL" | awk '{print $1}')"
+          GOT_SHA="$(sha256sum bin/launch.mjs | awk '{print $1}')"
+          if [ "$GOT_SHA" != "$WANT_SHA" ]; then
+            echo "Launcher drift detected: bin/launch.mjs (sha256:${GOT_SHA}) != ${KIT_REPO}@${KIT_REF} (sha256:${WANT_SHA})." >&2
+            echo "Run distribution/scripts/sync-launcher.mjs to refresh bin/launch.mjs." >&2
+            exit 1
+          fi
+          echo "OK: bin/launch.mjs matches ${KIT_REPO}@${KIT_REF} (sha256:${GOT_SHA})"
