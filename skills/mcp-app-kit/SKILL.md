@@ -24,7 +24,7 @@ metadata:
 - **Go core (zero cloud SDKs):** `go get github.com/danicat/mcp-app-kit`
 - **Optional Gemini provider (nested module):** `go get github.com/danicat/mcp-app-kit/auth/gemini`
 - **TypeScript UI primitives (GitHub Release tarball):**
-  `npm install https://github.com/danicat/mcp-app-kit/releases/download/v0.3.4/mcp-app-kit-ui-0.3.4.tgz`
+  `npm install https://github.com/danicat/mcp-app-kit/releases/download/v0.3.5/mcp-app-kit-ui-0.3.5.tgz`
 
 ## Problem-to-Primitive Routing Table
 

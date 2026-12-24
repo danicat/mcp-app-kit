@@ -110,7 +110,7 @@ go get github.com/danicat/mcp-app-kit/auth/gemini
 The `ui/` directory packages `@danicat/mcp-app-kit-ui`, a zero-runtime-dependency TypeScript and CSS package with tree-shakeable subpath exports and an optional peer dependency on `@modelcontextprotocol/ext-apps`. Install directly from the GitHub Release tarball with zero npm registry authentication:
 
 ```bash
-npm install https://github.com/danicat/mcp-app-kit/releases/download/v0.3.4/mcp-app-kit-ui-0.3.4.tgz
+npm install https://github.com/danicat/mcp-app-kit/releases/download/v0.3.5/mcp-app-kit-ui-0.3.5.tgz
 ```
 
 | Subpath | Purpose | Key Exports |
