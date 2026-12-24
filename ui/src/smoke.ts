@@ -24,6 +24,7 @@ import {
   type HtmlAuditOptions,
   type HtmlAuditReport,
 } from "./smoke-audit.js";
+import type { HostStyleVariables, ThemeMode, ThemePreference } from "./theme.js";
 
 export {
   auditHtmlBundle,
@@ -173,6 +174,277 @@ export interface HeadlessSmokeReport {
   htmlPath: string;
   audit: HtmlAuditReport;
   browser: HeadlessBrowserCheckResult;
+}
+
+export interface RgbaColor {
+  r: number;
+  g: number;
+  b: number;
+  a: number;
+}
+
+export interface ContrastScenario {
+  /** Human-readable scenario name reported in violations and screenshot filenames. */
+  name: string;
+  /** Host environment theme (`"light"` or `"dark"`) used for media emulation and injected host CSS tokens. */
+  hostTheme: ThemeMode;
+  /** User theme preference (`"system"`, `"light"`, or `"dark"`) under test. */
+  appTheme: ThemePreference;
+  /** Optional host CSS variables injected via mock host context (defaults to `HOST_LIGHT_VARIABLES` or `HOST_DARK_VARIABLES`). */
+  hostVariables?: HostStyleVariables;
+  /** Optional host font CSS injected via `ctx.styles.css.fonts`. */
+  hostFontsCss?: string;
+  /** Optional Shadow-piercing selector(s) clicked in order before running the contrast audit (e.g., open Settings dialog or pick Dark Mode). */
+  clicks?: readonly string[];
+  /** Set true when `clicks` itself switches the app's theme (disables automatic fallback `data-theme` injection before clicking). */
+  clicksHandleTheme?: boolean;
+  /** Optional JS snippet evaluated inside the app frame to activate a theme override or interactive modal state. */
+  setupScript?: string;
+  /** Optional Shadow-piercing CSS selector scoping the audit (e.g., `"dialog[open]"`). Defaults to the entire document + open Shadow roots. */
+  scopeSelector?: string;
+  /** Viewport override for this scenario. Defaults to `opts.viewport` (`420x780`). */
+  viewport?: SmokeViewport;
+  /** When true, fails if no visible open `<dialog open>` is present when auditing this scenario. */
+  expectOpenDialog?: boolean;
+}
+
+export interface ContrastViolation {
+  scenario: string;
+  kind: "text" | "border" | "icon" | "theme-bleed" | "setup" | "runtime";
+  element: string;
+  text?: string;
+  foreground?: string;
+  background?: string;
+  ratio?: number;
+  minRatio?: number;
+  message: string;
+}
+
+export interface ContrastAuditOptions {
+  /** Path to the built single-file HTML bundle to audit in real Chromium. */
+  htmlPath: string;
+  /**
+   * Fail-closed by default (`true`): throws an actionable error if Playwright or Chromium is unavailable.
+   * Set to `false` only in unit tests simulating missing browsers.
+   */
+  requireBrowser?: boolean;
+  /** Explicit Chromium executable path override. Pass `null` to simulate a missing browser in tests. */
+  executablePath?: string | null;
+  /** Default viewport for contrast scenarios. Defaults to `{ width: 420, height: 780 }`. */
+  viewport?: SmokeViewport;
+  /**
+   * Optional mock MCP Host-RPC configuration (`toolHandlers`, `initialToolResult`, etc.).
+   * Defaults to an enabled mock MCP host so apps using `connectAndBindTheme` receive real
+   * `ui/initialize` and `ui/notifications/host-context-changed` host CSS tokens.
+   * Pass `false` to load the HTML file directly without an iframe host wrapper.
+   */
+  mockHost?: SmokeMockHostOptions | false;
+  /**
+   * Explicit list of scenarios to audit. When omitted, runs:
+   * `system-light`, `system-dark`, `dark-in-light-host`, and `light-in-dark-host`
+   * (plus opposite-theme open-dialog scenarios for every selector in `dialogTriggers`).
+   */
+  scenarios?: readonly ContrastScenario[];
+  /** Optional Shadow-piercing selectors that open modals/dialogs (e.g., `["#open-settings-btn"]`) to audit under opposite-theme hosts. */
+  dialogTriggers?: readonly string[];
+  /**
+   * Optional JS function body executed inside the app frame with argument `appTheme` (`"system" | "light" | "dark"`)
+   * to trigger the app's own Theme preference switch (for example: `window.__setTheme(appTheme)`).
+   */
+  applyAppThemeScript?: string;
+  /** Minimum WCAG 2.2 AA contrast ratio for normal text. Defaults to `4.5`. */
+  minTextRatio?: number;
+  /** Minimum WCAG 2.2 AA contrast ratio for large text (`>= 24px` or `>= 18.66px` bold). Defaults to `3.0`. */
+  minLargeTextRatio?: number;
+  /** Minimum WCAG 2.2 SC 1.4.11 non-text contrast ratio for borders and icons. Defaults to `3.0`. */
+  minNonTextRatio?: number;
+  /** Check WCAG 2.2 SC 1.4.11 active control borders and icons in addition to text. Defaults to `true`. */
+  checkNonText?: boolean;
+  /** Fail if any inline `--color-*` property or `<style data-kit-host-fonts>` remains during explicit `"light"`/`"dark"` overrides. Defaults to `true`. */
+  assertNoHostColorBleed?: boolean;
+  /** Optional directory where per-scenario PNG screenshots will be saved. */
+  screenshotsDir?: string;
+  /** Filename prefix for screenshots. Defaults to sanitized HTML basename. */
+  screenshotPrefix?: string;
+}
+
+export interface ContrastAuditReport {
+  ok: boolean;
+  htmlPath: string;
+  executablePath: string;
+  scenariosRun: string[];
+  checkedElements: number;
+  violations: ContrastViolation[];
+  screenshots: string[];
+}
+
+/**
+ * Canonical Light host CSS custom properties used by `runContrastAudit` to test
+ * explicit Dark Mode isolation against opposite-theme host injection.
+ */
+export const HOST_LIGHT_VARIABLES: HostStyleVariables = Object.freeze({
+  "--color-background-primary": "#ffffff",
+  "--color-background-secondary": "#f1f5f9",
+  "--color-background-tertiary": "#e2e8f0",
+  "--color-background-info": "#eff6ff",
+  "--color-background-success": "#ecfdf5",
+  "--color-background-warning": "#fffbeb",
+  "--color-background-danger": "#fef2f2",
+  "--color-text-primary": "#0f172a",
+  "--color-text-secondary": "#475569",
+  "--color-text-tertiary": "#526074",
+  "--color-text-inverse": "#f8fafc",
+  "--color-text-info": "#1d4ed8",
+  "--color-text-success": "#047857",
+  "--color-text-warning": "#9a4508",
+  "--color-text-danger": "#b91c1c",
+  "--color-border-primary": "#78869c",
+  "--color-border-secondary": "#cbd5e1",
+  "--color-ring-primary": "#2563eb",
+});
+
+/**
+ * Canonical Dark host CSS custom properties used by `runContrastAudit` to test
+ * explicit Light Mode isolation against opposite-theme host injection.
+ */
+export const HOST_DARK_VARIABLES: HostStyleVariables = Object.freeze({
+  "--color-background-primary": "#111318",
+  "--color-background-secondary": "#1b1f2a",
+  "--color-background-tertiary": "#252a38",
+  "--color-background-info": "#1b2b48",
+  "--color-background-success": "#14352c",
+  "--color-background-warning": "#3b2810",
+  "--color-background-danger": "#3f1b22",
+  "--color-text-primary": "#f1f5f9",
+  "--color-text-secondary": "#cbd5e1",
+  "--color-text-tertiary": "#94a3b8",
+  "--color-text-inverse": "#111318",
+  "--color-text-info": "#c2dcff",
+  "--color-text-success": "#9ef0cc",
+  "--color-text-warning": "#fde08d",
+  "--color-text-danger": "#ffc2c9",
+  "--color-border-primary": "#8390a8",
+  "--color-border-secondary": "#3e4559",
+  "--color-ring-primary": "#8ab4f8",
+});
+
+function parseCssChannel(token: string, maxVal: number): number {
+  const trimmed = token.trim();
+  if (trimmed.endsWith("%")) {
+    const pct = parseFloat(trimmed.slice(0, -1));
+    return Number.isNaN(pct) ? 0 : Math.max(0, Math.min(maxVal, (pct / 100) * maxVal));
+  }
+  const num = parseFloat(trimmed);
+  return Number.isNaN(num) ? 0 : Math.max(0, Math.min(maxVal, num));
+}
+
+/**
+ * Parses CSS color strings (`transparent`, `#hex`, `rgb()`, `rgba()`, CSS Color 4 slash alpha,
+ * percentage channels, and `color(srgb ...)`) into normalized RGBA channels (`r/g/b` in `0..255`, `a` in `0..1`).
+ */
+export function parseCssColor(raw: string): RgbaColor {
+  if (!raw) {
+    return { r: 0, g: 0, b: 0, a: 0 };
+  }
+  const trimmed = raw.trim().toLowerCase();
+  if (trimmed === "transparent") {
+    return { r: 0, g: 0, b: 0, a: 0 };
+  }
+
+  // #rgb, #rgba, #rrggbb, #rrggbbaa
+  const hexMatch = /^#([0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})$/.exec(trimmed);
+  if (hexMatch) {
+    const hex = hexMatch[1]!;
+    if (hex.length === 3 || hex.length === 4) {
+      const r = parseInt(hex[0]! + hex[0]!, 16);
+      const g = parseInt(hex[1]! + hex[1]!, 16);
+      const b = parseInt(hex[2]! + hex[2]!, 16);
+      const a = hex.length === 4 ? parseInt(hex[3]! + hex[3]!, 16) / 255 : 1;
+      return { r, g, b, a };
+    }
+    const r = parseInt(hex.slice(0, 2), 16);
+    const g = parseInt(hex.slice(2, 4), 16);
+    const b = parseInt(hex.slice(4, 6), 16);
+    const a = hex.length === 8 ? parseInt(hex.slice(6, 8), 16) / 255 : 1;
+    return { r, g, b, a };
+  }
+
+  // rgb(r, g, b) / rgba(r, g, b, a) / rgb(r g b / a) with optional % or scientific notation
+  const rgbMatch =
+    /^rgba?\(\s*([0-9]*\.?[0-9]+(?:e[+-]?[0-9]+)?%?)\s*[,\s]\s*([0-9]*\.?[0-9]+(?:e[+-]?[0-9]+)?%?)\s*[,\s]\s*([0-9]*\.?[0-9]+(?:e[+-]?[0-9]+)?%?)(?:\s*[,/]\s*([0-9]*\.?[0-9]+(?:e[+-]?[0-9]+)?%?))?\s*\)$/.exec(
+      trimmed,
+    );
+  if (rgbMatch) {
+    const r = parseCssChannel(rgbMatch[1]!, 255);
+    const g = parseCssChannel(rgbMatch[2]!, 255);
+    const b = parseCssChannel(rgbMatch[3]!, 255);
+    const a = rgbMatch[4] !== undefined ? parseCssChannel(rgbMatch[4], 1) : 1;
+    return { r, g, b, a };
+  }
+
+  // color(srgb r g b) / color(srgb r g b / a)
+  const srgbMatch =
+    /^color\(\s*srgb\s+([+-]?[0-9]*\.?[0-9]+(?:e[+-]?[0-9]+)?%?)\s+([+-]?[0-9]*\.?[0-9]+(?:e[+-]?[0-9]+)?%?)\s+([+-]?[0-9]*\.?[0-9]+(?:e[+-]?[0-9]+)?%?)(?:\s*\/\s*([+-]?[0-9]*\.?[0-9]+(?:e[+-]?[0-9]+)?%?))?\s*\)$/.exec(
+      trimmed,
+    );
+  if (srgbMatch) {
+    const r = parseCssChannel(srgbMatch[1]!, 1) * 255;
+    const g = parseCssChannel(srgbMatch[2]!, 1) * 255;
+    const b = parseCssChannel(srgbMatch[3]!, 1) * 255;
+    const a = srgbMatch[4] !== undefined ? parseCssChannel(srgbMatch[4], 1) : 1;
+    return { r, g, b, a };
+  }
+
+  return { r: 0, g: 0, b: 0, a: 1 };
+}
+
+/**
+ * Composites a foreground RGBA color over a background RGBA color using Porter-Duff source-over.
+ */
+export function compositeRgba(fg: RgbaColor, bg: RgbaColor): RgbaColor {
+  const fa = Math.max(0, Math.min(1, fg.a));
+  const ba = Math.max(0, Math.min(1, bg.a));
+  const outA = fa + ba * (1 - fa);
+  if (outA <= 0) {
+    return { r: 0, g: 0, b: 0, a: 0 };
+  }
+  return {
+    r: (fg.r * fa + bg.r * ba * (1 - fa)) / outA,
+    g: (fg.g * fa + bg.g * ba * (1 - fa)) / outA,
+    b: (fg.b * fa + bg.b * ba * (1 - fa)) / outA,
+    a: outA,
+  };
+}
+
+function srgbChannelLuminance(c255: number): number {
+  const c = Math.max(0, Math.min(255, c255)) / 255;
+  return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+}
+
+function srgbRelativeLuminance(rgb: RgbaColor): number {
+  return (
+    0.2126 * srgbChannelLuminance(rgb.r) +
+    0.7152 * srgbChannelLuminance(rgb.g) +
+    0.0722 * srgbChannelLuminance(rgb.b)
+  );
+}
+
+/**
+ * Computes WCAG 2.2 contrast ratio between foreground and background RGBA colors.
+ * Translucent foregrounds are alpha-composited over `bg` before computing luminance.
+ */
+export function computeContrastRatio(
+  fg: RgbaColor,
+  bg: RgbaColor,
+  canvas: RgbaColor = { r: 255, g: 255, b: 255, a: 1 },
+): number {
+  const resolvedBg = bg.a < 0.999 ? compositeRgba(bg, canvas) : bg;
+  const resolvedFg = fg.a < 0.999 ? compositeRgba(fg, resolvedBg) : fg;
+  const l1 = srgbRelativeLuminance(resolvedFg);
+  const l2 = srgbRelativeLuminance(resolvedBg);
+  const lighter = Math.max(l1, l2);
+  const darker = Math.min(l1, l2);
+  return (lighter + 0.05) / (darker + 0.05);
 }
 
 interface PlaywrightConsoleMessageLike {
@@ -561,6 +833,7 @@ const IN_PAGE_SMOKE_RUNTIME = `(() => {
 
   function getParentCrossShadow(el) {
     if (!el) return null;
+    if (el.assignedSlot) return el.assignedSlot;
     if (el.parentElement) return el.parentElement;
     const root = el.getRootNode ? el.getRootNode() : null;
     if (root && root instanceof ShadowRoot && root.host instanceof Element) {
@@ -574,9 +847,24 @@ const IN_PAGE_SMOKE_RUNTIME = `(() => {
     const seen = new Set();
     const visitedRoots = new Set();
 
+    function addIfMatches(el) {
+      if (!el || seen.has(el) || typeof el.matches !== "function") return;
+      try {
+        if (el.matches(selector)) {
+          seen.add(el);
+          results.push(el);
+        }
+      } catch {
+        // Ignore invalid selector on exotic nodes.
+      }
+    }
+
     function walk(node) {
       if (!node || visitedRoots.has(node)) return;
       visitedRoots.add(node);
+      if (node instanceof Element) {
+        addIfMatches(node);
+      }
       if (typeof node.querySelectorAll === "function") {
         let matched = [];
         try {
@@ -594,6 +882,12 @@ const IN_PAGE_SMOKE_RUNTIME = `(() => {
         for (const child of all) {
           if (child.shadowRoot) {
             walk(child.shadowRoot);
+          }
+          if (child.tagName === "SLOT" && typeof child.assignedElements === "function") {
+            const assigned = child.assignedElements({ flatten: true });
+            for (const slotted of assigned) {
+              walk(slotted);
+            }
           }
         }
       }
@@ -634,37 +928,59 @@ const IN_PAGE_SMOKE_RUNTIME = `(() => {
   }
 
   let colorCanvasCtx = null;
+  function parseChannelToken(token, maxVal) {
+    const trimmed = String(token).trim();
+    if (trimmed.endsWith("%")) {
+      const pct = parseFloat(trimmed.slice(0, -1));
+      return Number.isNaN(pct) ? 0 : Math.max(0, Math.min(maxVal, (pct / 100) * maxVal));
+    }
+    const num = parseFloat(trimmed);
+    return Number.isNaN(num) ? 0 : Math.max(0, Math.min(maxVal, num));
+  }
+
   function parseColor(raw) {
     if (!raw || raw === "transparent") return { r: 0, g: 0, b: 0, a: 0 };
     const trimmed = String(raw).trim();
 
-    // rgb(r, g, b) / rgba(r, g, b, a) / rgb(r g b / a)
-    const rgbMatch = /^rgba?\\(\\s*([0-9.]+)\\s*[,\\s]\\s*([0-9.]+)\\s*[,\\s]\\s*([0-9.]+)(?:\\s*[,\\/]\\s*([0-9.]+%?))?\\s*\\)$/i.exec(trimmed);
-    if (rgbMatch) {
-      let a = 1;
-      if (rgbMatch[4] !== undefined) {
-        a = rgbMatch[4].endsWith("%") ? parseFloat(rgbMatch[4]) / 100 : parseFloat(rgbMatch[4]);
+    // #rgb, #rgba, #rrggbb, #rrggbbaa
+    const hexMatch = /^#([0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})$/i.exec(trimmed);
+    if (hexMatch) {
+      const hex = hexMatch[1];
+      if (hex.length === 3 || hex.length === 4) {
+        return {
+          r: parseInt(hex[0] + hex[0], 16),
+          g: parseInt(hex[1] + hex[1], 16),
+          b: parseInt(hex[2] + hex[2], 16),
+          a: hex.length === 4 ? parseInt(hex[3] + hex[3], 16) / 255 : 1,
+        };
       }
       return {
-        r: parseFloat(rgbMatch[1]),
-        g: parseFloat(rgbMatch[2]),
-        b: parseFloat(rgbMatch[3]),
-        a: Number.isNaN(a) ? 1 : Math.max(0, Math.min(1, a)),
+        r: parseInt(hex.slice(0, 2), 16),
+        g: parseInt(hex.slice(2, 4), 16),
+        b: parseInt(hex.slice(4, 6), 16),
+        a: hex.length === 8 ? parseInt(hex.slice(6, 8), 16) / 255 : 1,
+      };
+    }
+
+    // rgb(r, g, b) / rgba(r, g, b, a) / rgb(r g b / a) with optional % or scientific notation
+    const rgbMatch = /^rgba?\\(\\s*([0-9]*\\.?[0-9]+(?:e[+-]?[0-9]+)?%?)\\s*[,\\s]\\s*([0-9]*\\.?[0-9]+(?:e[+-]?[0-9]+)?%?)\\s*[,\\s]\\s*([0-9]*\\.?[0-9]+(?:e[+-]?[0-9]+)?%?)(?:\\s*[,\\/]\\s*([0-9]*\\.?[0-9]+(?:e[+-]?[0-9]+)?%?))?\\s*\\)$/i.exec(trimmed);
+    if (rgbMatch) {
+      return {
+        r: parseChannelToken(rgbMatch[1], 255),
+        g: parseChannelToken(rgbMatch[2], 255),
+        b: parseChannelToken(rgbMatch[3], 255),
+        a: rgbMatch[4] !== undefined ? parseChannelToken(rgbMatch[4], 1) : 1,
       };
     }
 
     // color(srgb r g b) / color(srgb r g b / a)
-    const srgbMatch = /^color\\(\\s*srgb\\s+([0-9.eE+-]+)\\s+([0-9.eE+-]+)\\s+([0-9.eE+-]+)(?:\\s*\\/\\s*([0-9.eE+-]+%?))?\\s*\\)$/i.exec(trimmed);
+    const srgbMatch = /^color\\(\\s*srgb\\s+([0-9]*\\.?[0-9]+(?:e[+-]?[0-9]+)?%?)\\s+([0-9]*\\.?[0-9]+(?:e[+-]?[0-9]+)?%?)\\s+([0-9]*\\.?[0-9]+(?:e[+-]?[0-9]+)?%?)(?:\\s*\\/\\s*([0-9]*\\.?[0-9]+(?:e[+-]?[0-9]+)?%?))?\\s*\\)$/i.exec(trimmed);
     if (srgbMatch) {
-      let a = 1;
-      if (srgbMatch[4] !== undefined) {
-        a = srgbMatch[4].endsWith("%") ? parseFloat(srgbMatch[4]) / 100 : parseFloat(srgbMatch[4]);
-      }
       return {
-        r: Math.max(0, Math.min(1, parseFloat(srgbMatch[1]))) * 255,
-        g: Math.max(0, Math.min(1, parseFloat(srgbMatch[2]))) * 255,
-        b: Math.max(0, Math.min(1, parseFloat(srgbMatch[3]))) * 255,
-        a: Number.isNaN(a) ? 1 : Math.max(0, Math.min(1, a)),
+        r: parseChannelToken(srgbMatch[1], 1) * 255,
+        g: parseChannelToken(srgbMatch[2], 1) * 255,
+        b: parseChannelToken(srgbMatch[3], 1) * 255,
+        a: srgbMatch[4] !== undefined ? parseChannelToken(srgbMatch[4], 1) : 1,
       };
     }
 
@@ -691,35 +1007,106 @@ const IN_PAGE_SMOKE_RUNTIME = `(() => {
   }
 
   function compositeOver(fg, bg) {
-    const a = fg.a + bg.a * (1 - fg.a);
+    const fa = Math.max(0, Math.min(1, fg.a));
+    const ba = Math.max(0, Math.min(1, bg.a));
+    const a = fa + ba * (1 - fa);
     if (a <= 0) return { r: 0, g: 0, b: 0, a: 0 };
     return {
-      r: (fg.r * fg.a + bg.r * bg.a * (1 - fg.a)) / a,
-      g: (fg.g * fg.a + bg.g * bg.a * (1 - fg.a)) / a,
-      b: (fg.b * fg.a + bg.b * bg.a * (1 - fg.a)) / a,
+      r: (fg.r * fa + bg.r * ba * (1 - fa)) / a,
+      g: (fg.g * fa + bg.g * ba * (1 - fa)) / a,
+      b: (fg.b * fa + bg.b * ba * (1 - fa)) / a,
       a,
     };
   }
 
-  function resolveEffectiveBackground(el, theme) {
-    const layers = [];
+  function defaultCanvasColor(theme) {
+    return theme === "dark"
+      ? { r: 22, g: 24, b: 31, a: 1 }
+      : { r: 255, g: 255, b: 255, a: 1 };
+  }
+
+  // Exact W3C CSS Compositing & Blending calculation incorporating both RGBA alpha,
+  // ancestor CSS opacity stacking groups, and top-layer :modal <dialog> boundaries.
+  function resolveEffectiveColors(el, fgColorRaw, theme, canvasOverride) {
+    const chain = [];
     let cur = el;
+    let modalBackdropColor = null;
     while (cur) {
-      const bg = parseColor(getComputedStyle(cur).backgroundColor);
-      if (bg.a > 0) {
-        layers.push(bg);
-        if (bg.a >= 0.999) break;
+      const cs = getComputedStyle(cur);
+      const op = parseFloat(cs.opacity);
+      chain.push({
+        bg: parseColor(cs.backgroundColor),
+        opacity: Number.isNaN(op) ? 1 : Math.max(0, Math.min(1, op)),
+      });
+      // Top-layer modal <dialog> renders above its own ::backdrop, independent of DOM ancestor opacity/bg.
+      if (cur.tagName === "DIALOG" && cur.open === true) {
+        let isModal = false;
+        try {
+          isModal = typeof cur.matches === "function" && cur.matches(":modal");
+        } catch {
+          isModal = false;
+        }
+        if (isModal) {
+          try {
+            const bd = parseColor(getComputedStyle(cur, "::backdrop").backgroundColor);
+            if (bd.a > 0) modalBackdropColor = bd;
+          } catch {
+            // Ignore if ::backdrop style is unavailable.
+          }
+          break;
+        }
       }
       cur = getParentCrossShadow(cur);
     }
-    const base = theme === "dark"
-      ? { r: 22, g: 24, b: 31, a: 1 }
-      : { r: 255, g: 255, b: 255, a: 1 };
-    let acc = base;
-    for (let i = layers.length - 1; i >= 0; i--) {
-      acc = compositeOver(layers[i], acc);
+    let base = canvasOverride || defaultCanvasColor(theme);
+    if (modalBackdropColor) {
+      base = compositeOver(modalBackdropColor, base);
     }
-    return acc;
+    if (chain.length === 0) {
+      return { fg: compositeOver(fgColorRaw, base), bg: base };
+    }
+
+    function paintGroup(i, includeFg) {
+      const n = chain[i];
+      const layer = n.bg.a > 0 ? { r: n.bg.r, g: n.bg.g, b: n.bg.b, a: n.bg.a } : { r: 0, g: 0, b: 0, a: 0 };
+      if (i === 0) {
+        return includeFg ? compositeOver(fgColorRaw, layer) : layer;
+      }
+      const childLayer = paintGroup(i - 1, includeFg);
+      const nextNode = chain[i - 1];
+      const scaledChild = nextNode.opacity < 0.999
+        ? { r: childLayer.r, g: childLayer.g, b: childLayer.b, a: childLayer.a * nextNode.opacity }
+        : childLayer;
+      return compositeOver(scaledChild, layer);
+    }
+
+    function compositeFromIndex(idx, backdrop, includeFg) {
+      const node = chain[idx];
+      if (node.opacity < 0.999) {
+        const groupLayer = paintGroup(idx, includeFg);
+        const scaled = {
+          r: groupLayer.r,
+          g: groupLayer.g,
+          b: groupLayer.b,
+          a: groupLayer.a * node.opacity,
+        };
+        return compositeOver(scaled, backdrop);
+      }
+      const curColor = node.bg.a > 0 ? compositeOver(node.bg, backdrop) : backdrop;
+      if (idx === 0) {
+        return includeFg ? compositeOver(fgColorRaw, curColor) : curColor;
+      }
+      return compositeFromIndex(idx - 1, curColor, includeFg);
+    }
+
+    return {
+      bg: compositeFromIndex(chain.length - 1, base, false),
+      fg: compositeFromIndex(chain.length - 1, base, true),
+    };
+  }
+
+  function resolveEffectiveBackground(el, theme, canvasOverride) {
+    return resolveEffectiveColors(el, { r: 0, g: 0, b: 0, a: 0 }, theme, canvasOverride).bg;
   }
 
   function colorDistance(a, b) {
@@ -903,9 +1290,10 @@ const IN_PAGE_SMOKE_RUNTIME = `(() => {
       if (!text) continue;
 
       const cs = getComputedStyle(el);
-      const bg = resolveEffectiveBackground(el, theme);
       const fgRaw = parseColor(cs.color);
-      const fg = compositeOver(fgRaw, bg);
+      const resolved = resolveEffectiveColors(el, fgRaw, theme);
+      const bg = resolved.bg;
+      const fg = resolved.fg;
       const ratio = contrastRatio(fg, bg);
       const fontSize = parseFloat(cs.fontSize) || 14;
       const fontWeight = parseInt(cs.fontWeight, 10) || (cs.fontWeight === "bold" ? 700 : 400);
@@ -925,7 +1313,7 @@ const IN_PAGE_SMOKE_RUNTIME = `(() => {
     // 4. WCAG 2.2 SC 1.4.11 Non-Text Contrast (>= 3.0:1) for active borders & icons
     const borderTargets = queryAllDeep(
       root,
-      'input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]), textarea, select, .kit-input, .kit-btn:not(.kit-btn-ghost), .kit-bind-pill, .kit-pill',
+      'input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]):not([type="file"]), textarea, select, .kit-input, .kit-btn:not(.kit-btn-ghost), .kit-bind-pill, .kit-pill',
     );
     for (const el of borderTargets) {
       if (!isElementVisible(el)) continue;
@@ -989,13 +1377,15 @@ const IN_PAGE_SMOKE_RUNTIME = `(() => {
 
       const parsedIcon = parseColor(rawIconColor);
       if (parsedIcon.a <= 0.01) continue;
-      const iconFg = compositeOver(parsedIcon, bg);
-      const iconRatio = contrastRatio(iconFg, bg);
+      const resolvedIcon = resolveEffectiveColors(svg, parsedIcon, theme);
+      const iconFg = resolvedIcon.fg;
+      const iconBg = resolvedIcon.bg;
+      const iconRatio = contrastRatio(iconFg, iconBg);
       if (iconRatio + 0.005 < 3.0) {
         failures.push(
           "[" + scopeLabel + "] WCAG 2.2 SC 1.4.11 icon contrast failure on " + describeElement(svg) +
           ": icon=" + formatRgb(iconFg) +
-          " bg=" + formatRgb(bg) +
+          " bg=" + formatRgb(iconBg) +
           " ratio=" + iconRatio.toFixed(2) + ":1 (min 3.0:1).",
         );
       }
@@ -1105,6 +1495,293 @@ const IN_PAGE_SMOKE_RUNTIME = `(() => {
     return queryAllDeep(document, "dialog").find((d) => d.open === true) || null;
   }
 
+  function isVisuallyHidden(el, cs) {
+    const rect = el.getBoundingClientRect();
+    if (rect.width <= 1 && rect.height <= 1 && (cs.overflow === "hidden" || cs.overflow === "clip")) return true;
+    if (cs.clipPath === "inset(50%)" || cs.clip === "rect(0px, 0px, 0px, 0px)") return true;
+    return false;
+  }
+
+  function isControlDisabledDeep(el) {
+    let cur = el;
+    while (cur) {
+      if (
+        (typeof cur.matches === "function" && cur.matches(":disabled")) ||
+        cur.getAttribute("aria-disabled") === "true"
+      ) {
+        return true;
+      }
+      cur = getParentCrossShadow(cur);
+    }
+    return false;
+  }
+
+  function hasDirectNonWhitespaceText(el) {
+    for (const node of el.childNodes) {
+      if (node.nodeType === Node.TEXT_NODE && node.textContent && node.textContent.trim().length > 0) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function auditContrastDeep(cfg) {
+    const violations = [];
+    const scenario = cfg.scenario || "default";
+    const hostTheme = cfg.hostTheme === "dark" ? "dark" : "light";
+    const appTheme = cfg.appTheme || "system";
+    const expectedTheme = appTheme === "system" ? hostTheme : appTheme;
+    const minTextRatio = typeof cfg.minTextRatio === "number" ? cfg.minTextRatio : 4.5;
+    const minLargeTextRatio = typeof cfg.minLargeTextRatio === "number" ? cfg.minLargeTextRatio : 3.0;
+    const minNonTextRatio = typeof cfg.minNonTextRatio === "number" ? cfg.minNonTextRatio : 3.0;
+    const checkNonText = cfg.checkNonText !== false;
+    const assertNoHostColorBleed = cfg.assertNoHostColorBleed !== false;
+    const hostCanvas = defaultCanvasColor(hostTheme);
+
+    // 1. Explicit Light/Dark override isolation check
+    if (assertNoHostColorBleed && (appTheme === "light" || appTheme === "dark")) {
+      const rootEl = document.documentElement;
+      const actualDataTheme = rootEl.getAttribute("data-theme");
+      if (actualDataTheme !== appTheme) {
+        violations.push({
+          scenario,
+          kind: "theme-bleed",
+          element: "html",
+          message: "[" + scenario + '] Expected :root[data-theme="' + appTheme + '"] under ' + hostTheme + ' host, got "' + String(actualDataTheme) + '".',
+        });
+      }
+      for (let i = 0; i < rootEl.style.length; i++) {
+        const prop = rootEl.style.item(i);
+        if (prop && prop.startsWith("--color-")) {
+          const val = rootEl.style.getPropertyValue(prop).trim();
+          if (val) {
+            violations.push({
+              scenario,
+              kind: "theme-bleed",
+              element: "html",
+              message: "[" + scenario + "] Host inline CSS variable " + prop + "=" + val + " leaked onto :root.style during explicit " + appTheme + " override.",
+            });
+          }
+        }
+      }
+      const leakedHostFonts = document.head && document.head.querySelector("style[data-kit-host-fonts]");
+      if (leakedHostFonts) {
+        violations.push({
+          scenario,
+          kind: "theme-bleed",
+          element: "style[data-kit-host-fonts]",
+          message: "[" + scenario + "] Host <style data-kit-host-fonts> remained mounted during explicit " + appTheme + " override.",
+        });
+      }
+    }
+
+    // 2. Open dialog presence check
+    const openDialogs = queryAllDeep(document, "dialog").filter((d) => d.open === true && isElementVisible(d));
+    if (cfg.expectOpenDialog && openDialogs.length === 0) {
+      violations.push({
+        scenario,
+        kind: "setup",
+        element: "dialog",
+        message: "[" + scenario + "] Expected an open visible <dialog>, but none was open.",
+      });
+    }
+
+    // 3. Determine audit root(s)
+    let roots = [document];
+    if (cfg.scopeSelector) {
+      const matched = queryAllDeep(document, cfg.scopeSelector).filter(isElementVisible);
+      if (matched.length === 0) {
+        violations.push({
+          scenario,
+          kind: "setup",
+          element: cfg.scopeSelector,
+          message: "[" + scenario + '] Scope selector "' + cfg.scopeSelector + '" matched no visible elements.',
+        });
+        return { checkedElements: 0, openDialogs: openDialogs.length, violations };
+      }
+      roots = matched;
+    }
+
+    const ignoredTags = new Set(["SCRIPT", "STYLE", "NOSCRIPT", "TEMPLATE", "SVG", "OPTION", "META", "LINK", "TITLE", "HEAD", "BR", "HR"]);
+    const seen = new Set();
+    let checkedElements = 0;
+
+    for (const root of roots) {
+      const allEls = root === document ? queryAllDeep(document, "*") : [root, ...queryAllDeep(root, "*")];
+      for (const el of allEls) {
+        if (seen.has(el) || !(el instanceof Element)) continue;
+        seen.add(el);
+        if (ignoredTags.has(el.tagName)) continue;
+        if (el.closest && el.closest("svg")) continue;
+        if (!isElementVisible(el)) continue;
+        if (isControlDisabledDeep(el)) continue;
+
+        const isFormControl = el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.tagName === "SELECT";
+        if (isFormControl && el.tagName === "INPUT" && (el.type === "hidden" || el.type === "checkbox" || el.type === "radio" || el.type === "range" || el.type === "color")) {
+          continue;
+        }
+        const hasText = isFormControl || hasDirectNonWhitespaceText(el);
+        if (!hasText) continue;
+
+        const cs = getComputedStyle(el);
+        if (isVisuallyHidden(el, cs)) continue;
+
+        const text = isFormControl
+          ? ((el.value || el.getAttribute("placeholder") || el.tagName.toLowerCase()) + "").trim().replace(/\\s+/g, " ")
+          : Array.from(el.childNodes)
+              .filter((n) => n.nodeType === Node.TEXT_NODE)
+              .map((n) => n.textContent || "")
+              .join(" ")
+              .trim()
+              .replace(/\\s+/g, " ");
+        if (!text) continue;
+
+        checkedElements++;
+        const fgRaw = parseColor(cs.color);
+        const resolved = resolveEffectiveColors(el, fgRaw, expectedTheme, hostCanvas);
+        const ratio = contrastRatio(resolved.fg, resolved.bg);
+        const fontSize = parseFloat(cs.fontSize) || 14;
+        const fontWeight = parseInt(cs.fontWeight, 10) || (cs.fontWeight === "bold" ? 700 : 400);
+        const isLargeText = fontSize >= 24 || (fontSize >= 18.66 && fontWeight >= 700);
+        const minRatio = isLargeText ? minLargeTextRatio : minTextRatio;
+
+        if (ratio + 0.005 < minRatio) {
+          const desc = describeElement(el);
+          const fgStr = formatRgb(resolved.fg);
+          const bgStr = formatRgb(resolved.bg);
+          violations.push({
+            scenario,
+            kind: "text",
+            element: desc,
+            text: text.slice(0, 60),
+            foreground: fgStr,
+            background: bgStr,
+            ratio: Number(ratio.toFixed(2)),
+            minRatio,
+            message: "[" + scenario + "] WCAG AA text contrast failure on " + desc + ' ("' + text.slice(0, 40) + '"): fg=' + fgStr + " bg=" + bgStr + " ratio=" + ratio.toFixed(2) + ":1 (min " + minRatio.toFixed(1) + ":1).",
+          });
+        }
+      }
+
+      if (checkNonText) {
+        const seenBorders = new Set();
+        const borderEls = queryAllDeep(
+          root,
+          'input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]):not([type="file"]), textarea, select, .kit-input, .kit-btn:not(.kit-btn-ghost), .kit-bind-pill, .kit-pill',
+        );
+        for (const el of borderEls) {
+          if (seenBorders.has(el) || !isElementVisible(el) || isControlDisabledDeep(el)) continue;
+          seenBorders.add(el);
+          checkedElements++;
+          const cs = getComputedStyle(el);
+          const parentBg = resolveEffectiveBackground(getParentCrossShadow(el), expectedTheme, hostCanvas);
+          const ownBg = resolveEffectiveBackground(el, expectedTheme, hostCanvas);
+          const fillRatio = contrastRatio(ownBg, parentBg);
+          if (fillRatio + 0.005 >= minNonTextRatio) continue;
+
+          const sides = [
+            [parseFloat(cs.borderTopWidth) || 0, parseColor(cs.borderTopColor)],
+            [parseFloat(cs.borderBottomWidth) || 0, parseColor(cs.borderBottomColor)],
+            [parseFloat(cs.borderLeftWidth) || 0, parseColor(cs.borderLeftColor)],
+            [parseFloat(cs.borderRightWidth) || 0, parseColor(cs.borderRightColor)],
+          ].filter((s) => s[0] >= 0.5 && s[1].a > 0.01);
+
+          if (sides.length > 0) {
+            let bestRatio = 0;
+            let bestBorder = sides[0][1];
+            for (const side of sides) {
+              const resolvedBorder = resolveEffectiveColors(el, side[1], expectedTheme, hostCanvas).fg;
+              const sideRatio = Math.max(
+                contrastRatio(resolvedBorder, parentBg),
+                contrastRatio(resolvedBorder, ownBg),
+              );
+              if (sideRatio >= bestRatio) {
+                bestRatio = sideRatio;
+                bestBorder = resolvedBorder;
+              }
+            }
+            if (bestRatio + 0.005 < minNonTextRatio) {
+              const desc = describeElement(el);
+              violations.push({
+                scenario,
+                kind: "border",
+                element: desc,
+                foreground: formatRgb(bestBorder),
+                background: formatRgb(parentBg),
+                ratio: Number(bestRatio.toFixed(2)),
+                minRatio: minNonTextRatio,
+                message: "[" + scenario + "] WCAG 2.2 SC 1.4.11 border contrast failure on " + desc + ": border=" + formatRgb(bestBorder) + " bg=" + formatRgb(parentBg) + " ratio=" + bestRatio.toFixed(2) + ":1 (min " + minNonTextRatio.toFixed(1) + ":1).",
+              });
+            }
+          } else {
+            const desc = describeElement(el);
+            violations.push({
+              scenario,
+              kind: "border",
+              element: desc,
+              foreground: formatRgb(ownBg),
+              background: formatRgb(parentBg),
+              ratio: Number(fillRatio.toFixed(2)),
+              minRatio: minNonTextRatio,
+              message: "[" + scenario + "] WCAG 2.2 SC 1.4.11 control boundary contrast failure on " + desc + ": fill=" + formatRgb(ownBg) + " bg=" + formatRgb(parentBg) + " ratio=" + fillRatio.toFixed(2) + ":1 (min " + minNonTextRatio.toFixed(1) + ":1).",
+            });
+          }
+        }
+
+        const seenIcons = new Set();
+        const iconEls = queryAllDeep(
+          root,
+          'svg.kit-icon, button svg, [role="button"] svg, a[href] svg, .kit-btn-icon svg',
+        );
+        for (const svg of iconEls) {
+          if (seenIcons.has(svg) || !isElementVisible(svg) || isControlDisabledDeep(svg)) continue;
+          seenIcons.add(svg);
+          const shapes = Array.from(svg.querySelectorAll("path, circle, rect, line, polyline, polygon"));
+          let paintEl = svg;
+          let parsedIcon = { r: 0, g: 0, b: 0, a: 0 };
+          for (const candidate of shapes) {
+            const cCs = getComputedStyle(candidate);
+            const hasStroke = cCs.stroke && cCs.stroke !== "none" && cCs.stroke !== "transparent";
+            const hasFill = cCs.fill && cCs.fill !== "none" && cCs.fill !== "transparent";
+            if (!hasStroke && !hasFill) continue;
+            const rawColor = hasStroke ? cCs.stroke : cCs.fill;
+            const parsed = parseColor(rawColor);
+            const paintOp = parseFloat(hasStroke ? cCs.strokeOpacity : cCs.fillOpacity);
+            const alpha = parsed.a * (Number.isNaN(paintOp) ? 1 : Math.max(0, Math.min(1, paintOp)));
+            if (alpha > 0.01) {
+              paintEl = candidate;
+              parsedIcon = { r: parsed.r, g: parsed.g, b: parsed.b, a: alpha };
+              break;
+            }
+          }
+          if (parsedIcon.a <= 0.01) {
+            const svgCs = getComputedStyle(svg);
+            parsedIcon = parseColor(svgCs.color);
+          }
+          if (parsedIcon.a <= 0.01) continue;
+          checkedElements++;
+          const resolvedIcon = resolveEffectiveColors(paintEl, parsedIcon, expectedTheme, hostCanvas);
+          const iconRatio = contrastRatio(resolvedIcon.fg, resolvedIcon.bg);
+          if (iconRatio + 0.005 < minNonTextRatio) {
+            const desc = describeElement(svg);
+            violations.push({
+              scenario,
+              kind: "icon",
+              element: desc,
+              foreground: formatRgb(resolvedIcon.fg),
+              background: formatRgb(resolvedIcon.bg),
+              ratio: Number(iconRatio.toFixed(2)),
+              minRatio: minNonTextRatio,
+              message: "[" + scenario + "] WCAG 2.2 SC 1.4.11 icon contrast failure on " + desc + ": icon=" + formatRgb(resolvedIcon.fg) + " bg=" + formatRgb(resolvedIcon.bg) + " ratio=" + iconRatio.toFixed(2) + ":1 (min " + minNonTextRatio.toFixed(1) + ":1).",
+            });
+          }
+        }
+      }
+    }
+
+    return { checkedElements, openDialogs: openDialogs.length, violations };
+  }
+
   globalThis.__kitSmoke = {
     unhandledRejections,
     queryAllDeep,
@@ -1113,6 +1790,7 @@ const IN_PAGE_SMOKE_RUNTIME = `(() => {
     waitFrames,
     settleTransitions,
     auditHiddenAndBoxModelAndContrast,
+    auditContrastDeep,
     auditTabs,
     findSettingsTrigger,
     findDialog,
@@ -1194,6 +1872,11 @@ const MOCK_HOST_WRAPPER_HTML = `<!doctype html>
   <script>
     (() => {
       const iframe = document.getElementById("kit-mock-host-app");
+      globalThis.__kitSmokeSendNotification = (notif) => {
+        if (iframe && iframe.contentWindow) {
+          iframe.contentWindow.postMessage(notif, "*");
+        }
+      };
       window.addEventListener("message", (event) => {
         if (!iframe || event.source !== iframe.contentWindow) return;
         const msg = event.data;
@@ -2513,4 +3196,453 @@ export async function runHeadlessSmoke(
   opts: HeadlessSmokeOptions,
 ): Promise<HeadlessSmokeReport> {
   return runSmokeChecks(opts.htmlPath, opts);
+}
+
+const DEFAULT_CONTRAST_VIEWPORT: SmokeViewport = { width: 420, height: 780 };
+const DEFAULT_HOST_FONTS_CSS = "/* mcp-app-kit host fonts sentinel */";
+
+function buildDefaultContrastScenarios(
+  opts: ContrastAuditOptions,
+): ContrastScenario[] {
+  const baseScenarios: ContrastScenario[] = [
+    {
+      name: "system-light",
+      hostTheme: "light",
+      appTheme: "system",
+      hostVariables: HOST_LIGHT_VARIABLES,
+    },
+    {
+      name: "system-dark",
+      hostTheme: "dark",
+      appTheme: "system",
+      hostVariables: HOST_DARK_VARIABLES,
+    },
+    {
+      name: "dark-in-light-host",
+      hostTheme: "light",
+      appTheme: "dark",
+      hostVariables: HOST_LIGHT_VARIABLES,
+    },
+    {
+      name: "light-in-dark-host",
+      hostTheme: "dark",
+      appTheme: "light",
+      hostVariables: HOST_DARK_VARIABLES,
+    },
+  ];
+
+  const triggers = opts.dialogTriggers ?? [];
+  for (let i = 0; i < triggers.length; i++) {
+    const trigger = triggers[i]!;
+    baseScenarios.push(
+      {
+        name: `dark-in-light-host-dialog-${i + 1}`,
+        hostTheme: "light",
+        appTheme: "dark",
+        hostVariables: HOST_LIGHT_VARIABLES,
+        clicks: [trigger],
+        expectOpenDialog: true,
+      },
+      {
+        name: `light-in-dark-host-dialog-${i + 1}`,
+        hostTheme: "dark",
+        appTheme: "light",
+        hostVariables: HOST_DARK_VARIABLES,
+        clicks: [trigger],
+        expectOpenDialog: true,
+      },
+    );
+  }
+  return baseScenarios;
+}
+
+/**
+ * Shared fail-closed Playwright contrast audit covering:
+ * - System Light & System Dark
+ * - Explicit Dark Mode under a Light host (with hostile Light `--color-*` host tokens + late `host-context-changed` push)
+ * - Explicit Light Mode under a Dark host (with hostile Dark `--color-*` host tokens + late `host-context-changed` push)
+ * - Open modals/dialogs (`dialogTriggers` or custom `scenarios` with `clicks`/`setupScript`/`expectOpenDialog`)
+ * - Accurate RGBA alpha + CSS `opacity` compositing and WCAG 2.2 AA (`>= 4.5:1` text, `>= 3.0:1` large text & non-text)
+ *
+ * Fails closed by default (`requireBrowser !== false`): throws an actionable error if Playwright
+ * or a Chromium executable is unavailable.
+ */
+export async function runContrastAudit(
+  opts: ContrastAuditOptions,
+): Promise<ContrastAuditReport> {
+  const resolvedPath = resolve(opts.htmlPath);
+  const mustRunBrowser = opts.requireBrowser !== false;
+
+  const pw = await tryImportPlaywright();
+  let executablePath: string | null = null;
+  let missingReason: string | null = null;
+
+  if (!pw) {
+    missingReason =
+      "Playwright is not installed (neither playwright nor playwright-core could be imported).";
+  } else if (opts.executablePath !== undefined) {
+    if (opts.executablePath && isRegularFile(opts.executablePath)) {
+      executablePath = opts.executablePath;
+    } else {
+      missingReason = opts.executablePath
+        ? `Configured Chromium executable does not exist: ${opts.executablePath}`
+        : "No Chromium executable configured (executablePath override was empty/null).";
+    }
+  } else {
+    executablePath = await detectChromiumExecutable(pw.mod);
+    if (!executablePath) {
+      missingReason =
+        "No Chromium or Google Chrome executable found (checked PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH, ms-playwright cache, and system Chrome/Chromium paths).";
+    }
+  }
+
+  if (!pw || !executablePath) {
+    const reason = missingReason ?? "Headless Chromium is unavailable.";
+    if (mustRunBrowser) {
+      throw new Error(
+        `Fail-closed contrast audit gate failed: ${reason} Install playwright-core and Chromium (for example: npm install -D playwright-core && npx playwright install chromium) or set PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH=/path/to/chrome.`,
+      );
+    }
+    return {
+      ok: false,
+      htmlPath: resolvedPath,
+      executablePath: "",
+      scenariosRun: [],
+      checkedElements: 0,
+      violations: [
+        {
+          scenario: "bootstrap",
+          kind: "setup",
+          element: "browser",
+          message: reason,
+        },
+      ],
+      screenshots: [],
+    };
+  }
+
+  const scenarios =
+    opts.scenarios && opts.scenarios.length > 0
+      ? opts.scenarios
+      : buildDefaultContrastScenarios(opts);
+  const defaultViewport = opts.viewport ?? DEFAULT_CONTRAST_VIEWPORT;
+  const useMockHost = opts.mockHost !== false;
+  const screenshotsDir = opts.screenshotsDir ? resolve(opts.screenshotsDir) : null;
+  const prefix = sanitizeSegment(
+    opts.screenshotPrefix ?? basename(resolvedPath, extname(resolvedPath)),
+  );
+  if (screenshotsDir) {
+    mkdirSync(screenshotsDir, { recursive: true });
+  }
+
+  const browser = await pw.mod.chromium.launch({
+    headless: true,
+    executablePath,
+  });
+
+  let mockHostServer: { hostUrl: string; close: () => Promise<void> } | null = null;
+  const scenariosRun: string[] = [];
+  const violations: ContrastViolation[] = [];
+  const screenshots: string[] = [];
+  let checkedElements = 0;
+
+  try {
+    if (useMockHost) {
+      mockHostServer = await startMockHostServer(resolvedPath);
+    }
+    const targetUrl = mockHostServer
+      ? mockHostServer.hostUrl
+      : pathToFileURL(resolvedPath).href;
+
+    for (const scenario of scenarios) {
+      scenariosRun.push(scenario.name);
+      const viewport = scenario.viewport ?? defaultViewport;
+      const hostVars =
+        scenario.hostVariables ??
+        (scenario.hostTheme === "dark" ? HOST_DARK_VARIABLES : HOST_LIGHT_VARIABLES);
+      const hostFontsCss = scenario.hostFontsCss ?? DEFAULT_HOST_FONTS_CSS;
+
+      const page = await browser.newPage({ viewport });
+      const runtimeErrors: string[] = [];
+      page.on("pageerror", (err) => {
+        runtimeErrors.push(`pageerror: ${String(err)}`);
+      });
+      page.on("console", (rawMsg) => {
+        const msg = rawMsg as PlaywrightConsoleMessageLike;
+        if (msg && typeof msg.type === "function" && msg.type() === "error") {
+          runtimeErrors.push(`console.error: ${msg.text()}`);
+        }
+      });
+
+      try {
+        if (useMockHost) {
+          const baseMock = typeof opts.mockHost === "object" && opts.mockHost ? opts.mockHost : {};
+          const mergedHostContext: Record<string, unknown> = {
+            ...(baseMock.hostContext ?? {}),
+            theme: scenario.hostTheme,
+            styles: {
+              variables: hostVars,
+              css: { fonts: hostFontsCss },
+            },
+          };
+          await installMockHostBridge(
+            page,
+            { ...baseMock, hostContext: mergedHostContext },
+            scenario.hostTheme,
+          );
+        }
+
+        await page.addInitScript(IN_PAGE_SMOKE_RUNTIME);
+        await page.emulateMedia({ colorScheme: scenario.hostTheme });
+        await page.setViewportSize(viewport);
+        await page.goto(targetUrl, { waitUntil: "load" });
+
+        let evalTarget: PlaywrightFrameLike = page;
+        if (useMockHost) {
+          const appFrame =
+            typeof page.frames === "function"
+              ? page
+                  .frames()
+                  .find((f) => typeof f.name === "function" && f.name() === "kit-mock-host-app")
+              : undefined;
+          if (!appFrame) {
+            violations.push({
+              scenario: scenario.name,
+              kind: "setup",
+              element: "iframe#kit-mock-host-app",
+              message: `[${scenario.name}] Mock MCP host iframe "kit-mock-host-app" did not mount.`,
+            });
+            continue;
+          }
+          evalTarget = appFrame;
+        }
+
+        if (useMockHost) {
+          await new Promise((r) => setTimeout(r, 80));
+        } else {
+          // Standalone (non-MCP-iframe) HTML: inject opposite-theme host tokens directly onto :root.style
+          // before the scenario switches app theme, matching what a real MCP host does on boot.
+          await evalTarget.evaluate(
+            (arg: { hostTheme: ThemeMode; hostVars: Record<string, string | undefined>; hostFontsCss: string }) => {
+              const root = document.documentElement;
+              root.setAttribute("data-theme", arg.hostTheme);
+              root.style.colorScheme = arg.hostTheme;
+              for (const [k, v] of Object.entries(arg.hostVars)) {
+                if (k.startsWith("--") && typeof v === "string" && v.length > 0) {
+                  root.style.setProperty(k, v);
+                }
+              }
+              if (arg.hostFontsCss && document.head) {
+                const st = document.createElement("style");
+                st.setAttribute("data-kit-host-fonts", "true");
+                st.textContent = arg.hostFontsCss;
+                document.head.appendChild(st);
+              }
+            },
+            {
+              hostTheme: scenario.hostTheme,
+              hostVars: hostVars as Record<string, string | undefined>,
+              hostFontsCss,
+            },
+          );
+        }
+
+        // Apply app theme override via caller hook, or fallback to setting data-theme directly
+        // (deliberately NOT stripping :root.style so unisolated apps fail the bleed & contrast check).
+        if (opts.applyAppThemeScript) {
+          await evalTarget.evaluate(
+            async (arg: { script: string; appTheme: ThemePreference }) => {
+              const AsyncFn = Object.getPrototypeOf(async function () {}).constructor as new (
+                argName: string,
+                body: string,
+              ) => (val: ThemePreference) => Promise<void>;
+              const fn = new AsyncFn("appTheme", arg.script);
+              await fn(arg.appTheme);
+            },
+            { script: opts.applyAppThemeScript, appTheme: scenario.appTheme },
+          );
+        } else if (!scenario.setupScript && !scenario.clicksHandleTheme && scenario.appTheme !== "system") {
+          await evalTarget.evaluate((targetTheme: ThemeMode) => {
+            document.documentElement.setAttribute("data-theme", targetTheme);
+            document.documentElement.style.colorScheme = targetTheme;
+          }, scenario.appTheme);
+        }
+
+        if (scenario.setupScript) {
+          await evalTarget.evaluate(async (script: string) => {
+            const AsyncFn = Object.getPrototypeOf(async function () {}).constructor as new (
+              body: string,
+            ) => () => Promise<void>;
+            const fn = new AsyncFn(script);
+            await fn();
+          }, scenario.setupScript);
+        }
+
+        if (scenario.clicks && scenario.clicks.length > 0) {
+          const clickErrors = await evalTarget.evaluate(
+            async (arg: { clicks: readonly string[]; scenarioName: string }) => {
+              const smoke = (
+                globalThis as unknown as {
+                  __kitSmoke: {
+                    queryAllDeep: (r: Node, s: string) => Element[];
+                    isElementVisible: (e: Element) => boolean;
+                    waitFrames: () => Promise<void>;
+                  };
+                }
+              ).__kitSmoke;
+              const errs: ContrastViolation[] = [];
+              for (const selector of arg.clicks) {
+                const target = smoke
+                  .queryAllDeep(document, selector)
+                  .find((el) => smoke.isElementVisible(el)) as HTMLElement | undefined;
+                if (!target) {
+                  errs.push({
+                    scenario: arg.scenarioName,
+                    kind: "setup",
+                    element: selector,
+                    message: `[${arg.scenarioName}] Click target "${selector}" was not found or not visible.`,
+                  });
+                  break;
+                }
+                target.click();
+                await smoke.waitFrames();
+              }
+              return errs;
+            },
+            { clicks: scenario.clicks, scenarioName: scenario.name },
+          );
+          violations.push(...clickErrors);
+        }
+
+        // Push a late runtime `ui/notifications/host-context-changed` notification from the host
+        // to prove explicit Light/Dark overrides stay immune to subsequent host updates.
+        if (useMockHost && scenario.appTheme !== "system") {
+          await page.evaluate(
+            (notif: Record<string, unknown>) => {
+              const sender = (
+                globalThis as unknown as {
+                  __kitSmokeSendNotification?: (n: Record<string, unknown>) => void;
+                }
+              ).__kitSmokeSendNotification;
+              sender?.(notif);
+            },
+            {
+              jsonrpc: "2.0",
+              method: "ui/notifications/host-context-changed",
+              params: {
+                theme: scenario.hostTheme,
+                styles: {
+                  variables: hostVars,
+                  css: { fonts: hostFontsCss },
+                },
+              },
+            },
+          );
+          await new Promise((r) => setTimeout(r, 40));
+        }
+
+        await evalTarget.evaluate(async () => {
+          const smoke = (
+            globalThis as unknown as {
+              __kitSmoke: { settleTransitions: () => Promise<void> };
+            }
+          ).__kitSmoke;
+          await smoke.settleTransitions();
+        });
+
+        const auditOut = await evalTarget.evaluate(
+          (cfg: {
+            scenario: string;
+            hostTheme: ThemeMode;
+            appTheme: ThemePreference;
+            scopeSelector?: string;
+            expectOpenDialog?: boolean;
+            minTextRatio?: number;
+            minLargeTextRatio?: number;
+            minNonTextRatio?: number;
+            checkNonText?: boolean;
+            assertNoHostColorBleed?: boolean;
+          }) => {
+            const smoke = (
+              globalThis as unknown as {
+                __kitSmoke: {
+                  auditContrastDeep: (c: typeof cfg) => {
+                    checkedElements: number;
+                    openDialogs: number;
+                    violations: ContrastViolation[];
+                  };
+                  unhandledRejections: string[];
+                };
+              }
+            ).__kitSmoke;
+            const res = smoke.auditContrastDeep(cfg);
+            return {
+              ...res,
+              unhandledRejections: smoke.unhandledRejections.slice(),
+            };
+          },
+          {
+            scenario: scenario.name,
+            hostTheme: scenario.hostTheme,
+            appTheme: scenario.appTheme,
+            scopeSelector: scenario.scopeSelector,
+            expectOpenDialog: scenario.expectOpenDialog,
+            minTextRatio: opts.minTextRatio,
+            minLargeTextRatio: opts.minLargeTextRatio,
+            minNonTextRatio: opts.minNonTextRatio,
+            checkNonText: opts.checkNonText,
+            assertNoHostColorBleed: opts.assertNoHostColorBleed,
+          },
+        );
+
+        checkedElements += auditOut.checkedElements;
+        violations.push(...auditOut.violations);
+        if (
+          auditOut.checkedElements === 0 &&
+          !auditOut.violations.some((v) => v.kind === "setup")
+        ) {
+          violations.push({
+            scenario: scenario.name,
+            kind: "setup",
+            element: "document",
+            message: `[${scenario.name}] Contrast audit inspected 0 visible elements (blank or unrendered view).`,
+          });
+        }
+        for (const err of [...runtimeErrors, ...auditOut.unhandledRejections]) {
+          violations.push({
+            scenario: scenario.name,
+            kind: "runtime",
+            element: "window",
+            message: `[${scenario.name}] Runtime error: ${err}`,
+          });
+        }
+
+        if (screenshotsDir) {
+          const shotPath = resolve(
+            screenshotsDir,
+            `${prefix}-${sanitizeSegment(scenario.name)}.png`,
+          );
+          await page.screenshot({ path: shotPath, fullPage: false });
+          screenshots.push(shotPath);
+        }
+      } finally {
+        await page.close();
+      }
+    }
+  } finally {
+    await browser.close();
+    if (mockHostServer) {
+      await mockHostServer.close();
+    }
+  }
+
+  return {
+    ok: violations.length === 0,
+    htmlPath: resolvedPath,
+    executablePath,
+    scenariosRun,
+    checkedElements,
+    violations,
+    screenshots,
+  };
 }

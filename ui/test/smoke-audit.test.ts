@@ -19,6 +19,10 @@ import { join } from "node:path";
 import { describe, it } from "node:test";
 import {
   auditHtmlBundle,
+  compositeRgba,
+  computeContrastRatio,
+  parseCssColor,
+  runContrastAudit,
   runHeadlessSmoke,
   runSmokeChecks,
 } from "../dist/smoke.js";
@@ -219,5 +223,46 @@ describe("smoke-audit (zero-browser unit tests)", () => {
     assert.equal(parsed.prefix, "cli");
     assert.equal(parsed.requireBrowser, true);
     assert.equal(parsed.json, true);
+  });
+
+  it("parses RGBA/CSS4 colors, composites translucency accurately, and fails closed by default in runContrastAudit", async () => {
+    const darkBg = parseCssColor("#16181f");
+    const lightFg = parseCssColor("#eaeff7");
+    assert.ok(computeContrastRatio(lightFg, darkBg) > 15, "Expected high contrast for #eaeff7 on #16181f");
+
+    const purpleBg = parseCssColor("#4c3563");
+    const darkText = parseCssColor("#111111");
+    assert.equal(Number(computeContrastRatio(darkText, purpleBg).toFixed(2)), 1.8);
+
+    // Translucent RGBA foreground composited over dark background drops below 4.5:1
+    const translucentText = parseCssColor("rgba(234, 239, 247, 0.35)");
+    const blended = compositeRgba(translucentText, darkBg);
+    assert.ok(Math.round(blended.r) > 90 && Math.round(blended.r) < 105);
+    assert.ok(
+      computeContrastRatio(translucentText, darkBg) < 4.5,
+      `Expected translucent text ratio < 4.5, got ${computeContrastRatio(translucentText, darkBg)}`,
+    );
+
+    // CSS Color 4 slash alpha + percentage + color(srgb ...)
+    const slashRgba = parseCssColor("rgb(255 255 255 / 50%)");
+    assert.equal(slashRgba.r, 255);
+    assert.equal(slashRgba.a, 0.5);
+    const srgb = parseCssColor("color(srgb 1 0.5 0 / 0.25)");
+    assert.equal(srgb.r, 255);
+    assert.equal(Math.round(srgb.g), 128);
+    assert.equal(srgb.a, 0.25);
+
+    // Fail-closed by default: runContrastAudit throws when executablePath is null even without requireBrowser: true
+    const tmpDir = await mkdtemp(join(tmpdir(), "mcp-app-kit-contrast-failclosed-"));
+    try {
+      const htmlPath = join(tmpDir, "app.html");
+      await writeFile(htmlPath, buildHealthyCleanHtml(), "utf8");
+      await assert.rejects(
+        () => runContrastAudit({ htmlPath, executablePath: null }),
+        /Fail-closed contrast audit gate failed/i,
+      );
+    } finally {
+      await rm(tmpDir, { recursive: true, force: true });
+    }
   });
 });

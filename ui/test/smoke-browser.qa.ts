@@ -20,6 +20,9 @@ import { join, resolve } from "node:path";
 import { describe, it } from "node:test";
 import {
   detectChromiumExecutable,
+  HOST_DARK_VARIABLES,
+  HOST_LIGHT_VARIABLES,
+  runContrastAudit,
   runSmokeChecks,
 } from "../dist/smoke.js";
 import { runSmokeCli } from "../dist/smoke-cli.js";
@@ -586,6 +589,239 @@ describe("smoke-browser (opt-in local real-Chromium QA)", () => {
       });
 
       assert.equal(report.ok, true, JSON.stringify(report.browser.details, null, 2));
+    } finally {
+      await rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("runContrastAudit passes opposite-theme host isolation (Dark in Light host, Light in Dark host) and open dialogs using shipped theme.js", async () => {
+    const distDir = resolve(import.meta.dirname, "..", "dist");
+    const tokensCss = await readFile(join(distDir, "tokens.css"), "utf8");
+    const primitivesCss = await readFile(join(distDir, "primitives.css"), "utf8");
+    const themeJs = await readFile(join(distDir, "theme.js"), "utf8");
+    // Strip ESM export keywords for inline browser script execution.
+    const inlineThemeJs = themeJs.replace(/^export\s+/gm, "");
+
+    const isolatedHtml = `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="color-scheme" content="light dark" />
+  <title>Opposite-Theme Isolated App</title>
+  <style>${tokensCss}\n${primitivesCss}
+    .custom-badge {
+      display: inline-flex;
+      align-items: center;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: var(--ui-info-bg);
+      color: var(--ui-info-fg);
+      border: 1px solid var(--ui-info-border);
+      font-size: 12px;
+      font-weight: 600;
+    }
+  </style>
+</head>
+<body>
+  <div class="kit-app">
+    <header class="kit-zone-header">
+      <div class="kit-zone-header-title">Isolated App</div>
+      <div class="kit-zone-header-actions">
+        <span class="custom-badge">Live Sync</span>
+        <button type="button" class="kit-btn" id="open-settings-btn">Settings</button>
+      </div>
+    </header>
+    <main class="kit-zone-stage">
+      <section class="kit-settings-card">
+        <h2 class="kit-settings-card-title">Workspace Overview</h2>
+        <p class="kit-settings-card-detail">Readable secondary description across System, Light, and Dark modes.</p>
+        <button type="button" class="kit-btn kit-btn-primary">Run Action</button>
+      </section>
+      <dialog id="settings-dialog" class="kit-settings-dialog" closedby="any" aria-label="Settings">
+        <div class="kit-settings-shell">
+          <div class="kit-settings-header">
+            <h2 class="kit-settings-title">Settings</h2>
+          </div>
+          <div class="kit-settings-body">
+            <p class="kit-settings-card-detail">Explicit Light and Dark overrides ignore opposite-theme host colors.</p>
+            <button type="button" class="kit-btn kit-btn-primary" id="close-settings-btn">Done</button>
+          </div>
+        </div>
+      </dialog>
+    </main>
+  </div>
+  <script>
+    ${inlineThemeJs}
+    (() => {
+      const listeners = new Set();
+      let lastCtx;
+      const miniApp = {
+        addEventListener(_event, fn) { listeners.add(fn); },
+        removeEventListener(_event, fn) { listeners.delete(fn); },
+        getHostContext() { return lastCtx; },
+        connect() {
+          return new Promise((resolveConn) => {
+            window.addEventListener("message", (ev) => {
+              const msg = ev.data;
+              if (!msg || typeof msg !== "object") return;
+              if (msg.id === 1 && msg.result && msg.result.hostContext) {
+                lastCtx = msg.result.hostContext;
+                resolveConn();
+              } else if (msg.method === "ui/notifications/host-context-changed" && msg.params) {
+                lastCtx = msg.params;
+                for (const fn of listeners) fn(msg.params);
+              }
+            });
+            window.parent.postMessage({ jsonrpc: "2.0", id: 1, method: "ui/initialize", params: { protocolVersion: "2025-11-21" } }, "*");
+          });
+        },
+      };
+      const ready = connectAndBindTheme(miniApp).then((handle) => {
+        window.__themeHandle = handle;
+      });
+      window.__setTheme = async (pref) => {
+        await ready;
+        window.__themeHandle.setPreference(pref);
+      };
+      const dlg = document.getElementById("settings-dialog");
+      document.getElementById("open-settings-btn").addEventListener("click", () => {
+        if (!dlg.open) dlg.showModal();
+      });
+      document.getElementById("close-settings-btn").addEventListener("click", () => {
+        if (dlg.open) dlg.close();
+      });
+    })();
+  </script>
+</body>
+</html>`;
+
+    const tmpDir = await mkdtemp(join(tmpdir(), "mcp-app-kit-contrast-isolated-"));
+    try {
+      const htmlPath = join(tmpDir, "isolated.html");
+      await writeFile(htmlPath, isolatedHtml, "utf8");
+
+      const report = await runContrastAudit({
+        htmlPath,
+        dialogTriggers: ["#open-settings-btn"],
+        applyAppThemeScript: "await window.__setTheme(appTheme);",
+      });
+
+      assert.equal(report.ok, true, JSON.stringify(report.violations, null, 2));
+      assert.deepEqual(report.scenariosRun, [
+        "system-light",
+        "system-dark",
+        "dark-in-light-host",
+        "light-in-dark-host",
+        "dark-in-light-host-dialog-1",
+        "light-in-dark-host-dialog-1",
+      ]);
+      assert.ok(report.checkedElements >= 24, `Expected >= 24 checked elements across 6 scenarios, got ${report.checkedElements}`);
+    } finally {
+      await rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("runContrastAudit catches opposite-theme host color bleed, translucent RGBA/opacity badges, and low-contrast open dialogs", async () => {
+    const distDir = resolve(import.meta.dirname, "..", "dist");
+    const tokensCss = await readFile(join(distDir, "tokens.css"), "utf8");
+    const primitivesCss = await readFile(join(distDir, "primitives.css"), "utf8");
+
+    const leakyHtml = `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="color-scheme" content="light dark" />
+  <title>Broken Contrast App</title>
+  <style>${tokensCss}\n${primitivesCss}
+    .rgba-badge {
+      display: inline-block;
+      padding: 4px 10px;
+      background: #1e212b;
+      color: rgba(234, 239, 247, 0.35);
+      font-size: 12px;
+    }
+    .dim-note {
+      opacity: 0.4;
+      color: #eaeff7;
+      background: transparent;
+      font-size: 13px;
+    }
+    #bad-modal-text {
+      color: #5b6172;
+      background: #2e3342;
+      font-size: 13px;
+    }
+  </style>
+</head>
+<body>
+  <div class="kit-app">
+    <main class="kit-zone-stage">
+      <section class="kit-settings-card">
+        <span class="rgba-badge" id="leaky-badge">Muted RGBA Badge</span>
+        <p class="dim-note" id="dim-opacity-text">Dimmed opacity text</p>
+        <button type="button" class="kit-btn" id="open-bad-dialog">Open Dialog</button>
+      </section>
+      <dialog id="bad-dialog" class="kit-settings-dialog" aria-label="Broken Dialog">
+        <div class="kit-settings-shell">
+          <div class="kit-settings-body">
+            <p id="bad-modal-text">Low contrast modal copy</p>
+          </div>
+        </div>
+      </dialog>
+    </main>
+  </div>
+  <script>
+    document.getElementById("open-bad-dialog").addEventListener("click", () => {
+      const dlg = document.getElementById("bad-dialog");
+      if (!dlg.open) dlg.showModal();
+    });
+  </script>
+</body>
+</html>`;
+
+    const tmpDir = await mkdtemp(join(tmpdir(), "mcp-app-kit-contrast-broken-"));
+    try {
+      const htmlPath = join(tmpDir, "broken.html");
+      await writeFile(htmlPath, leakyHtml, "utf8");
+
+      const report = await runContrastAudit({
+        htmlPath,
+        mockHost: false,
+        scenarios: [
+          {
+            name: "dark-in-light-host-bleed",
+            hostTheme: "light",
+            appTheme: "dark",
+            hostVariables: HOST_LIGHT_VARIABLES,
+            clicks: ["#open-bad-dialog"],
+            expectOpenDialog: true,
+          },
+          {
+            name: "light-in-dark-host-bleed",
+            hostTheme: "dark",
+            appTheme: "light",
+            hostVariables: HOST_DARK_VARIABLES,
+          },
+        ],
+      });
+
+      assert.equal(report.ok, false);
+      assert.ok(
+        report.violations.some((v) => v.kind === "theme-bleed" && v.message.includes("--color-background-primary")),
+        `Expected host --color-background-primary theme-bleed violation, got:\n${JSON.stringify(report.violations, null, 2)}`,
+      );
+      assert.ok(
+        report.violations.some((v) => v.kind === "text" && v.element.includes("#leaky-badge")),
+        `Expected RGBA badge contrast violation, got:\n${JSON.stringify(report.violations, null, 2)}`,
+      );
+      assert.ok(
+        report.violations.some((v) => v.kind === "text" && v.element.includes("#dim-opacity-text")),
+        `Expected CSS opacity contrast violation, got:\n${JSON.stringify(report.violations, null, 2)}`,
+      );
+      assert.ok(
+        report.violations.some((v) => v.kind === "text" && v.element.includes("#bad-modal-text")),
+        `Expected open dialog text contrast violation, got:\n${JSON.stringify(report.violations, null, 2)}`,
+      );
     } finally {
       await rm(tmpDir, { recursive: true, force: true });
     }

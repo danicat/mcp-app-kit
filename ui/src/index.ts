@@ -15,13 +15,18 @@
 export {
   applyTheme,
   applyHostContext,
+  applyThemePreference,
+  clearHostThemeVariables,
   connectAndBindTheme,
   syncHostThemeAttribute,
   type ThemeMode,
+  type ThemePreference,
   type HostStyleVariables,
   type HostContextLike,
   type HostAppLike,
   type BindThemeOptions,
+  type ApplyThemePreferenceOptions,
+  type ThemeBindingHandle,
 } from "./theme.js";
 
 export {

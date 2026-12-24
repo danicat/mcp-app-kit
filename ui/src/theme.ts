@@ -14,6 +14,8 @@
 
 export type ThemeMode = "light" | "dark";
 
+export type ThemePreference = "system" | "light" | "dark";
+
 export type HostStyleVariables = Readonly<Record<string, string | undefined>>;
 
 export interface HostContextLike {
@@ -48,11 +50,96 @@ export interface BindThemeOptions {
   root?: HTMLElement | null;
   /** Skip calling `app.connect()` when the caller handles connection separately. */
   skipConnect?: boolean;
-  /** Optional callback invoked whenever host context updates are applied. */
+  /** Initial theme preference (`"system"` follows host tokens; `"light"`/`"dark"` isolate from host color tokens). Defaults to `"system"`. */
+  themePreference?: ThemePreference;
+  /** Optional live preference getter consulted on every host context update (takes precedence over internal state). */
+  getThemePreference?: () => ThemePreference;
+  /** Optional fallback mode used in `"system"` mode when the host provides no `theme` value. */
+  fallbackTheme?: ThemeMode;
+  /** Optional callback invoked whenever host context updates arrive. */
   onChange?: (ctx: HostContextLike) => void;
 }
 
+export interface ApplyThemePreferenceOptions {
+  /** Target element for `data-theme`, `color-scheme`, and CSS variables. Defaults to `document.documentElement`. */
+  root?: HTMLElement | null;
+  /** Most recent host context to apply when `preference === "system"`. Ignored under explicit `"light"` or `"dark"`. */
+  hostContext?: HostContextLike | null;
+  /** Optional fallback mode used in `"system"` mode when `hostContext?.theme` is absent. */
+  fallbackTheme?: ThemeMode;
+}
+
+/**
+ * Callable cleanup handle returned by `connectAndBindTheme`.
+ * Calling it detaches the `hostcontextchanged` listener (backwards-compatible with `() => void`).
+ */
+export interface ThemeBindingHandle {
+  (): void;
+  /**
+   * Switch between `"system"` (replays cached host context tokens and host CSS)
+   * and explicit `"light"` / `"dark"` (strips prior host inline `--color-*` variables and ignores host tokens).
+   */
+  setPreference(preference: ThemePreference): void;
+  /** Returns the active theme preference. */
+  getPreference(): ThemePreference;
+  /** Returns the most recently observed host context, if any. */
+  getLastHostContext(): HostContextLike | undefined;
+}
+
 const HOST_FONTS_STYLE_ATTR = "data-kit-host-fonts";
+
+/**
+ * Standard MCP host `--color-*` custom properties stripped on explicit Light/Dark overrides
+ * even on lightweight mock root elements whose `style` does not expose `length`/`item()`.
+ */
+const STANDARD_HOST_COLOR_VARIABLES: readonly string[] = [
+  "--color-background-primary",
+  "--color-background-secondary",
+  "--color-background-tertiary",
+  "--color-background-inverse",
+  "--color-background-ghost",
+  "--color-background-info",
+  "--color-background-danger",
+  "--color-background-success",
+  "--color-background-warning",
+  "--color-background-disabled",
+  "--color-text-primary",
+  "--color-text-secondary",
+  "--color-text-tertiary",
+  "--color-text-inverse",
+  "--color-text-ghost",
+  "--color-text-info",
+  "--color-text-danger",
+  "--color-text-success",
+  "--color-text-warning",
+  "--color-text-disabled",
+  "--color-border-primary",
+  "--color-border-secondary",
+  "--color-border-tertiary",
+  "--color-border-inverse",
+  "--color-border-ghost",
+  "--color-border-info",
+  "--color-border-danger",
+  "--color-border-success",
+  "--color-border-warning",
+  "--color-border-disabled",
+  "--color-ring-primary",
+  "--color-ring-secondary",
+  "--color-ring-inverse",
+  "--color-ring-info",
+  "--color-ring-danger",
+  "--color-ring-success",
+  "--color-ring-warning",
+];
+
+const STANDARD_HOST_SHADOW_VARIABLES: readonly string[] = [
+  "--shadow-hairline",
+  "--shadow-sm",
+  "--shadow-md",
+  "--shadow-lg",
+];
+
+const appliedHostVarsByRoot = new WeakMap<HTMLElement, Set<string>>();
 
 function resolveRoot(root?: HTMLElement | null): HTMLElement | null {
   if (root !== undefined) {
@@ -62,6 +149,83 @@ function resolveRoot(root?: HTMLElement | null): HTMLElement | null {
     return document.documentElement;
   }
   return null;
+}
+
+function resolveDocumentForRoot(target?: HTMLElement | null): Document | null {
+  if (target && target.ownerDocument) {
+    return target.ownerDocument;
+  }
+  if (typeof document !== "undefined") {
+    return document;
+  }
+  return null;
+}
+
+function normalizeThemePreference(value?: string | null): ThemePreference {
+  if (value === "light" || value === "dark") {
+    return value;
+  }
+  return "system";
+}
+
+function removeHostFontsStyle(target?: HTMLElement | null): void {
+  const doc = resolveDocumentForRoot(target);
+  if (!doc || !doc.head || typeof doc.head.querySelector !== "function") {
+    return;
+  }
+  const existing = doc.head.querySelector(`style[${HOST_FONTS_STYLE_ATTR}]`);
+  if (existing && typeof existing.remove === "function") {
+    existing.remove();
+  } else if (existing && existing.parentNode) {
+    existing.parentNode.removeChild(existing);
+  }
+}
+
+/**
+ * Strips all previously applied host inline CSS custom properties, any inline `--color-*`
+ * properties on `root.style`, and any host font `<style>` tag injected by `applyHostContext`.
+ */
+export function clearHostThemeVariables(root?: HTMLElement | null): void {
+  const target = resolveRoot(root);
+  if (!target) {
+    return;
+  }
+
+  const tracked = appliedHostVarsByRoot.get(target);
+  if (tracked) {
+    for (const key of tracked) {
+      target.style.removeProperty(key);
+    }
+    tracked.clear();
+  }
+
+  // Scan live CSSStyleDeclaration for any externally injected `--color-*` or `--shadow-*` inline properties.
+  const styleObj = target.style as CSSStyleDeclaration & {
+    length?: number;
+    item?: (index: number) => string;
+  };
+  if (typeof styleObj.length === "number" && typeof styleObj.item === "function") {
+    const propsToRemove: string[] = [];
+    for (let i = 0; i < styleObj.length; i++) {
+      const prop = styleObj.item(i);
+      if (prop && (prop.startsWith("--color-") || prop.startsWith("--shadow-"))) {
+        propsToRemove.push(prop);
+      }
+    }
+    for (const prop of propsToRemove) {
+      target.style.removeProperty(prop);
+    }
+  }
+  // Always strip known standard host color & shadow variables as well (covers JSDOM/mock styles
+  // whose length/item() implementation does not enumerate `--*` custom properties).
+  for (const prop of STANDARD_HOST_COLOR_VARIABLES) {
+    target.style.removeProperty(prop);
+  }
+  for (const prop of STANDARD_HOST_SHADOW_VARIABLES) {
+    target.style.removeProperty(prop);
+  }
+
+  removeHostFontsStyle(target);
 }
 
 /**
@@ -113,7 +277,11 @@ export function syncHostThemeAttribute(
 
 /**
  * Apply explicit Light or Dark theme mode (`data-theme` + `color-scheme`) and
- * host-provided CSS custom properties to the target root element.
+ * optional host-provided CSS custom properties to the target root element.
+ *
+ * When `variables` is omitted (`undefined`), this acts as an explicit Light/Dark override:
+ * all prior host inline `--color-*` (and tracked host) variables and host font CSS are stripped
+ * from the root element so opposite-theme host tokens cannot bleed into the UI.
  */
 export function applyTheme(
   theme?: ThemeMode,
@@ -125,20 +293,34 @@ export function applyTheme(
     return;
   }
 
+  const isExplicitOverride =
+    (variables === undefined || Object.keys(variables).length === 0) &&
+    (theme === "light" || theme === "dark");
+  if (isExplicitOverride) {
+    clearHostThemeVariables(target);
+  }
+
   if (theme === "light" || theme === "dark") {
     target.setAttribute("data-theme", theme);
     target.style.colorScheme = theme;
   }
 
   if (variables) {
+    let tracked = appliedHostVarsByRoot.get(target);
+    if (!tracked) {
+      tracked = new Set<string>();
+      appliedHostVarsByRoot.set(target, tracked);
+    }
     for (const [key, value] of Object.entries(variables)) {
       if (!key.startsWith("--")) {
         continue;
       }
       if (typeof value === "string" && value.length > 0) {
         target.style.setProperty(key, value);
+        tracked.add(key);
       } else if (value === "") {
         target.style.removeProperty(key);
+        tracked.delete(key);
       }
     }
   }
@@ -147,57 +329,186 @@ export function applyTheme(
 /**
  * Apply host fonts CSS into a single deduplicated `<style>` tag if provided.
  */
-function applyHostFontsIfPresent(fontCss?: string): void {
-  if (!fontCss || typeof document === "undefined" || !document.head) {
+function applyHostFontsIfPresent(fontCss?: string, target?: HTMLElement | null): void {
+  const doc = resolveDocumentForRoot(target);
+  if (!doc || !doc.head) {
     return;
   }
-  const existing = document.head.querySelector(`style[${HOST_FONTS_STYLE_ATTR}]`);
+  if (!fontCss) {
+    removeHostFontsStyle(target);
+    return;
+  }
+  const existing = doc.head.querySelector(`style[${HOST_FONTS_STYLE_ATTR}]`);
   if (existing) {
     if (existing.textContent !== fontCss) {
       existing.textContent = fontCss;
     }
     return;
   }
-  const style = document.createElement("style");
+  const style = doc.createElement("style");
   style.setAttribute(HOST_FONTS_STYLE_ATTR, "true");
   style.textContent = fontCss;
-  document.head.appendChild(style);
+  doc.head.appendChild(style);
 }
 
 /**
  * Apply theme, style variables, and optional font CSS from an MCP host context object.
+ *
+ * When `preference` is `"light"` or `"dark"`, incoming host color tokens and host CSS are
+ * ignored and any previously applied host inline `--color-*` variables are stripped from `:root`.
+ * Host theme variables and CSS are applied strictly when `preference === "system"`.
  */
 export function applyHostContext(
   ctx?: HostContextLike | null,
   root?: HTMLElement | null,
+  preference: ThemePreference = "system",
 ): void {
+  const target = resolveRoot(root);
+  if (!target) {
+    return;
+  }
+
+  const pref = normalizeThemePreference(preference);
+  if (pref === "light" || pref === "dark") {
+    clearHostThemeVariables(target);
+    target.setAttribute("data-theme", pref);
+    target.style.colorScheme = pref;
+    return;
+  }
+
   if (!ctx) {
     return;
   }
-  applyTheme(ctx.theme, ctx.styles?.variables, root);
-  applyHostFontsIfPresent(ctx.styles?.css?.fonts);
+
+  // Partial host context deltas (e.g., containerDimensions / displayMode on resize)
+  // that omit both theme and styles must not wipe out already-applied host tokens.
+  if (ctx.theme === undefined && ctx.styles === undefined) {
+    return;
+  }
+
+  // Clear previously tracked host vars so removed tokens do not linger across updates.
+  clearHostThemeVariables(target);
+  applyTheme(ctx.theme, ctx.styles?.variables ?? {}, target);
+  applyHostFontsIfPresent(ctx.styles?.css?.fonts, target);
+}
+
+/**
+ * Apply a user theme preference (`"system"` | `"light"` | `"dark"`).
+ * - `"light"` / `"dark"`: strips all prior host inline `--color-*` variables and host CSS,
+ *   sets explicit `data-theme` and `color-scheme`, and ignores `hostContext`.
+ * - `"system"`: applies `hostContext` when provided, or falls back to `fallbackTheme` / OS media query.
+ */
+export function applyThemePreference(
+  preference: ThemePreference,
+  opts: ApplyThemePreferenceOptions = {},
+): void {
+  const target = resolveRoot(opts.root);
+  if (!target) {
+    return;
+  }
+
+  const pref = normalizeThemePreference(preference);
+  if (pref === "light" || pref === "dark") {
+    clearHostThemeVariables(target);
+    target.setAttribute("data-theme", pref);
+    target.style.colorScheme = pref;
+    return;
+  }
+
+  if (opts.hostContext) {
+    applyHostContext(opts.hostContext, target, "system");
+    if (opts.hostContext.theme !== "light" && opts.hostContext.theme !== "dark") {
+      if (opts.fallbackTheme === "light" || opts.fallbackTheme === "dark") {
+        target.setAttribute("data-theme", opts.fallbackTheme);
+        target.style.colorScheme = opts.fallbackTheme;
+      } else {
+        target.removeAttribute("data-theme");
+        target.style.colorScheme = "light dark";
+      }
+    }
+    return;
+  }
+
+  clearHostThemeVariables(target);
+  if (opts.fallbackTheme === "light" || opts.fallbackTheme === "dark") {
+    target.setAttribute("data-theme", opts.fallbackTheme);
+    target.style.colorScheme = opts.fallbackTheme;
+  } else {
+    target.removeAttribute("data-theme");
+    target.style.colorScheme = "light dark";
+  }
 }
 
 /**
  * Register a `hostcontextchanged` listener, optionally connect the MCP App,
- * apply the initial host context immediately, and return a cleanup function.
+ * apply the initial host context (or active explicit Light/Dark override),
+ * and return a callable `ThemeBindingHandle` (backwards-compatible with `() => void`).
  */
 export async function connectAndBindTheme<
   TContext extends HostContextLike = HostContextLike,
 >(
   app: HostAppLike<TContext>,
   opts: BindThemeOptions = {},
-): Promise<() => void> {
+): Promise<ThemeBindingHandle> {
+  let internalPreference: ThemePreference = normalizeThemePreference(opts.themePreference);
+  let externalGetterActive = typeof opts.getThemePreference === "function";
+  let lastHostContext: TContext | undefined;
+
+  const getActivePreference = (): ThemePreference => {
+    if (externalGetterActive && typeof opts.getThemePreference === "function") {
+      return normalizeThemePreference(opts.getThemePreference());
+    }
+    return internalPreference;
+  };
+
+  const applyCurrent = (): void => {
+    applyThemePreference(getActivePreference(), {
+      root: opts.root,
+      hostContext: lastHostContext,
+      fallbackTheme: opts.fallbackTheme,
+    });
+  };
+
+  const mergeHostContext = (
+    prev: TContext | undefined,
+    incoming: TContext,
+  ): TContext => {
+    if (!prev) {
+      return incoming;
+    }
+    const nextTheme = incoming.theme ?? prev.theme;
+    const themeFlipped =
+      incoming.theme !== undefined &&
+      prev.theme !== undefined &&
+      incoming.theme !== prev.theme;
+    const nextStyles =
+      incoming.styles !== undefined
+        ? incoming.styles
+        : themeFlipped
+          ? undefined
+          : prev.styles;
+    return {
+      ...prev,
+      ...incoming,
+      theme: nextTheme,
+      styles: nextStyles,
+    };
+  };
+
   const handleContextChange = (ctx: TContext): void => {
-    applyHostContext(ctx, opts.root);
+    const isThemeOrStyleDelta = ctx.theme !== undefined || ctx.styles !== undefined;
+    lastHostContext = mergeHostContext(lastHostContext, ctx);
+    if (isThemeOrStyleDelta || getActivePreference() !== "system") {
+      applyCurrent();
+    }
     opts.onChange?.(ctx);
   };
 
-  let cleanup: () => void;
+  let detach: () => void;
 
   if (typeof app.addEventListener === "function") {
     app.addEventListener("hostcontextchanged", handleContextChange);
-    cleanup = () => {
+    detach = () => {
       app.removeEventListener?.("hostcontextchanged", handleContextChange);
     };
   } else {
@@ -207,11 +518,16 @@ export async function connectAndBindTheme<
       handleContextChange(ctx);
     };
     app.onhostcontextchanged = chainedHandler;
-    cleanup = () => {
+    detach = () => {
       if (app.onhostcontextchanged === chainedHandler) {
         app.onhostcontextchanged = previousHandler;
       }
     };
+  }
+
+  // Enforce an explicit initial override right away before async connect resolves.
+  if (getActivePreference() !== "system") {
+    applyCurrent();
   }
 
   if (!opts.skipConnect && typeof app.connect === "function") {
@@ -221,7 +537,25 @@ export async function connectAndBindTheme<
   const initial = app.getHostContext?.();
   if (initial) {
     handleContextChange(initial);
+  } else if (getActivePreference() === "system" && opts.fallbackTheme) {
+    applyCurrent();
   }
 
-  return cleanup;
+  const handle = (() => {
+    detach();
+  }) as ThemeBindingHandle;
+
+  handle.setPreference = (preference: ThemePreference): void => {
+    externalGetterActive = false;
+    internalPreference = normalizeThemePreference(preference);
+    applyThemePreference(internalPreference, {
+      root: opts.root,
+      hostContext: lastHostContext,
+      fallbackTheme: opts.fallbackTheme,
+    });
+  };
+  handle.getPreference = (): ThemePreference => getActivePreference();
+  handle.getLastHostContext = (): HostContextLike | undefined => lastHostContext;
+
+  return handle;
 }
