@@ -24,6 +24,7 @@ import { fileURLToPath } from 'node:url';
 
 import {
   buildForwardedArgs,
+  fetchOrThrow,
   formatAssetName,
   parseChecksums,
   parseGitHubRepo,
@@ -34,6 +35,7 @@ import {
   resolvePlatformArch,
   sanitizeEnvPath,
   sha256File,
+  validateReleaseUrl,
 } from './launch.mjs';
 
 const LAUNCHER_SOURCE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), 'launch.mjs');
@@ -430,6 +432,193 @@ describe('launch.mjs unit helpers', () => {
       () => resolveCompanionsForOs([{ name: 'string-os', os: 'darwin' }], 'darwin'),
       /expected a non-empty array of OS names/i,
     );
+  });
+
+  it('enforces https:// on release URLs while allowing only exact local loopback http:// hosts', () => {
+    assert.equal(
+      validateReleaseUrl('https://github.com/danicat/mcp-app-kit/releases/download/v0.3.5').protocol,
+      'https:',
+    );
+    assert.equal(validateReleaseUrl('http://127.0.0.1:8080/v1').hostname, '127.0.0.1');
+    assert.equal(validateReleaseUrl('http://localhost:3000/v1').hostname, 'localhost');
+    assert.equal(validateReleaseUrl('http://[::1]:9000/v1').hostname, '[::1]');
+
+    for (const badUrl of [
+      'http://downloads.example.com/v1',
+      'http://192.168.1.50:8080/v1',
+      'http://127.0.0.1.evil.example/v1',
+      'http://localhost.evil.example/v1',
+      'http://0.0.0.0:8080/v1',
+    ]) {
+      assert.throws(
+        () => validateReleaseUrl(badUrl, 'MCP_APP_KIT_RELEASE_BASE_URL'),
+        /Insecure MCP_APP_KIT_RELEASE_BASE_URL.*require https:\/\//i,
+        `Expected remote HTTP URL "${badUrl}" to be rejected`,
+      );
+    }
+
+    assert.throws(
+      () => validateReleaseUrl('file:///etc/passwd', 'MCP_APP_KIT_RELEASE_BASE_URL'),
+      /Unsupported protocol "file:"/i,
+    );
+    assert.throws(
+      () => validateReleaseUrl('ftp://downloads.example.com/bin', 'MCP_APP_KIT_RELEASE_BASE_URL'),
+      /Unsupported protocol "ftp:"/i,
+    );
+    assert.throws(
+      () => validateReleaseUrl('not-a-valid-url', 'MCP_APP_KIT_RELEASE_BASE_URL'),
+      /Invalid MCP_APP_KIT_RELEASE_BASE_URL/i,
+    );
+
+    // Query strings & fragments rejected for base URLs, allowed for redirect targets (e.g. signed CDN URLs)
+    assert.throws(
+      () => validateReleaseUrl('https://github.com/org/repo/releases/download/v1?foo=bar', 'MCP_APP_KIT_RELEASE_BASE_URL', { allowQueryAndHash: false }),
+      /must not include a query string or fragment/i,
+    );
+    assert.throws(
+      () => validateReleaseUrl('https://github.com/org/repo/releases/download/v1#frag', 'MCP_APP_KIT_RELEASE_BASE_URL', { allowQueryAndHash: false }),
+      /must not include a query string or fragment/i,
+    );
+    assert.equal(
+      validateReleaseUrl('https://objects.githubusercontent.com/asset?sig=abc123', 'redirect target URL').search,
+      '?sig=abc123',
+    );
+
+    // Embedded credentials rejected without echoing secrets
+    for (const credUrl of [
+      'https://alice:top-secret-token@github.com/org/repo',
+      'http://alice:top-secret-token@127.0.0.1:8080/v1',
+    ]) {
+      assert.throws(
+        () => validateReleaseUrl(credUrl, 'MCP_APP_KIT_RELEASE_BASE_URL'),
+        (err) => {
+          assert.match(err.message, /embedded URL credentials are not allowed/i);
+          assert.doesNotMatch(err.message, /top-secret-token/);
+          assert.doesNotMatch(err.message, /alice/);
+          return true;
+        },
+      );
+    }
+  });
+
+  it('fetchOrThrow follows valid https:// redirects manually and rejects downgrades, remote http targets, missing Location, and hop loops', async () => {
+    const makeResponse = (status, { location = null, body = 'ok', statusText = 'OK' } = {}) => ({
+      status,
+      ok: status >= 200 && status < 300,
+      statusText,
+      headers: {
+        get: (name) => (name.toLowerCase() === 'location' ? location : null),
+      },
+      body: {
+        cancel: () => Promise.resolve(),
+      },
+      text: async () => body,
+    });
+
+    // 1. Valid HTTPS -> HTTPS redirect (absolute signed query + relative) succeeds and always passes redirect: 'manual'
+    const seenHttps = [];
+    const okRes = await fetchOrThrow('https://github.com/org/repo/releases/download/v1.0.0/checksums.txt', {
+      fetchImpl: async (url, init) => {
+        assert.equal(init.redirect, 'manual');
+        seenHttps.push(url);
+        if (seenHttps.length === 1) {
+          return makeResponse(302, { location: 'https://objects.githubusercontent.com/step1?sig=valid' });
+        }
+        if (seenHttps.length === 2) {
+          return makeResponse(307, { location: '/final/checksums.txt?token=xyz' });
+        }
+        return makeResponse(200, { body: 'verified-payload' });
+      },
+    });
+    assert.equal(await okRes.text(), 'verified-payload');
+    assert.deepEqual(seenHttps, [
+      'https://github.com/org/repo/releases/download/v1.0.0/checksums.txt',
+      'https://objects.githubusercontent.com/step1?sig=valid',
+      'https://objects.githubusercontent.com/final/checksums.txt?token=xyz',
+    ]);
+
+    // 2. HTTPS -> HTTP redirect downgrade (remote) is rejected before fetching the HTTP target
+    const seenDowngrade = [];
+    await assert.rejects(
+      () =>
+        fetchOrThrow('https://github.com/org/repo/releases/download/v1.0.0/bin', {
+          fetchImpl: async (url) => {
+            seenDowngrade.push(url);
+            return makeResponse(302, { location: 'http://cdn.example.com/bin' });
+          },
+        }),
+      /Refused insecure redirect downgrade.*cannot redirect to http:/i,
+    );
+    assert.deepEqual(seenDowngrade, ['https://github.com/org/repo/releases/download/v1.0.0/bin']);
+
+    // 3. HTTPS -> HTTP loopback redirect downgrade is ALSO rejected
+    await assert.rejects(
+      () =>
+        fetchOrThrow('https://github.com/org/repo/releases/download/v1.0.0/bin', {
+          fetchImpl: async () => makeResponse(301, { location: 'http://127.0.0.1:8080/bin' }),
+        }),
+      /Refused insecure redirect downgrade/i,
+    );
+
+    // 4. Loopback HTTP -> remote HTTP redirect is rejected
+    await assert.rejects(
+      () =>
+        fetchOrThrow('http://127.0.0.1:8080/checksums.txt', {
+          fetchImpl: async () => makeResponse(302, { location: 'http://evil.example.com/checksums.txt' }),
+        }),
+      /Insecure redirect target URL.*require https:\/\//i,
+    );
+
+    // 5. Missing Location header fails cleanly
+    await assert.rejects(
+      () =>
+        fetchOrThrow('https://github.com/org/repo/releases/download/v1.0.0/bin', {
+          fetchImpl: async () => makeResponse(302, { location: null }),
+        }),
+      /missing a Location header/i,
+    );
+
+    // 6. Hop limit: exact maxRedirects (2) succeeds; exceeding (3) fails fast
+    let hopCountOk = 0;
+    const exactRes = await fetchOrThrow('https://github.com/start', {
+      maxRedirects: 2,
+      fetchImpl: async () => {
+        hopCountOk += 1;
+        if (hopCountOk <= 2) {
+          return makeResponse(302, { location: `https://github.com/hop-${hopCountOk}` });
+        }
+        return makeResponse(200, { body: 'done' });
+      },
+    });
+    assert.equal(await exactRes.text(), 'done');
+
+    let hopCountLoop = 0;
+    await assert.rejects(
+      () =>
+        fetchOrThrow('https://github.com/loop', {
+          maxRedirects: 2,
+          fetchImpl: async () => {
+            hopCountLoop += 1;
+            return makeResponse(302, { location: `https://github.com/loop-${hopCountLoop}` });
+          },
+        }),
+      /exceeded maximum redirect limit \(2 hops\)/i,
+    );
+    assert.equal(hopCountLoop, 3, 'Should perform initial request + 2 hops and fail before 3rd redirect');
+
+    // 7. Invalid maxRedirects and timeoutMs fail fast with zero silent fallback
+    for (const badHops of [-1, Number.NaN, 1.5, Number.POSITIVE_INFINITY]) {
+      await assert.rejects(
+        () => fetchOrThrow('https://github.com/start', { maxRedirects: badHops, fetchImpl: async () => makeResponse(200) }),
+        /Invalid maxRedirects/i,
+      );
+    }
+    for (const badTimeout of [0, -5, Number.NaN, Number.POSITIVE_INFINITY]) {
+      await assert.rejects(
+        () => fetchOrThrow('https://github.com/start', { timeoutMs: badTimeout, fetchImpl: async () => makeResponse(200) }),
+        /Invalid timeoutMs/i,
+      );
+    }
   });
 });
 
@@ -909,6 +1098,107 @@ describe('launch.mjs integration suite', () => {
       await server.close();
       chmodTreeWritable(pluginMixed);
       chmodTreeWritable(pluginOnlyOther);
+      fs.rmSync(workDir, { recursive: true, force: true });
+    }
+  });
+
+  it('11. rejects remote http:// release base URLs, blocks remote/infinite redirects, and follows valid local loopback redirects', async () => {
+    const workDir = makeTempDir('mcp-kit-https-');
+    const pluginRoot = path.join(workDir, 'plugin');
+    const dataRemoteHttp = path.join(workDir, 'data-remote-http');
+    const dataLoopbackOk = path.join(workDir, 'data-loopback-ok');
+    const dataBadRedirect = path.join(workDir, 'data-bad-redirect');
+    const dataLoopRedirect = path.join(workDir, 'data-loop-redirect');
+
+    const assetName = formatAssetName('demo-plugin', '0.1.0', TARGET);
+    const binBytes = buildFixtureBinaryBytes('redirect-verified-v0.1.0');
+    const checksumLine = `${sha256Buffer(binBytes)}  ${assetName}\n`;
+
+    const redirectServer = http.createServer((req, res) => {
+      const reqPath = (req.url || '/').split('?')[0];
+      if (reqPath === '/ok/checksums.txt') {
+        res.writeHead(302, { Location: '/real/checksums.txt' });
+        res.end();
+        return;
+      }
+      if (reqPath === '/real/checksums.txt') {
+        res.writeHead(200, { 'Content-Type': 'text/plain' });
+        res.end(checksumLine);
+        return;
+      }
+      if (reqPath === `/ok/${assetName}`) {
+        res.writeHead(302, { Location: `/real/${assetName}` });
+        res.end();
+        return;
+      }
+      if (reqPath === `/real/${assetName}`) {
+        res.writeHead(200, { 'Content-Type': 'application/octet-stream' });
+        res.end(binBytes);
+        return;
+      }
+      if (reqPath === '/evil/checksums.txt') {
+        res.writeHead(302, { Location: 'http://downloads.example.com/checksums.txt' });
+        res.end();
+        return;
+      }
+      if (reqPath.startsWith('/loop/')) {
+        res.writeHead(302, { Location: '/loop/checksums.txt' });
+        res.end();
+        return;
+      }
+      res.writeHead(404);
+      res.end('Not found');
+    });
+
+    await new Promise((resolve) => redirectServer.listen(0, '127.0.0.1', resolve));
+    const port = redirectServer.address().port;
+    const loopbackOrigin = `http://127.0.0.1:${port}`;
+
+    try {
+      const launcherPath = createPluginFixture({ rootDir: pluginRoot });
+      chmodTreeReadOnly(pluginRoot);
+
+      // Subcase A: remote http:// base URL fails fast with actionable error
+      const resRemote = await runLauncher(launcherPath, [], {
+        PLUGIN_ROOT: pluginRoot,
+        PLUGIN_DATA: dataRemoteHttp,
+        MCP_APP_KIT_RELEASE_BASE_URL: 'http://downloads.example.com/releases/v0.1.0',
+      });
+      assert.notEqual(resRemote.code, 0, 'Remote http:// base URL must fail fast');
+      assert.match(resRemote.stderr, /Insecure MCP_APP_KIT_RELEASE_BASE_URL.*require https:\/\//i);
+      assert.equal(resRemote.stdout, '');
+
+      // Subcase B: local loopback 302 redirect succeeds end-to-end with SHA-256 verification
+      const resLoopback = await runLauncher(launcherPath, ['--ok'], {
+        PLUGIN_ROOT: pluginRoot,
+        PLUGIN_DATA: dataLoopbackOk,
+        MCP_APP_KIT_RELEASE_BASE_URL: `${loopbackOrigin}/ok`,
+      });
+      assert.equal(resLoopback.code, 0, `Loopback redirect failed: ${resLoopback.stderr}`);
+      assert.equal(JSON.parse(resLoopback.stdout).marker, 'redirect-verified-v0.1.0');
+
+      // Subcase C: loopback redirecting to remote http:// host fails fast
+      const resEvil = await runLauncher(launcherPath, [], {
+        PLUGIN_ROOT: pluginRoot,
+        PLUGIN_DATA: dataBadRedirect,
+        MCP_APP_KIT_RELEASE_BASE_URL: `${loopbackOrigin}/evil`,
+      });
+      assert.notEqual(resEvil.code, 0, 'Redirect to remote http:// host must fail fast');
+      assert.match(resEvil.stderr, /Insecure redirect target URL.*require https:\/\//i);
+      assert.equal(resEvil.stdout, '');
+
+      // Subcase D: infinite redirect loop fails fast at hop cap
+      const resLoop = await runLauncher(launcherPath, [], {
+        PLUGIN_ROOT: pluginRoot,
+        PLUGIN_DATA: dataLoopRedirect,
+        MCP_APP_KIT_RELEASE_BASE_URL: `${loopbackOrigin}/loop`,
+      });
+      assert.notEqual(resLoop.code, 0, 'Redirect loop must fail fast');
+      assert.match(resLoop.stderr, /exceeded maximum redirect limit/i);
+      assert.equal(resLoop.stdout, '');
+    } finally {
+      await new Promise((resolve) => redirectServer.close(resolve));
+      chmodTreeWritable(pluginRoot);
       fs.rmSync(workDir, { recursive: true, force: true });
     }
   });
