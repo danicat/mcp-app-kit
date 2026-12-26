@@ -21,6 +21,7 @@ import {
   auditHtmlBundle,
   compositeRgba,
   computeContrastRatio,
+  normalizeMockToolResult,
   parseCssColor,
   runContrastAudit,
   runHeadlessSmoke,
@@ -264,5 +265,55 @@ describe("smoke-audit (zero-browser unit tests)", () => {
     } finally {
       await rm(tmpDir, { recursive: true, force: true });
     }
+  });
+
+  it("normalizeMockToolResult synthesizes content without double-wrapping structuredContent or isError envelopes", () => {
+    // Handler returning { structuredContent } without content must NOT double-wrap structuredContent
+    const structuredOnly = normalizeMockToolResult({
+      structuredContent: { items: ["a", "b"], total: 2 },
+    });
+    assert.deepEqual(structuredOnly.structuredContent, { items: ["a", "b"], total: 2 });
+    assert.ok(Array.isArray(structuredOnly.content));
+    assert.equal(
+      (structuredOnly.content as Array<{ text: string }>)[0]?.text,
+      JSON.stringify({ items: ["a", "b"], total: 2 }),
+    );
+
+    // Handler returning { isError: true, structuredContent } preserves both without double-wrapping
+    const structuredError = normalizeMockToolResult({
+      isError: true,
+      structuredContent: { code: "E_AUTH", detail: "Missing token" },
+    });
+    assert.equal(structuredError.isError, true);
+    assert.deepEqual(structuredError.structuredContent, {
+      code: "E_AUTH",
+      detail: "Missing token",
+    });
+    assert.ok(Array.isArray(structuredError.content));
+
+    // Handler returning { isError: true } without structuredContent does not fabricate nested structuredContent
+    const bareError = normalizeMockToolResult({ isError: true });
+    assert.equal(bareError.isError, true);
+    assert.equal("structuredContent" in bareError, false);
+    assert.ok(Array.isArray(bareError.content));
+
+    // Handler returning full MCP result with content array passes through unchanged
+    const fullEnvelope = {
+      content: [{ type: "text", text: "ok" }],
+      structuredContent: { ok: true },
+    };
+    assert.strictEqual(normalizeMockToolResult(fullEnvelope), fullEnvelope);
+
+    // Plain domain object wraps into both content and structuredContent
+    const plain = normalizeMockToolResult({ workspace: "/repo/demo" });
+    assert.deepEqual(plain.structuredContent, { workspace: "/repo/demo" });
+    assert.deepEqual(plain.content, [
+      { type: "text", text: JSON.stringify({ workspace: "/repo/demo" }) },
+    ]);
+
+    // Top-level array serializes to content text without invalid non-object structuredContent
+    const arr = normalizeMockToolResult([1, 2]);
+    assert.equal("structuredContent" in arr, false);
+    assert.deepEqual(arr.content, [{ type: "text", text: "[1,2]" }]);
   });
 });

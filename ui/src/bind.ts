@@ -867,6 +867,7 @@ export function createWorkspaceBindControl<TWorkspace = BoundWorkspacePayload>(
 
       const anchor = doc.createElement("span");
       anchor.className = "kit-tooltip-anchor";
+      anchor.setAttribute("data-kit-tooltip", tooltipText);
 
       const isInteractive = allowRebind && canSendMessage;
       const pill = doc.createElement(isInteractive ? "button" : "span");
@@ -882,7 +883,7 @@ export function createWorkspaceBindControl<TWorkspace = BoundWorkspacePayload>(
           void startBind();
         });
       }
-      pill.setAttribute("title", tooltipText);
+      pill.setAttribute("data-kit-tooltip", tooltipText);
 
       if (state.isLinkedWorktree) {
         pill.appendChild(createBranchIcon(doc));
@@ -910,13 +911,14 @@ export function createWorkspaceBindControl<TWorkspace = BoundWorkspacePayload>(
 
       const anchor = doc.createElement("span");
       anchor.className = "kit-tooltip-anchor";
+      anchor.setAttribute("data-kit-tooltip", tooltipText);
 
       const btn = doc.createElement("button");
       btn.type = "button";
       btn.className = "kit-btn kit-bind-btn";
       btn.disabled = binding || !canSendMessage;
       btn.setAttribute("aria-label", "Bind to Workspace");
-      btn.setAttribute("title", tooltipText);
+      btn.setAttribute("data-kit-tooltip", tooltipText);
       btn.appendChild(createLinkIcon(doc));
 
       const labelSpan = doc.createElement("span");

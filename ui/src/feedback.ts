@@ -96,6 +96,17 @@ export interface ToastRegionOptions {
   mountParent?: HTMLElement | null;
   /** Accessible label for the toast region container. Defaults to `"Notifications"`. */
   ariaLabel?: string;
+  /**
+   * Extra bottom clearance in pixels (for example, to sit cleanly above a Zone 4 Agent Dock).
+   * Sets `--kit-toast-bottom-offset` on the toast host and region. When omitted, inherits
+   * `--kit-toast-bottom-offset` from CSS (defaulting to `0px`).
+   */
+  bottomOffsetPx?: number;
+  /**
+   * Maximum number of active toasts visible at once before evicting the oldest toast.
+   * Defaults to `3`. Pass `0` for unlimited.
+   */
+  maxVisible?: number;
 }
 
 export interface ToastRegionHandle {
@@ -103,12 +114,14 @@ export interface ToastRegionHandle {
   readonly element: HTMLElement;
   /** Open Shadow Root isolating toast styles, or `null` in non-Shadow-DOM mocks. */
   readonly shadowRoot: ShadowRoot | null;
-  /** Displays a new toast (or replaces an active toast with the same `id`). */
+  /** Displays a new toast (or deduplicates/replaces an active toast in place). */
   show: (toast: ToastOptions) => ToastItemHandle;
   /** Dismisses an active toast by `id`. Returns true if a toast was removed. */
   dismiss: (id: string) => boolean;
   /** Dismisses all active toasts in this region. */
   clear: () => void;
+  /** Updates the bottom dock clearance in pixels (`--kit-toast-bottom-offset`). */
+  setBottomOffset: (px: number) => void;
   /** Returns the number of active toasts in this region. */
   count: () => number;
   /** Clears all timers/toasts, detaches theme sync, and unmounts the host. */
@@ -124,7 +137,11 @@ interface UnrefableTimer {
   unref?: () => void;
 }
 
-const activeTooltipDismissers = new Set<{ doc: Document; dismiss: () => void }>();
+const activeTooltipDismissers = new Set<{
+  doc: Document;
+  managedEl: HTMLElement | null;
+  dismiss: () => void;
+}>();
 const defaultToastRegions = new WeakMap<Document, ToastRegionHandle>();
 let toastIdCounter = 0;
 
@@ -587,8 +604,12 @@ export function initKitTooltips(
     }
   };
 
-  const registryEntry = { doc, dismiss };
+  const managedEl = (
+    rootTarget === doc ? doc.documentElement : (rootTarget as HTMLElement)
+  ) as HTMLElement | null;
+  const registryEntry = { doc, managedEl, dismiss };
   activeTooltipDismissers.add(registryEntry);
+  managedEl?.setAttribute?.("data-kit-tooltips-managed", "true");
 
   const rootEvents: Array<[string, EventListener, boolean]> = [
     ["pointerenter", onEnterOrFocus, true],
@@ -639,6 +660,18 @@ export function initKitTooltips(
     destroy: () => {
       dismiss();
       activeTooltipDismissers.delete(registryEntry);
+      if (managedEl) {
+        let hasAnotherController = false;
+        for (const entry of activeTooltipDismissers) {
+          if (entry.managedEl === managedEl) {
+            hasAnotherController = true;
+            break;
+          }
+        }
+        if (!hasAnotherController) {
+          managedEl.removeAttribute?.("data-kit-tooltips-managed");
+        }
+      }
       for (const [ev, handler, capture] of rootEvents) {
         rootTarget.removeEventListener?.(ev, handler, capture);
       }
@@ -701,6 +734,32 @@ export function createToastRegion(
     region.style.zIndex = "2147483640";
   }
 
+  const normalizeBottomOffset = (px: number | undefined): number =>
+    typeof px === "number" && Number.isFinite(px) && px > 0 ? Math.round(px) : 0;
+
+  const setBottomOffset = (px: number): void => {
+    const offsetPx = normalizeBottomOffset(px);
+    const cssValue = `${offsetPx}px`;
+    if (host.style && typeof host.style.setProperty === "function") {
+      host.style.setProperty("--kit-toast-bottom-offset", cssValue);
+    }
+    if (region.style && typeof region.style.setProperty === "function") {
+      region.style.setProperty("--kit-toast-bottom-offset", cssValue);
+    }
+    region.setAttribute("data-kit-toast-bottom-offset", String(offsetPx));
+  };
+
+  if (opts.bottomOffsetPx !== undefined) {
+    setBottomOffset(opts.bottomOffsetPx);
+  }
+
+  const maxVisible =
+    typeof opts.maxVisible === "number" &&
+    Number.isFinite(opts.maxVisible) &&
+    opts.maxVisible >= 0
+      ? Math.floor(opts.maxVisible)
+      : 3;
+
   if (shadowRoot) {
     shadowRoot.appendChild(region);
   } else {
@@ -717,6 +776,9 @@ export function createToastRegion(
 
   interface ActiveToastRecord {
     id: string;
+    dedupeKey: string;
+    repeatCount: number;
+    repeatBadge: HTMLElement;
     card: HTMLElement;
     timer: ReturnType<typeof setTimeout> | null;
     onDismiss?: () => void;
@@ -766,32 +828,118 @@ export function createToastRegion(
     return true;
   };
 
+  const scheduleAutoDismiss = (
+    id: string,
+    durationMs: number,
+  ): ReturnType<typeof setTimeout> | null => {
+    if (durationMs <= 0) {
+      return null;
+    }
+    const timer = setTimeout(() => {
+      dismiss(id);
+    }, durationMs);
+    (timer as unknown as UnrefableTimer)?.unref?.();
+    return timer;
+  };
+
   const show = (toast: ToastOptions): ToastItemHandle => {
     // Never allow a tooltip to linger over an incoming toast notification.
     dismissKitTooltips(doc);
 
-    const id = toast.id?.trim() || `kit-toast-${++toastIdCounter}`;
-    if (items.has(id)) {
-      dismiss(id);
+    const tone: ToastTone = toast.tone ?? "info";
+    const cleanTitle = toast.title?.trim() ?? "";
+    const dedupeKey = `${tone}\0${cleanTitle}\0${toast.message.trim()}`;
+    const durationMs =
+      toast.durationMs !== undefined
+        ? toast.durationMs
+        : defaultToastDurationMs(tone);
+
+    const explicitId = toast.id?.trim() || "";
+    let dedupeMatch: ActiveToastRecord | undefined;
+    if (explicitId) {
+      const existing = items.get(explicitId);
+      if (existing) {
+        if (existing.dedupeKey === dedupeKey) {
+          dedupeMatch = existing;
+        } else {
+          dismiss(explicitId);
+        }
+      }
+    } else {
+      for (const candidate of items.values()) {
+        if (candidate.dedupeKey === dedupeKey) {
+          dedupeMatch = candidate;
+          break;
+        }
+      }
     }
 
-    const tone: ToastTone = toast.tone ?? "info";
+    if (dedupeMatch) {
+      dedupeMatch.repeatCount += 1;
+      dedupeMatch.card.setAttribute("data-kit-toast-count", String(dedupeMatch.repeatCount));
+      dedupeMatch.repeatBadge.textContent = `×${dedupeMatch.repeatCount}`;
+      dedupeMatch.repeatBadge.hidden = false;
+      if (dedupeMatch.timer !== null) {
+        clearTimeout(dedupeMatch.timer);
+      }
+      dedupeMatch.timer = scheduleAutoDismiss(dedupeMatch.id, durationMs);
+      if (toast.onDismiss !== undefined && toast.onDismiss !== dedupeMatch.onDismiss) {
+        const prevOnDismiss = dedupeMatch.onDismiss;
+        const nextOnDismiss = toast.onDismiss;
+        dedupeMatch.onDismiss = prevOnDismiss
+          ? () => {
+              prevOnDismiss();
+              nextOnDismiss();
+            }
+          : nextOnDismiss;
+      }
+      // Refresh recency order so actively repeating toasts are not evicted first.
+      items.delete(dedupeMatch.id);
+      items.set(dedupeMatch.id, dedupeMatch);
+      syncRegionVisibility();
+      const matchedId = dedupeMatch.id;
+      return {
+        id: matchedId,
+        element: dedupeMatch.card,
+        dismiss: () => {
+          dismiss(matchedId);
+        },
+      };
+    }
+
+    if (maxVisible > 0) {
+      while (items.size >= maxVisible) {
+        const oldestId = items.keys().next().value as string | undefined;
+        if (!oldestId) {
+          break;
+        }
+        dismiss(oldestId);
+      }
+    }
+
+    const id = explicitId || `kit-toast-${++toastIdCounter}`;
     const card = doc.createElement("div");
     card.className = `kit-toast kit-toast-${tone}`;
     card.setAttribute("role", tone === "danger" ? "alert" : "status");
     card.setAttribute("data-kit-toast-id", id);
     card.setAttribute("data-kit-toast-tone", tone);
+    card.setAttribute("data-kit-toast-count", "1");
 
     const header = doc.createElement("div");
     header.className = "kit-toast-header";
 
-    const cleanTitle = toast.title?.trim() ?? "";
     if (cleanTitle) {
       const titleEl = doc.createElement("strong");
       titleEl.className = "kit-toast-title";
       titleEl.textContent = cleanTitle;
       header.appendChild(titleEl);
     }
+
+    const repeatBadge = doc.createElement("span");
+    repeatBadge.className = "kit-toast-repeat";
+    repeatBadge.setAttribute("aria-live", "off");
+    repeatBadge.hidden = true;
+    header.appendChild(repeatBadge);
 
     const dismissThis = (): void => {
       dismiss(id);
@@ -832,22 +980,14 @@ export function createToastRegion(
       card.appendChild(actionsRow);
     }
 
-    const durationMs =
-      toast.durationMs !== undefined
-        ? toast.durationMs
-        : defaultToastDurationMs(tone);
-
-    let timer: ReturnType<typeof setTimeout> | null = null;
-    if (durationMs > 0) {
-      timer = setTimeout(() => {
-        dismiss(id);
-      }, durationMs);
-      (timer as unknown as UnrefableTimer)?.unref?.();
-    }
+    const timer = scheduleAutoDismiss(id, durationMs);
 
     region.appendChild(card);
     items.set(id, {
       id,
+      dedupeKey,
+      repeatCount: 1,
+      repeatBadge,
       card,
       timer,
       onDismiss: toast.onDismiss,
@@ -873,6 +1013,7 @@ export function createToastRegion(
     show,
     dismiss,
     clear,
+    setBottomOffset,
     count: () => items.size,
     destroy: () => {
       clear();
@@ -901,6 +1042,8 @@ export function showToast(
   if (!region) {
     region = createToastRegion(opts);
     defaultToastRegions.set(doc, region);
+  } else if (opts.bottomOffsetPx !== undefined) {
+    region.setBottomOffset(opts.bottomOffsetPx);
   }
   return region.show(toast);
 }

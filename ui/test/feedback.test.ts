@@ -596,4 +596,82 @@ describe("Non-Clipping Scrollable Toast Controller", () => {
 
     region.destroy();
   });
+
+  it("deduplicates repeated identical toasts in place, enforces maxVisible eviction, and supports bottom dock offset", () => {
+    const dom = createMockDom({ withShadowDom: true, withPopover: true, theme: "light" });
+    // Scoped root initKitTooltips tags only that subtree, not documentElement globally
+    const subtree = dom.createElement("section");
+    const scopedController = initKitTooltips({
+      root: subtree as unknown as HTMLElement,
+      document: dom.doc,
+      window: dom.win,
+    });
+    assert.equal(subtree.getAttribute("data-kit-tooltips-managed"), "true");
+    assert.equal(dom.docEl.getAttribute("data-kit-tooltips-managed"), null);
+    scopedController.destroy();
+    assert.equal(subtree.getAttribute("data-kit-tooltips-managed"), null);
+
+    const controller = initKitTooltips({ document: dom.doc, window: dom.win });
+    assert.equal(dom.docEl.getAttribute("data-kit-tooltips-managed"), "true");
+
+    // NaN or negative maxVisible safely defaults to 3
+    const region = createToastRegion({
+      document: dom.doc,
+      bottomOffsetPx: 64,
+      maxVisible: Number.NaN,
+    });
+    const regionEl = findInTree(
+      region.shadowRoot as unknown as MockElement,
+      (el) => el.className === "kit-toast-region",
+    );
+    assert.ok(regionEl);
+    assert.equal(regionEl.getAttribute("data-kit-toast-bottom-offset"), "64");
+
+    region.setBottomOffset(88);
+    assert.equal(regionEl.getAttribute("data-kit-toast-bottom-offset"), "88");
+
+    // Repeated identical toasts deduplicate in place with ×2 repeat counter and chain onDismiss callbacks
+    const dismissOrder: string[] = [];
+    const first = region.show({
+      tone: "danger",
+      title: "Save failed",
+      message: "Disk full",
+      durationMs: 0,
+      onDismiss: () => dismissOrder.push("first"),
+    });
+    const second = region.show({
+      tone: "danger",
+      title: "Save failed",
+      message: "Disk full",
+      durationMs: 0,
+      onDismiss: () => dismissOrder.push("second"),
+    });
+    assert.equal(region.count(), 1);
+    assert.equal(second.id, first.id);
+    assert.equal(first.element.getAttribute("data-kit-toast-count"), "2");
+    const repeatBadge = findInTree(
+      first.element as unknown as MockElement,
+      (el) => el.className === "kit-toast-repeat",
+    );
+    assert.ok(repeatBadge);
+    assert.equal(repeatBadge.hidden, false);
+    assert.equal(repeatBadge.textContent, "×2");
+
+    // Distinct toasts respect default maxVisible = 3 (evicts oldest on 4th, invoking chained onDismiss callbacks)
+    const t2 = region.show({ tone: "info", message: "Two", durationMs: 0 });
+    const t3 = region.show({ tone: "success", message: "Three", durationMs: 0 });
+    assert.equal(region.count(), 3);
+    const t4 = region.show({ tone: "warning", message: "Four", durationMs: 0 });
+    assert.equal(region.count(), 3);
+    assert.equal(region.dismiss(first.id), false, "Oldest toast should already be evicted");
+    assert.deepEqual(dismissOrder, ["first", "second"]);
+    assert.equal(region.dismiss(t2.id), true);
+    assert.equal(region.dismiss(t3.id), true);
+    assert.equal(region.dismiss(t4.id), true);
+    assert.equal(region.count(), 0);
+
+    region.destroy();
+    controller.destroy();
+    assert.equal(dom.docEl.getAttribute("data-kit-tooltips-managed"), null);
+  });
 });

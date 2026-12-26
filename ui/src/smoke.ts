@@ -1819,11 +1819,32 @@ function sanitizeSegment(raw: string): string {
   return cleaned || "app";
 }
 
-function normalizeMockToolResult(raw: unknown): Record<string, unknown> {
+export function normalizeMockToolResult(raw: unknown): Record<string, unknown> {
+  if (Array.isArray(raw)) {
+    return {
+      content: [{ type: "text", text: JSON.stringify(raw) }],
+    };
+  }
   if (raw && typeof raw === "object") {
     const obj = raw as Record<string, unknown>;
     if (Array.isArray(obj.content)) {
       return obj;
+    }
+    if ("structuredContent" in obj || "isError" in obj) {
+      const textPayload =
+        obj.structuredContent !== undefined ? obj.structuredContent : obj;
+      return {
+        ...obj,
+        content: [
+          {
+            type: "text",
+            text:
+              typeof textPayload === "string"
+                ? textPayload
+                : JSON.stringify(textPayload),
+          },
+        ],
+      };
     }
     return {
       content: [{ type: "text", text: JSON.stringify(obj) }],

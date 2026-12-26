@@ -909,7 +909,7 @@ func main() {
 		DataDir: rt.DataDir,
 		Defaults: map[string]any{
 			"show_hidden":    false,
-			"theme":          "host",
+			"theme":          "system",
 			"toolbar_layout": "wrap",
 		},
 	})

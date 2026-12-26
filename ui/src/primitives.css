@@ -387,6 +387,13 @@ body {
   display: block !important;
 }
 
+[data-kit-tooltips-managed="true"] .kit-tooltip-anchor:hover > .kit-tooltip[data-kit-hover-tooltip="true"],
+[data-kit-tooltips-managed="true"] .kit-tooltip-anchor:focus-within > .kit-tooltip[data-kit-hover-tooltip="true"],
+:host([data-kit-tooltips-managed="true"]) .kit-tooltip-anchor:hover > .kit-tooltip[data-kit-hover-tooltip="true"],
+:host([data-kit-tooltips-managed="true"]) .kit-tooltip-anchor:focus-within > .kit-tooltip[data-kit-hover-tooltip="true"] {
+  display: none !important;
+}
+
 /* Form fields */
 .kit-field {
   box-sizing: border-box;
@@ -1458,7 +1465,7 @@ dialog.kit-modal-dialog::backdrop {
 .kit-toast-region {
   box-sizing: border-box;
   position: fixed;
-  inset: auto 12px 12px auto;
+  inset: auto 12px calc(12px + var(--kit-toast-bottom-offset, 0px)) auto;
   margin: 0;
   padding: 0;
   border: 0;
@@ -1469,7 +1476,7 @@ dialog.kit-modal-dialog::backdrop {
   gap: 8px;
   width: min(420px, calc(100vw - 24px));
   max-width: calc(100vw - 24px);
-  max-height: calc(100vh - 24px);
+  max-height: calc(100vh - 24px - var(--kit-toast-bottom-offset, 0px));
   overflow: visible;
   pointer-events: none;
   z-index: 2147483640;
@@ -1500,34 +1507,34 @@ dialog.kit-modal-dialog::backdrop {
 }
 
 .kit-toast-info {
-  background-color: var(--ui-info-bg);
-  color: var(--ui-info-fg);
-  border-color: var(--ui-info-border);
+  background-color: var(--ui-toast-info-bg);
+  color: var(--ui-toast-info-fg);
+  border-color: var(--ui-toast-info-border);
 }
 
 .kit-toast-success {
-  background-color: var(--ui-success-bg);
-  color: var(--ui-success-fg);
-  border-color: var(--ui-success-border);
+  background-color: var(--ui-toast-success-bg);
+  color: var(--ui-toast-success-fg);
+  border-color: var(--ui-toast-success-border);
 }
 
 .kit-toast-warning {
-  background-color: var(--ui-warning-bg);
-  color: var(--ui-warning-fg);
-  border-color: var(--ui-warning-border);
+  background-color: var(--ui-toast-warning-bg);
+  color: var(--ui-toast-warning-fg);
+  border-color: var(--ui-toast-warning-border);
 }
 
 .kit-toast-danger {
-  background-color: var(--ui-danger-bg);
-  color: var(--ui-danger-fg);
-  border-color: var(--ui-danger-border);
+  background-color: var(--ui-toast-danger-bg);
+  color: var(--ui-toast-danger-fg);
+  border-color: var(--ui-toast-danger-border);
 }
 
 .kit-toast-header {
   box-sizing: border-box;
   display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
+  align-items: center;
+  justify-content: flex-end;
   gap: 8px;
   margin: 0;
   padding: 0;
@@ -1546,6 +1553,27 @@ dialog.kit-modal-dialog::backdrop {
   flex: 1 1 auto;
   min-width: 0;
   overflow-wrap: anywhere;
+}
+
+.kit-toast-repeat {
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  margin: 0;
+  padding: 1px 6px;
+  border-radius: var(--ui-radius-full);
+  border: 1px solid currentColor;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.25;
+  color: inherit;
+  white-space: nowrap;
+}
+
+.kit-toast-repeat[hidden] {
+  display: none !important;
 }
 
 .kit-toast-dismiss {

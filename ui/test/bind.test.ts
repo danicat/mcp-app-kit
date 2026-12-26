@@ -442,11 +442,22 @@ describe("bind", () => {
     dismissBtn.dispatch("click");
     assert.equal(control.element.getAttribute("data-bind-state"), "unbound");
 
-    // Disabled with tooltip when canSendMessage is false
+    // Disabled with opaque data-kit-tooltip (zero native title) when canSendMessage is false
     control.setCanSendMessage(false);
     const disabledBindBtn = findByTag(control.element, "button")[0]!;
     assert.equal(disabledBindBtn.disabled, true);
-    assert.ok((disabledBindBtn.getAttribute("title") ?? "").length > 0);
+    assert.equal(disabledBindBtn.getAttribute("title"), null);
+    assert.ok((disabledBindBtn.getAttribute("data-kit-tooltip") ?? "").length > 0);
+
+    // Bound workspace pill also uses data-kit-tooltip with zero native title
+    control.setCanSendMessage(true);
+    control.setState({ bound: true, workspace: "/repo/demo", repoName: "demo" });
+    const boundPill = findByTag(control.element, "span").find((s) =>
+      s.className.includes("kit-bind-pill"),
+    )!;
+    assert.ok(boundPill);
+    assert.equal(boundPill.getAttribute("title"), null);
+    assert.match(boundPill.getAttribute("data-kit-tooltip") ?? "", /\/repo\/demo/);
 
     control.destroy();
   });

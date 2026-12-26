@@ -94,7 +94,7 @@ func connectTestServer(t *testing.T, caps *mcp.ClientCapabilities) (*mcp.ClientS
 		DataDir: dataDir,
 		Defaults: map[string]any{
 			"show_hidden":    false,
-			"theme":          "host",
+			"theme":          "system",
 			"toolbar_layout": "wrap",
 		},
 	})

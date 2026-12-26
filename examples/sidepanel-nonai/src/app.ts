@@ -15,7 +15,7 @@
 import { App } from "@modelcontextprotocol/ext-apps";
 import {
   applySettingsPatch,
-  applyTheme,
+  applyThemePreference,
   connectAndBindTheme,
   createFilePickerDialog,
   createResponsiveToolbar,
@@ -38,7 +38,8 @@ import {
   type FilePickerDirectoryListing,
   type FilePickerEntry,
   type SettingsScope,
-  type ThemeMode,
+  type ThemeBindingHandle,
+  type ThemePreference,
   type ToolbarLayout,
   type ToolbarLayoutSnapshot,
   type TwoTierSettingsSnapshot,
@@ -85,13 +86,13 @@ interface WorkspacePayload extends BoundWorkspacePayload {
 
 interface SidepanelPrefs extends Record<string, unknown> {
   show_hidden: boolean;
-  theme: "host" | ThemeMode;
+  theme: ThemePreference;
   toolbar_layout: ToolbarLayout;
 }
 
 const DEFAULT_PREFS: SidepanelPrefs = {
   show_hidden: false,
-  theme: "host",
+  theme: "system",
   toolbar_layout: "wrap",
 };
 
@@ -156,8 +157,7 @@ interface AppState {
   scratchUri: string;
   scratchDirty: boolean;
   scratchSaving: boolean;
-  hostTheme: ThemeMode;
-  themeOverride: "host" | ThemeMode;
+  themeOverride: ThemePreference;
   prefs: TwoTierSettingsSnapshot<SidepanelPrefs>;
   canSendMessage: boolean;
   canUpdateContext: boolean;
@@ -178,8 +178,7 @@ const state: AppState = {
   scratchUri: DEFAULT_SCRATCH_URI,
   scratchDirty: false,
   scratchSaving: false,
-  hostTheme: "light",
-  themeOverride: "host",
+  themeOverride: "system",
   prefs: resolveEffectiveSettings(DEFAULT_PREFS, {}, {}, { workspaceBound: false }),
   canSendMessage: false,
   canUpdateContext: false,
@@ -829,7 +828,7 @@ const settingsThemeSelectEl = document.createElement("select");
 settingsThemeSelectEl.id = "settings-theme-select";
 settingsThemeSelectEl.className = "kit-input";
 for (const [value, label] of [
-  ["host", "Match host"],
+  ["system", "System"],
   ["light", "Light"],
   ["dark", "Dark"],
 ] as const) {
@@ -871,13 +870,17 @@ const toolbarLayoutSetting = createToolbarLayoutSetting({
 });
 settingsDialog.body.appendChild(toolbarLayoutSetting.element);
 
+let themeBinding: ThemeBindingHandle | null = null;
+
 function applyEffectivePrefs(): void {
   const eff = state.prefs.effective;
   state.includeHidden = Boolean(eff.show_hidden);
   state.themeOverride =
-    eff.theme === "light" || eff.theme === "dark" ? eff.theme : "host";
-  if (state.themeOverride !== "host") {
-    applyTheme(state.themeOverride);
+    eff.theme === "light" || eff.theme === "dark" ? eff.theme : "system";
+  if (themeBinding) {
+    themeBinding.setPreference(state.themeOverride);
+  } else {
+    applyThemePreference(state.themeOverride);
   }
   const nextLayout: ToolbarLayout = isToolbarLayout(eff.toolbar_layout)
     ? eff.toolbar_layout
@@ -892,7 +895,7 @@ function syncSettingsPrefsUI(): void {
   );
   const scopedTheme = getScopedSettingValue(state.prefs, scope, "theme");
   settingsThemeSelectEl.value =
-    scopedTheme === "light" || scopedTheme === "dark" ? scopedTheme : "host";
+    scopedTheme === "light" || scopedTheme === "dark" ? scopedTheme : "system";
 
   hiddenOverrideSlot.textContent = "";
   hiddenOverrideSlot.appendChild(
@@ -1466,12 +1469,15 @@ settingsHiddenToggleEl.addEventListener("change", () => {
 
 settingsThemeSelectEl.addEventListener("change", () => {
   const value = settingsThemeSelectEl.value;
-  const nextPref: "host" | ThemeMode =
-    value === "light" || value === "dark" ? value : "host";
-  void savePreferencePatch(settingsDialog.getScope(), { theme: nextPref });
-  if (nextPref === "host") {
-    applyTheme(state.hostTheme);
+  const nextPref: ThemePreference =
+    value === "light" || value === "dark" ? value : "system";
+  state.themeOverride = nextPref;
+  if (themeBinding) {
+    themeBinding.setPreference(nextPref);
+  } else {
+    applyThemePreference(nextPref);
   }
+  void savePreferencePatch(settingsDialog.getScope(), { theme: nextPref });
 });
 
 settingsBindBtnEl.addEventListener("click", () => {
@@ -1559,28 +1565,34 @@ settingsDisconnectBtnEl.addEventListener("click", () => {
   },
 };
 
+function syncToastDockClearance(): void {
+  const dock = document.querySelector<HTMLElement>(".kit-zone-dock");
+  const height = dock ? Math.ceil(dock.getBoundingClientRect().height) : 0;
+  document.documentElement.style.setProperty("--kit-toast-bottom-offset", `${height}px`);
+}
+
 // Boot & host handshake via @danicat/mcp-app-kit-ui connectAndBindTheme + ext-apps App
 async function init(): Promise<void> {
   initKitTooltips();
   applyEffectivePrefs();
   syncSettingsPrefsUI();
   render();
+  syncToastDockClearance();
+  const dockEl = document.querySelector<HTMLElement>(".kit-zone-dock");
+  if (dockEl && typeof ResizeObserver === "function") {
+    new ResizeObserver(() => syncToastDockClearance()).observe(dockEl);
+  }
+  window.addEventListener("resize", syncToastDockClearance);
 
   app.addEventListener("toolresult", (params) => {
     handleToolResult(params);
   });
 
   try {
-    await connectAndBindTheme(app, {
+    themeBinding = await connectAndBindTheme(app, {
       skipConnect: !inHostIframe,
-      onChange: (ctx) => {
-        if (ctx.theme === "light" || ctx.theme === "dark") {
-          state.hostTheme = ctx.theme;
-        }
-        if (state.themeOverride !== "host") {
-          applyTheme(state.themeOverride);
-        }
-      },
+      themePreference: state.themeOverride,
+      getThemePreference: () => state.themeOverride,
     });
 
     if (inHostIframe) {

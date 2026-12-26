@@ -826,4 +826,255 @@ describe("smoke-browser (opt-in local real-Chromium QA)", () => {
       await rm(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it("real Chromium (requireBrowser: true) verifies opaque Bind tooltips, opaque Shadow-DOM toasts under translucent host vars, Zone-4 dock clearance, deduplication, and non-double-wrapped mockHost results", async () => {
+    const execPath = await detectChromiumExecutable();
+    assert.ok(execPath, "Expected a Chromium executable to be discoverable on this host");
+
+    const { parseCssColor, computeContrastRatio } = await import("../dist/smoke.js");
+    const { chromium } = await import("playwright-core");
+
+    // 1. Verify mockHost returning { structuredContent } without content is NOT double-wrapped
+    const mockHtml = buildHealthyCleanHtml(
+      "",
+      `<div id="rpc-out">idle</div>
+       <button id="rpc-trigger" type="button" class="kit-btn">Fetch</button>
+       <script>
+         (() => {
+           let nextId = 1;
+           const pending = new Map();
+           window.addEventListener("message", (event) => {
+             const msg = event.data;
+             if (msg && msg.id !== undefined && pending.has(msg.id)) {
+               const fn = pending.get(msg.id);
+               pending.delete(msg.id);
+               fn(msg.result);
+             }
+           });
+           function rpc(method, params) {
+             const id = nextId++;
+             return new Promise((resolve) => {
+               pending.set(id, resolve);
+               window.parent.postMessage({ jsonrpc: "2.0", id, method, params }, "*");
+             });
+           }
+           rpc("ui/initialize", { protocolVersion: "2025-11-21", appInfo: { name: "t", version: "1" }, appCapabilities: {} })
+             .then(() => window.parent.postMessage({ jsonrpc: "2.0", method: "ui/notifications/initialized" }, "*"));
+           document.getElementById("rpc-trigger").addEventListener("click", async () => {
+             const res = await rpc("tools/call", { name: "load_items", arguments: {} });
+             const nested = Boolean(res?.structuredContent?.structuredContent);
+             document.getElementById("rpc-out").textContent =
+               "nested=" + nested + ";count=" + (res?.structuredContent?.count ?? -1);
+           });
+         })();
+       </script>`,
+    );
+
+    const tmpDir = await mkdtemp(join(tmpdir(), "mcp-app-kit-tb0155-qa-"));
+    try {
+      const mockHtmlPath = join(tmpDir, "mock-structured.html");
+      await writeFile(mockHtmlPath, mockHtml, "utf8");
+      const mockReport = await runSmokeChecks(mockHtmlPath, {
+        requireBrowser: true,
+        viewportWidths: [720],
+        themes: ["light"],
+        mockHost: {
+          toolHandlers: {
+            load_items: () => ({ structuredContent: { count: 42 } }),
+          },
+        },
+        interactions: [
+          {
+            name: "structured-only-not-double-wrapped",
+            click: "#rpc-trigger",
+            expectVisible: "#rpc-out",
+            expectText: "nested=false;count=42",
+          },
+        ],
+      });
+      assert.equal(mockReport.ok, true, JSON.stringify(mockReport.browser.details, null, 2));
+
+      // 2. Real Chromium runtime check on sidepanel-nonai app.html (real compiled kit bind + tooltip + toast + Zone 4 dock)
+      const sidepanelHtmlPath = resolve(
+        import.meta.dirname,
+        "..",
+        "..",
+        "examples",
+        "sidepanel-nonai",
+        "app.html",
+      );
+      const browser = await chromium.launch({ executablePath: execPath, headless: true });
+      try {
+        for (const theme of ["light", "dark"] as const) {
+          const context = await browser.newContext({
+            viewport: { width: 420, height: 760 },
+            colorScheme: theme,
+          });
+          const page = await context.newPage();
+          await page.goto(`file://${sidepanelHtmlPath}`, { waitUntil: "load" });
+
+          // Inject translucent host --color-background-* variables across all 4 tones (simulating Light/Dark System host)
+          await page.evaluate((mode) => {
+            document.documentElement.setAttribute("data-theme", mode);
+            document.documentElement.style.setProperty(
+              "--color-background-info",
+              "rgba(37, 99, 235, 0.12)",
+            );
+            document.documentElement.style.setProperty(
+              "--color-background-success",
+              "rgba(16, 185, 129, 0.12)",
+            );
+            document.documentElement.style.setProperty(
+              "--color-background-warning",
+              "rgba(245, 158, 11, 0.12)",
+            );
+            document.documentElement.style.setProperty(
+              "--color-background-danger",
+              "rgba(239, 68, 68, 0.12)",
+            );
+          }, theme);
+
+          // Check Bind button: zero native title, has data-kit-tooltip, managed tooltip is opaque
+          const bindAudit = await page.evaluate(() => {
+            const btn = document.querySelector<HTMLElement>(".kit-bind-btn");
+            if (!btn) return { found: false };
+            const titleAttr = btn.getAttribute("title");
+            const dataTip = btn.getAttribute("data-kit-tooltip");
+            const anchor = btn.closest(".kit-tooltip-anchor");
+            const anchorHoverTip = anchor?.querySelector<HTMLElement>(".kit-tooltip");
+            return {
+              found: true,
+              titleAttr,
+              dataTip,
+              managedAttr: document.documentElement.getAttribute("data-kit-tooltips-managed"),
+              hoverTipHidden: anchorHoverTip ? getComputedStyle(anchorHoverTip).display === "none" : true,
+            };
+          });
+          assert.equal(bindAudit.found, true);
+          assert.equal(bindAudit.titleAttr, null, "Bind button must not carry a native title attribute");
+          assert.ok((bindAudit.dataTip ?? "").length > 0, "Bind button must expose data-kit-tooltip");
+          assert.equal(bindAudit.managedAttr, "true");
+          assert.equal(bindAudit.hoverTipHidden, true);
+
+          // Hover Bind anchor -> managed Shadow-DOM tooltip appears opaque with >= 4.5:1 contrast, no duplicate hover tooltip
+          await page.locator(".kit-bind-btn").hover({ force: true });
+          const tooltipMetrics = await page.evaluate(() => {
+            const host = document.querySelector<HTMLElement>(".kit-tooltip-host");
+            const tip = host?.shadowRoot?.querySelector<HTMLElement>(".kit-tooltip-managed");
+            const hoverTip = document.querySelector<HTMLElement>(".kit-tooltip-anchor .kit-tooltip");
+            if (!tip) return null;
+            const cs = getComputedStyle(tip);
+            return {
+              hidden: tip.hidden,
+              text: tip.textContent?.trim() ?? "",
+              bg: cs.backgroundColor,
+              fg: cs.color,
+              hoverTipDisplay: hoverTip ? getComputedStyle(hoverTip).display : "none",
+            };
+          });
+          assert.ok(tooltipMetrics, "Expected managed Shadow-DOM tooltip");
+          assert.equal(tooltipMetrics.hidden, false);
+          assert.ok(tooltipMetrics.text.length > 0);
+          assert.equal(
+            tooltipMetrics.hoverTipDisplay,
+            "none",
+            "Duplicate CSS hover tooltip must stay hidden when initKitTooltips() is active",
+          );
+          const tipBg = parseCssColor(tooltipMetrics.bg);
+          const tipFg = parseCssColor(tooltipMetrics.fg);
+          assert.equal(tipBg.a, 1, `Managed tooltip bg must be opaque (a=1), got ${tooltipMetrics.bg}`);
+          assert.ok(
+            computeContrastRatio(tipFg, tipBg) >= 4.5,
+            `Managed tooltip contrast < 4.5:1 in ${theme}: ${tooltipMetrics.fg} on ${tooltipMetrics.bg}`,
+          );
+
+          // Trigger duplicate toasts via Save button twice & verify opacity, contrast, dedupe, and Zone-4 clearance
+          await page.evaluate(() => {
+            const saveBtn = document.getElementById("scratch-save-btn");
+            saveBtn?.click();
+            saveBtn?.click();
+          });
+
+          // Wait a tick for toast popover to render
+          await page.waitForTimeout(50);
+
+          const toastAudit = await page.evaluate(() => {
+            const host = document.querySelector<HTMLElement>(".kit-toast-host");
+            const region = host?.shadowRoot?.querySelector<HTMLElement>(".kit-toast-region");
+            const cards = Array.from(
+              host?.shadowRoot?.querySelectorAll<HTMLElement>(".kit-toast") ?? [],
+            );
+            const dock = document.querySelector<HTMLElement>(".kit-zone-dock");
+            const card = cards[0];
+            if (!region || !card || !dock) {
+              return { found: false, cardCount: cards.length };
+            }
+            const cs = getComputedStyle(card);
+            const cardRect = card.getBoundingClientRect();
+            const dockRect = dock.getBoundingClientRect();
+            const repeatBadge = card.querySelector<HTMLElement>(".kit-toast-repeat");
+            return {
+              found: true,
+              cardCount: cards.length,
+              repeatCount: card.getAttribute("data-kit-toast-count"),
+              repeatText: repeatBadge?.textContent ?? "",
+              repeatHidden: repeatBadge?.hidden ?? true,
+              bg: cs.backgroundColor,
+              fg: cs.color,
+              cardBottom: cardRect.bottom,
+              dockTop: dockRect.top,
+            };
+          });
+          assert.equal(toastAudit.found, true, `Expected toast & dock in ${theme}`);
+          assert.equal(toastAudit.cardCount, 1, "Repeated identical toasts must deduplicate in place");
+          assert.equal(toastAudit.repeatCount, "2");
+          assert.equal(toastAudit.repeatHidden, false);
+          assert.equal(toastAudit.repeatText, "×2");
+          assert.ok(
+            (toastAudit.cardBottom ?? 9999) <= (toastAudit.dockTop ?? 0) + 1,
+            `Toast (bottom=${toastAudit.cardBottom}) overlapped Zone 4 dock (top=${toastAudit.dockTop}) in ${theme}`,
+          );
+          const toastBg = parseCssColor(toastAudit.bg ?? "");
+          const toastFg = parseCssColor(toastAudit.fg ?? "");
+          assert.equal(toastBg.a, 1, `Toast bg must be 100% opaque even with translucent host var, got ${toastAudit.bg}`);
+          assert.ok(
+            computeContrastRatio(toastFg, toastBg) >= 4.5,
+            `Toast contrast < 4.5:1 in ${theme}: ${toastAudit.fg} on ${toastAudit.bg}`,
+          );
+
+          // Verify all 4 semantic toast tones stay 100% opaque with >= 4.5:1 WCAG AA contrast under translucent host vars
+          const toneAudits = await page.evaluate(() => {
+            const host = document.querySelector<HTMLElement>(".kit-toast-host");
+            const card = host?.shadowRoot?.querySelector<HTMLElement>(".kit-toast");
+            if (!card) return null;
+            return (["info", "success", "warning", "danger"] as const).map((tone) => {
+              card.className = `kit-toast kit-toast-${tone}`;
+              const cs = getComputedStyle(card);
+              return { tone, bg: cs.backgroundColor, fg: cs.color };
+            });
+          });
+          assert.ok(toneAudits && toneAudits.length === 4);
+          for (const item of toneAudits) {
+            const bg = parseCssColor(item.bg);
+            const fg = parseCssColor(item.fg);
+            assert.equal(
+              bg.a,
+              1,
+              `Toast tone "${item.tone}" must stay 100% opaque under translucent host var in ${theme}, got ${item.bg}`,
+            );
+            assert.ok(
+              computeContrastRatio(fg, bg) >= 4.5,
+              `Toast tone "${item.tone}" contrast < 4.5:1 in ${theme}: ${item.fg} on ${item.bg}`,
+            );
+          }
+
+          await context.close();
+        }
+      } finally {
+        await browser.close();
+      }
+    } finally {
+      await rm(tmpDir, { recursive: true, force: true });
+    }
+  });
 });

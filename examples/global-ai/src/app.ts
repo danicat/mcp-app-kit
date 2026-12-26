@@ -15,7 +15,7 @@
 import { App } from "@modelcontextprotocol/ext-apps";
 import {
   AuthSetupController,
-  applyTheme,
+  applyThemePreference,
   connectAndBindTheme,
   createConfigureAISupportDialog,
   createFormModal,
@@ -28,7 +28,8 @@ import {
   type AuthStatusSnapshot,
   type ModelTestResult,
   type SettingsScope,
-  type ThemeMode,
+  type ThemeBindingHandle,
+  type ThemePreference,
 } from "@danicat/mcp-app-kit-ui";
 
 interface ServerAuthStatus {
@@ -91,8 +92,6 @@ interface ToolResultLike {
   content?: Array<{ type?: string; text?: string }>;
   structuredContent?: Record<string, unknown>;
 }
-
-type ThemePreference = "host" | ThemeMode;
 
 const POLL_INTERVAL_MS = 400;
 const DEFAULT_JOB_STEPS = 8;
@@ -185,17 +184,6 @@ function formatLogLines(logs: JobLogEntry[] | undefined): string {
     .join("\n");
 }
 
-function detectSystemTheme(): ThemeMode {
-  if (
-    typeof window !== "undefined" &&
-    typeof window.matchMedia === "function" &&
-    window.matchMedia("(prefers-color-scheme: dark)").matches
-  ) {
-    return "dark";
-  }
-  return "light";
-}
-
 function requireElement<T extends HTMLElement>(id: string): T {
   const el = document.getElementById(id);
   if (!el) {
@@ -245,8 +233,8 @@ function bootstrap(): void {
   let pollInFlight = false;
 
   // Interactive workspace preferences managed inside Settings
-  let themePreference: ThemePreference = "host";
-  let lastHostTheme: ThemeMode | undefined;
+  let themePreference: ThemePreference = "system";
+  let themeBinding: ThemeBindingHandle | null = null;
   let defaultJobSteps = DEFAULT_JOB_STEPS;
   let autoScrollLogs = true;
 
@@ -505,7 +493,7 @@ function bootstrap(): void {
 
   const themeButtons = new Map<ThemePreference, HTMLButtonElement>();
   const themeOptions: ReadonlyArray<{ value: ThemePreference; label: string; id: string }> = [
-    { value: "host", label: "Host", id: "pref-theme-host" },
+    { value: "system", label: "System", id: "pref-theme-system" },
     { value: "light", label: "Light", id: "pref-theme-light" },
     { value: "dark", label: "Dark", id: "pref-theme-dark" },
   ];
@@ -515,10 +503,10 @@ function bootstrap(): void {
     for (const [val, btn] of themeButtons) {
       btn.setAttribute("aria-pressed", String(val === next));
     }
-    if (next === "light" || next === "dark") {
-      applyTheme(next);
+    if (themeBinding) {
+      themeBinding.setPreference(next);
     } else {
-      applyTheme(lastHostTheme ?? detectSystemTheme());
+      applyThemePreference(next);
     }
   }
 
@@ -1095,16 +1083,11 @@ function bootstrap(): void {
 
   void connectAndBindTheme(app, {
     skipConnect: !isHosted,
-    onChange: (ctx) => {
-      if (ctx.theme === "light" || ctx.theme === "dark") {
-        lastHostTheme = ctx.theme;
-      }
-      if (themePreference !== "host") {
-        applyTheme(themePreference);
-      }
-    },
+    themePreference,
+    getThemePreference: () => themePreference,
   })
-    .then(async () => {
+    .then(async (binding) => {
+      themeBinding = binding;
       if (!isHosted) {
         return;
       }
