@@ -40,7 +40,7 @@ import (
 
 const (
 	serverName        = "global-ai-example"
-	serverVersion     = "0.3.5"
+	serverVersion     = "0.1.0"
 	appResourceURI    = "ui://global-ai-example/app.html"
 	defaultAIModel    = "gemini-2.5-flash"
 	aiModelSettingKey = "ai_model"

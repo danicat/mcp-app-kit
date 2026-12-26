@@ -1,0 +1,258 @@
+# Copyright 2026 Daniela Petruzalek
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+name: Release Kit
+
+on:
+  push:
+    tags:
+      - 'v[0-9]*.[0-9]*.[0-9]*'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-kit-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Build, Verify, Pack, and Publish UI Tarball
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version: '1.26'
+          cache-dependency-path: |
+            go.sum
+            auth/gemini/go.sum
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: '22'
+
+      - name: Gate 1 — Validate tag parity across canonical version files
+        id: meta
+        shell: bash
+        run: |
+          set -euo pipefail
+          node -e '
+            const fs = require("node:fs");
+            // Reject +build metadata because GitHub Releases rewrites "+" to "." in asset URLs.
+            const SEMVER = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?$/;
+
+            const pkg = JSON.parse(fs.readFileSync("ui/package.json", "utf8"));
+            if (pkg.name !== "@danicat/mcp-app-kit-ui") {
+              console.error(`Unexpected ui/package.json name: ${String(pkg.name)}`);
+              process.exit(1);
+            }
+            if (typeof pkg.version !== "string" || !SEMVER.test(pkg.version)) {
+              console.error(`Invalid SemVer in ui/package.json version: ${String(pkg.version)}`);
+              process.exit(1);
+            }
+
+            const refType = process.env.GITHUB_REF_TYPE;
+            const refName = process.env.GITHUB_REF_NAME;
+            const expectedTag = `v${pkg.version}`;
+            if (refType !== "tag" || refName !== expectedTag) {
+              console.error(`Tag mismatch: git ref is ${refType}:${refName}, expected tag ${expectedTag} from ui/package.json.`);
+              process.exit(1);
+            }
+
+            const lock = JSON.parse(fs.readFileSync("ui/package-lock.json", "utf8"));
+            if (lock.version !== pkg.version || lock.packages?.[""]?.version !== pkg.version) {
+              console.error(`Lockfile version mismatch in ui/package-lock.json: top=${String(lock.version)}, root=${String(lock.packages?.[""]?.version)}, expected=${pkg.version}.`);
+              process.exit(1);
+            }
+
+            const { execFileSync } = require("node:child_process");
+            const geminiMod = JSON.parse(execFileSync("go", ["mod", "edit", "-json", "auth/gemini/go.mod"], { encoding: "utf8" }));
+            const kitReq = (geminiMod.Require || []).find((r) => r.Path === "github.com/danicat/mcp-app-kit");
+            if (!kitReq || kitReq.Version !== expectedTag) {
+              console.error(`Version mismatch in auth/gemini/go.mod: found ${kitReq ? kitReq.Version : "none"}, expected ${expectedTag}.`);
+              process.exit(1);
+            }
+
+            const isPrerelease = pkg.version.includes("-");
+            const tarball = `mcp-app-kit-ui-${pkg.version}.tgz`;
+            const out = process.env.GITHUB_OUTPUT;
+            fs.appendFileSync(out, `version=${pkg.version}\n`);
+            fs.appendFileSync(out, `tag=${expectedTag}\n`);
+            fs.appendFileSync(out, `prerelease=${isPrerelease}\n`);
+            fs.appendFileSync(out, `tarball=${tarball}\n`);
+            console.log(`Verified tag ${expectedTag} across ui/package.json, ui/package-lock.json, and auth/gemini/go.mod (prerelease: ${isPrerelease})`);
+          '
+
+      - name: Gate 2 — Verify Go modules, launcher suite, and UI package
+        shell: bash
+        run: |
+          set -euo pipefail
+          export GOPATH="${GOPATH:-$(go env GOPATH)}"
+          export GOMODCACHE="${GOMODCACHE:-$(go env GOMODCACHE)}"
+          export GOCACHE="${GOCACHE:-$(go env GOCACHE)}"
+          export GOPATH="${GOPATH:-${RUNNER_TEMP}/gopath}"
+          export GOMODCACHE="${GOMODCACHE:-${RUNNER_TEMP}/go-modcache}"
+          export GOCACHE="${GOCACHE:-${RUNNER_TEMP}/go-buildcache}"
+          mkdir -p "$GOMODCACHE" "$GOCACHE"
+          unset CGO_ENABLED || true
+          export npm_config_cache="${RUNNER_TEMP}/npm-cache"
+
+          CLEAN_HOME="${RUNNER_TEMP}/clean-home-release"
+          rm -rf "$CLEAN_HOME"
+          mkdir -p "$CLEAN_HOME/.config" "$CLEAN_HOME/.cache"
+
+          (
+            export HOME="$CLEAN_HOME"
+            export XDG_CONFIG_HOME="$CLEAN_HOME/.config"
+            export XDG_CACHE_HOME="$CLEAN_HOME/.cache"
+            go vet ./...
+            go test -race -count=1 ./...
+          )
+
+          (
+            cd auth/gemini
+            export HOME="$CLEAN_HOME"
+            export XDG_CONFIG_HOME="$CLEAN_HOME/.config"
+            export XDG_CACHE_HOME="$CLEAN_HOME/.cache"
+            go vet ./...
+            go test -race -count=1 ./...
+          )
+
+          (
+            export HOME="$CLEAN_HOME"
+            export XDG_CONFIG_HOME="$CLEAN_HOME/.config"
+            export XDG_CACHE_HOME="$CLEAN_HOME/.cache"
+            node --test distribution/bin/launch.test.mjs
+            node distribution/scripts/sync-launcher.mjs --check examples/global-ai
+            node distribution/scripts/sync-launcher.mjs --check examples/sidepanel-nonai
+          )
+
+          (
+            cd ui
+            npm ci
+            npm run build
+            npm run typecheck
+            export HOME="$CLEAN_HOME"
+            export XDG_CONFIG_HOME="$CLEAN_HOME/.config"
+            export XDG_CACHE_HOME="$CLEAN_HOME/.cache"
+            node --test test/*.test.ts
+          )
+
+      - name: Pack UI tarball, verify archive contents, and write checksums.txt
+        id: package
+        shell: bash
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+          TARBALL: ${{ steps.meta.outputs.tarball }}
+        run: |
+          set -euo pipefail
+          PACK_DIR="${RUNNER_TEMP}/ui-pack"
+          RELEASE_DIR="${RUNNER_TEMP}/release-artifacts"
+          VERIFY_DIR="${RUNNER_TEMP}/verify-tarball"
+          rm -rf "$PACK_DIR" "$RELEASE_DIR" "$VERIFY_DIR"
+          mkdir -p "$PACK_DIR" "$RELEASE_DIR" "$VERIFY_DIR"
+
+          PACK_JSON="$(cd ui && npm pack --json --pack-destination "$PACK_DIR")"
+          PACKED_FILE="$(PACK_JSON="$PACK_JSON" node -e '
+            const arr = JSON.parse(process.env.PACK_JSON);
+            if (!Array.isArray(arr) || arr.length !== 1 || typeof arr[0].filename !== "string" || !arr[0].filename) {
+              console.error("Unexpected npm pack --json output:", process.env.PACK_JSON);
+              process.exit(1);
+            }
+            process.stdout.write(arr[0].filename);
+          ')"
+
+          mv "${PACK_DIR}/${PACKED_FILE}" "${RELEASE_DIR}/${TARBALL}"
+
+          # Verify unpacked tarball layout and exact version before publishing.
+          tar -xzf "${RELEASE_DIR}/${TARBALL}" -C "$VERIFY_DIR"
+          VERIFY_DIR="$VERIFY_DIR" node -e '
+            const fs = require("node:fs");
+            const path = require("node:path");
+            const root = path.join(process.env.VERIFY_DIR, "package");
+            const pkg = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"));
+            if (pkg.name !== "@danicat/mcp-app-kit-ui" || pkg.version !== process.env.VERSION) {
+              console.error(`Tarball package.json mismatch: ${pkg.name}@${pkg.version}, expected @danicat/mcp-app-kit-ui@${process.env.VERSION}`);
+              process.exit(1);
+            }
+            const required = [
+              "dist/index.js",
+              "dist/index.d.ts",
+              "dist/tokens.css",
+              "dist/primitives.css",
+              "dist/auth-setup.css",
+              "dist/smoke.js",
+              "dist/smoke-cli.js",
+            ];
+            for (const rel of required) {
+              const full = path.join(root, rel);
+              if (!fs.existsSync(full) || fs.statSync(full).size === 0) {
+                console.error(`Required tarball file missing or empty: ${rel}`);
+                process.exit(1);
+              }
+            }
+            for (const forbidden of ["src", "test", "node_modules"]) {
+              if (fs.existsSync(path.join(root, forbidden))) {
+                console.error(`Unexpected directory leaked into tarball: ${forbidden}`);
+                process.exit(1);
+              }
+            }
+            console.log(`Tarball layout OK: ${process.env.TARBALL}`);
+          '
+
+          (
+            cd "$RELEASE_DIR"
+            rm -f checksums.txt
+            LC_ALL=C sha256sum "${TARBALL}" > checksums.txt
+            sha256sum -c checksums.txt
+          )
+
+          SHA="$(sha256sum "${RELEASE_DIR}/${TARBALL}" | awk '{print $1}')"
+          echo "tarball-sha256=${SHA}" >> "$GITHUB_OUTPUT"
+          echo "Built ${RELEASE_DIR}/${TARBALL} (sha256:${SHA})"
+
+      - name: Publish GitHub Release and verify tarball HTTP 200
+        id: publish
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          TARBALL: ${{ steps.meta.outputs.tarball }}
+          IS_PRERELEASE: ${{ steps.meta.outputs.prerelease }}
+        run: |
+          set -euo pipefail
+          RELEASE_DIR="${RUNNER_TEMP}/release-artifacts"
+          ARGS=("release" "create" "$TAG" "${RELEASE_DIR}/${TARBALL}" "${RELEASE_DIR}/checksums.txt" "--title" "$TAG" "--generate-notes")
+          if [ "$IS_PRERELEASE" = "true" ]; then
+            ARGS+=("--prerelease")
+          fi
+          gh "${ARGS[@]}"
+
+          RELEASE_URL="$(gh release view "$TAG" --json url --jq .url)"
+          echo "release-url=${RELEASE_URL}" >> "$GITHUB_OUTPUT"
+
+          TARBALL_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/${TARBALL}"
+          curl -fsSI -L --retry 5 --retry-delay 2 --retry-all-errors "$TARBALL_URL" > /dev/null
+          echo "Published and verified HTTP 200: ${TARBALL_URL}"

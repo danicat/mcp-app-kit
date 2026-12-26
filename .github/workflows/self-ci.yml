@@ -107,7 +107,10 @@ jobs:
           go vet ./...
           go test -race -count=1 ./...
 
-      - name: Build, typecheck, and test UI package in clean isolated HOME
+      # Platform-independent UI package build/tests and example HTML rebuilds run strictly
+      # once on ubuntu-24.04; windows-latest verifies Go modules and the cross-platform launcher.
+      - name: Build, typecheck, and test UI package in clean isolated HOME (Linux only)
+        if: runner.os == 'Linux'
         shell: bash
         working-directory: ui
         run: |
@@ -166,7 +169,8 @@ jobs:
 
           node --test distribution/bin/launch.test.mjs
 
-      - name: Build and static-audit runnable examples
+      - name: Build and static-audit runnable examples (Linux only)
+        if: runner.os == 'Linux'
         shell: bash
         run: |
           set -euo pipefail

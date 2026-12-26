@@ -66,9 +66,9 @@ on:
         type: string
         default: 'danicat/mcp-app-kit'
       kit-ref:
-        description: 'Pinned git tag or commit SHA for canonical launcher check'
+        description: 'Git ref (branch, tag, or commit SHA) for canonical launcher check (defaults to main; pass a tag or SHA to pin)'
         type: string
-        default: 'v0.3.5'
+        default: 'main'
       go-test-args:
         description: 'Optional extra flags appended to go test -race -count=1'
         type: string

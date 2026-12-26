@@ -436,7 +436,7 @@ describe('launch.mjs unit helpers', () => {
 
   it('enforces https:// on release URLs while allowing only exact local loopback http:// hosts', () => {
     assert.equal(
-      validateReleaseUrl('https://github.com/danicat/mcp-app-kit/releases/download/v0.3.5').protocol,
+      validateReleaseUrl('https://github.com/danicat/mcp-app-kit/releases/download/v1.0.0').protocol,
       'https:',
     );
     assert.equal(validateReleaseUrl('http://127.0.0.1:8080/v1').hostname, '127.0.0.1');
