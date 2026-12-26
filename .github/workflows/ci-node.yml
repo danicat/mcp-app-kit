@@ -21,6 +21,10 @@ on:
         description: 'Node.js version'
         type: string
         default: '22'
+      node-dir:
+        description: 'Optional directory containing the Node package (package.json and package-lock.json)'
+        type: string
+        default: '.'
       build-cmd:
         description: 'Build command (runs on ubuntu-24.04; also runs on windows-latest unless windows-build-cmd is set)'
         type: string
@@ -274,9 +278,11 @@ jobs:
         with:
           node-version: ${{ inputs.node-version }}
           cache: npm
+          cache-dependency-path: ${{ inputs.node-dir == '.' && 'package-lock.json' || format('{0}/package-lock.json', inputs.node-dir) }}
 
       - name: Install dependencies
         shell: bash
+        working-directory: ${{ inputs.node-dir }}
         run: |
           set -euo pipefail
           npm ci
@@ -284,6 +290,7 @@ jobs:
       - name: Build project (Linux)
         if: runner.os == 'Linux' && inputs.build-cmd != ''
         shell: bash
+        working-directory: ${{ inputs.node-dir }}
         env:
           BUILD_CMD: ${{ inputs.build-cmd }}
         run: |
@@ -293,6 +300,7 @@ jobs:
       - name: Build UI bundle (Linux only)
         if: runner.os == 'Linux' && inputs.ui-build-cmd != ''
         shell: bash
+        working-directory: ${{ inputs.node-dir }}
         env:
           UI_BUILD_CMD: ${{ inputs.ui-build-cmd }}
         run: |
@@ -302,6 +310,7 @@ jobs:
       - name: Test UI bundle (Linux only)
         if: runner.os == 'Linux' && inputs.ui-test-cmd != ''
         shell: bash
+        working-directory: ${{ inputs.node-dir }}
         env:
           UI_TEST_CMD: ${{ inputs.ui-test-cmd }}
         run: |
@@ -311,6 +320,7 @@ jobs:
       - name: Build project (Windows)
         if: runner.os == 'Windows' && inputs.windows-build-cmd != 'skip' && (inputs.windows-build-cmd != '' || inputs.build-cmd != '')
         shell: bash
+        working-directory: ${{ inputs.node-dir }}
         env:
           WIN_BUILD_CMD: ${{ inputs.windows-build-cmd != '' && inputs.windows-build-cmd || inputs.build-cmd }}
         run: |
@@ -345,6 +355,7 @@ jobs:
 
       - name: Run tests in clean isolated HOME
         shell: bash
+        working-directory: ${{ inputs.node-dir }}
         env:
           TEST_CMD: ${{ runner.os == 'Windows' && inputs.windows-test-cmd != '' && inputs.windows-test-cmd || inputs.test-cmd }}
         run: |

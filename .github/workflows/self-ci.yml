@@ -169,6 +169,29 @@ jobs:
 
           node --test distribution/bin/launch.test.mjs
 
+      - name: Run reusable workflow unit tests in clean isolated HOME (Linux only)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          export GOPATH="${GOPATH:-$(go env GOPATH)}"
+          export GOMODCACHE="${GOMODCACHE:-$(go env GOMODCACHE)}"
+          export GOCACHE="${GOCACHE:-$(go env GOCACHE)}"
+          export GOPATH="${GOPATH:-${RUNNER_TEMP}/gopath}"
+          export GOMODCACHE="${GOMODCACHE:-${RUNNER_TEMP}/go-modcache}"
+          export GOCACHE="${GOCACHE:-${RUNNER_TEMP}/go-buildcache}"
+          mkdir -p "$GOMODCACHE" "$GOCACHE"
+
+          CLEAN_HOME="${RUNNER_TEMP}/clean-home-workflows"
+          rm -rf "$CLEAN_HOME"
+          mkdir -p "$CLEAN_HOME/.config" "$CLEAN_HOME/.cache"
+
+          export HOME="$CLEAN_HOME"
+          export XDG_CONFIG_HOME="$CLEAN_HOME/.config"
+          export XDG_CACHE_HOME="$CLEAN_HOME/.cache"
+
+          node --test distribution/workflows/workflows.test.mjs
+
       - name: Build and static-audit runnable examples (Linux only)
         if: runner.os == 'Linux'
         shell: bash
@@ -214,3 +237,16 @@ jobs:
       check-embedded-tracked: true
       kit-repo: ${{ github.repository }}
       kit-ref: ${{ github.sha }}
+
+  consumer-smoke-node:
+    name: Consumer Smoke (ci-node.yml)
+    uses: ./.github/workflows/ci-node.yml
+    with:
+      node-version: '22'
+      node-dir: 'ui'
+      build-cmd: 'npm run build'
+      ui-build-cmd: 'npm run typecheck'
+      windows-build-cmd: 'npm run build'
+      test-cmd: 'node --test test/theme.test.ts test/feedback.test.ts test/bind.test.ts test/smoke-audit.test.ts'
+      html-bundle-path: 'examples/global-ai/app.html'
+      skip-version-bump: false
