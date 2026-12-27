@@ -17,7 +17,14 @@ import { KIT_PRIMITIVES_CSS, KIT_SHADOW_BASE_CSS } from "./embedded-styles.js";
 import { dismissKitTooltips } from "./feedback.js";
 import { getDefaultModalStack, type ModalStack } from "./modal.js";
 import type { SettingsScope } from "./settings.js";
-import { syncHostThemeAttribute } from "./theme.js";
+import { syncHostThemeAttribute, type ThemePreference } from "./theme.js";
+
+export interface SettingsThemePreviewConfig {
+  /** Returns the currently committed theme preference captured when Settings opens. */
+  getCurrent: () => ThemePreference;
+  /** Applies a live preview theme (and restores the captured baseline on Cancel/Discard). */
+  apply: (preference: ThemePreference) => void;
+}
 
 export interface SettingsScopeConfig {
   /** Whether a workspace is currently bound. When false, "This Workspace" is disabled (or hidden). */
@@ -60,6 +67,28 @@ export interface SettingsDialogOptions {
   onOpen?: () => void;
   /** Optional callback fired when the dialog closes. */
   onClose?: () => void;
+  /**
+   * Enable Pattern A transactional mode: renders a single sticky bottom `Cancel` / `Save`
+   * footer strictly as the last element below scrollable body content, disables `Save` when
+   * clean, prompts before discarding unsaved edits on Escape/backdrop/Close/Cancel, and
+   * reverts any active live theme preview on Cancel/Discard. Defaults to `true` when `onSave`
+   * is supplied, otherwise `false`.
+   */
+  transactional?: boolean;
+  /** Primary footer button label in transactional mode. Defaults to `"Save"`. */
+  saveLabel?: string;
+  /** Secondary footer button label in transactional mode. Defaults to `"Cancel"`. */
+  cancelLabel?: string;
+  /** Atomic Save callback invoked when clicking `Save` in transactional mode. Rejections show an inline error without closing. */
+  onSave?: () => void | Promise<void>;
+  /** Automatically close the dialog after `onSave` resolves. Defaults to `true`. */
+  closeOnSave?: boolean;
+  /** Callback fired after the user cancels or confirms discarding unsaved edits (and after any live theme preview reverts). */
+  onDiscard?: () => void;
+  /** Live theme preview hook: captures the baseline theme on open and reverts automatically on Cancel/Discard. */
+  themePreview?: SettingsThemePreviewConfig;
+  /** Force-attach light-dismiss backdrop click listener even when `closedBy` exists (useful for tests). */
+  forceLightDismissFallback?: boolean;
 }
 
 export interface SettingsDialogHandle {
@@ -69,10 +98,28 @@ export interface SettingsDialogHandle {
   readonly dialog: HTMLDialogElement;
   /** Container for app-provided custom Settings body content (slotted into the Shadow DOM dialog). */
   readonly body: HTMLElement;
+  /** Sticky bottom `Cancel` / `Save` footer in transactional mode, or `null` in non-transactional mode. */
+  readonly footer: HTMLElement | null;
   /** Open Shadow Root isolating modal shell & AI auth card styles, or `null` in non-Shadow-DOM mocks. */
   readonly shadowRoot: ShadowRoot | null;
   open: () => void;
   close: () => void;
+  /** Requests closing the dialog, prompting before discarding unsaved edits when dirty in transactional mode. */
+  requestClose: () => void;
+  /** Returns whether transactional mode currently has unsaved edits. */
+  isDirty: () => boolean;
+  /** Sets transactional dirty state (`Save` is disabled while clean). */
+  setDirty: (dirty: boolean) => void;
+  /** Explicitly disables or enables `Save` in transactional mode (for example while awaiting model `Test`). */
+  setSaveDisabled: (disabled: boolean, reason?: string) => void;
+  /** Displays or clears an inline error banner inside the dialog. */
+  setError: (message: string | null) => void;
+  /** Applies a live theme preview that reverts automatically on Cancel/Discard unless saved. */
+  previewTheme: (preference: ThemePreference) => void;
+  /** Immediately reverts any active live theme preview back to the baseline captured on open. */
+  revertThemePreview: () => void;
+  /** Programmatically runs the transactional Save flow (no-op returning `false` when clean, disabled, or busy). */
+  save: () => Promise<boolean>;
   /** Returns the active two-tier settings scope (`"global"` or `"workspace"`). */
   getScope: () => SettingsScope;
   /** Switches the active settings scope (ignored if `"workspace"` is requested while unbound). */
@@ -85,6 +132,72 @@ export interface SettingsDialogHandle {
 }
 
 let dialogIdCounter = 0;
+const activeTransactionalToastOffsets = new WeakMap<Document, Map<string, number>>();
+
+function syncModalToastClearance(doc: Document): void {
+  const docEl = doc.documentElement;
+  if (!docEl || !docEl.style || typeof docEl.style.setProperty !== "function") {
+    return;
+  }
+  const map = activeTransactionalToastOffsets.get(doc);
+  if (!map || map.size === 0) {
+    activeTransactionalToastOffsets.delete(doc);
+    docEl.style.removeProperty?.("--kit-toast-modal-offset");
+    return;
+  }
+  let maxOffset = 0;
+  for (const val of map.values()) {
+    if (val > maxOffset) {
+      maxOffset = val;
+    }
+  }
+  docEl.style.setProperty("--kit-toast-modal-offset", `${maxOffset}px`);
+}
+
+function setModalToastClearance(doc: Document, id: string, offsetPx: number | null): void {
+  let map = activeTransactionalToastOffsets.get(doc);
+  if (offsetPx === null) {
+    if (!map) {
+      return;
+    }
+    map.delete(id);
+    syncModalToastClearance(doc);
+    return;
+  }
+  if (!map) {
+    map = new Map<string, number>();
+    activeTransactionalToastOffsets.set(doc, map);
+  }
+  map.set(id, Math.max(0, Math.round(offsetPx)));
+  syncModalToastClearance(doc);
+}
+
+function isDialogBackdropClick(dialog: HTMLDialogElement, event: Event): boolean {
+  const mouseEvent = event as MouseEvent;
+  if (mouseEvent.target !== dialog) {
+    return false;
+  }
+  if (typeof dialog.getBoundingClientRect !== "function") {
+    return false;
+  }
+  const rect = dialog.getBoundingClientRect();
+  const isInside =
+    rect.top <= mouseEvent.clientY &&
+    mouseEvent.clientY <= rect.top + rect.height &&
+    rect.left <= mouseEvent.clientX &&
+    mouseEvent.clientX <= rect.left + rect.width;
+  return !isInside;
+}
+
+function formatSettingsError(err: unknown, fallback: string): string {
+  if (err instanceof Error && err.message.trim().length > 0) {
+    return err.message.trim();
+  }
+  if (typeof err === "string" && err.trim().length > 0) {
+    return err.trim();
+  }
+  return fallback;
+}
 
 /**
  * Attaches the Modern Web Guidance light-dismiss backdrop click fallback for browsers
@@ -283,6 +396,19 @@ export function createSettingsDialog(
 ): SettingsDialogHandle {
   const doc = opts.document ?? document;
   const titleId = opts.titleId ?? `kit-settings-title-${++dialogIdCounter}`;
+  const isTransactional = opts.transactional ?? Boolean(opts.onSave);
+  const closeOnSave = opts.closeOnSave ?? true;
+  const saveLabelText = opts.saveLabel?.trim() || "Save";
+  const cancelLabelText = opts.cancelLabel?.trim() || "Cancel";
+
+  let dirty = false;
+  let saving = false;
+  let externalSaveDisabled = false;
+  let externalSaveDisabledReason = "";
+  let discardPromptVisible = false;
+  let toastClearanceHeld = false;
+  let baselinePreviewTheme: ThemePreference | null = null;
+  let hasActiveThemePreview = false;
 
   const host = doc.createElement("div");
   host.className = "kit-settings-host";
@@ -318,11 +444,6 @@ export function createSettingsDialog(
   closeBtn.className = "kit-btn kit-btn-ghost kit-btn-icon";
   closeBtn.setAttribute("aria-label", "Close settings");
   closeBtn.appendChild(createCloseIcon(doc));
-  closeBtn.addEventListener("click", () => {
-    if (dialog.open) {
-      dialog.close();
-    }
-  });
 
   header.appendChild(heading);
   header.appendChild(closeBtn);
@@ -394,6 +515,13 @@ export function createSettingsDialog(
     scopeGeneralBtn.setAttribute("data-kit-settings-scope", "global");
     scopeGeneralBtn.textContent = "General";
     scopeGeneralBtn.addEventListener("click", () => {
+      if (saving) {
+        return;
+      }
+      if (isTransactional && dirty && dialog.open && activeScope !== "global") {
+        showDiscardPrompt();
+        return;
+      }
       applyScope("global", true);
     });
 
@@ -404,9 +532,14 @@ export function createSettingsDialog(
     scopeWorkspaceBtn.setAttribute("data-kit-settings-scope", "workspace");
     scopeWorkspaceBtn.textContent = "This Workspace";
     scopeWorkspaceBtn.addEventListener("click", () => {
-      if (workspaceBound) {
-        applyScope("workspace", true);
+      if (saving || !workspaceBound) {
+        return;
       }
+      if (isTransactional && dirty && dialog.open && activeScope !== "workspace") {
+        showDiscardPrompt();
+        return;
+      }
+      applyScope("workspace", true);
     });
 
     scopeBar.appendChild(scopeGeneralBtn);
@@ -429,18 +562,92 @@ export function createSettingsDialog(
   if (shadowRoot) {
     const slotEl = doc.createElement("slot");
     dialogBody.appendChild(slotEl);
-
     shell.appendChild(dialogBody);
+  } else {
+    shell.appendChild(dialogBody);
+  }
+
+  // Inline error banner (always outside scrollable body so failures stay visible above the footer)
+  const errorEl = doc.createElement("div");
+  errorEl.className = "kit-status kit-status-error kit-settings-error";
+  errorEl.setAttribute("role", "alert");
+  errorEl.setAttribute("data-kit-settings-error", "true");
+  errorEl.hidden = true;
+  shell.appendChild(errorEl);
+
+  // Pattern A transactional inline unsaved-changes prompt + sticky bottom Cancel/Save footer (strictly last child)
+  let discardPromptEl: HTMLElement | null = null;
+  let discardKeepBtn: HTMLButtonElement | null = null;
+  let discardConfirmBtn: HTMLButtonElement | null = null;
+  let footerEl: HTMLElement | null = null;
+  let cancelBtn: HTMLButtonElement | null = null;
+  let saveBtn: HTMLButtonElement | null = null;
+
+  if (isTransactional) {
+    discardPromptEl = doc.createElement("div");
+    discardPromptEl.className = "kit-settings-discard-prompt";
+    discardPromptEl.setAttribute("role", "alertdialog");
+    discardPromptEl.setAttribute("aria-live", "assertive");
+    discardPromptEl.setAttribute("data-kit-settings-discard-prompt", "true");
+    discardPromptEl.hidden = true;
+
+    const discardText = doc.createElement("span");
+    discardText.className = "kit-settings-discard-text";
+    discardText.textContent = "You have unsaved changes. Discard them?";
+
+    const discardActions = doc.createElement("div");
+    discardActions.className = "kit-settings-discard-actions";
+
+    discardKeepBtn = doc.createElement("button");
+    discardKeepBtn.type = "button";
+    discardKeepBtn.className = "kit-btn";
+    discardKeepBtn.setAttribute("data-kit-settings-discard-action", "keep");
+    discardKeepBtn.textContent = "Keep editing";
+
+    discardConfirmBtn = doc.createElement("button");
+    discardConfirmBtn.type = "button";
+    discardConfirmBtn.className = "kit-btn kit-btn-danger";
+    discardConfirmBtn.setAttribute("data-kit-settings-discard-action", "discard");
+    discardConfirmBtn.textContent = "Discard changes";
+
+    discardActions.appendChild(discardKeepBtn);
+    discardActions.appendChild(discardConfirmBtn);
+    discardPromptEl.appendChild(discardText);
+    discardPromptEl.appendChild(discardActions);
+    shell.appendChild(discardPromptEl);
+
+    footerEl = doc.createElement("footer");
+    footerEl.className = "kit-settings-footer";
+    footerEl.setAttribute("data-kit-settings-footer", "true");
+
+    cancelBtn = doc.createElement("button");
+    cancelBtn.type = "button";
+    cancelBtn.className = "kit-btn";
+    cancelBtn.setAttribute("data-kit-settings-action", "cancel");
+    cancelBtn.textContent = cancelLabelText;
+
+    saveBtn = doc.createElement("button");
+    saveBtn.type = "button";
+    saveBtn.className = "kit-btn kit-btn-primary";
+    saveBtn.setAttribute("data-kit-settings-action", "save");
+    saveBtn.textContent = saveLabelText;
+    saveBtn.disabled = true;
+
+    footerEl.appendChild(cancelBtn);
+    footerEl.appendChild(saveBtn);
+    shell.appendChild(footerEl);
+  }
+
+  if (shadowRoot) {
     dialog.appendChild(shell);
     shadowRoot.appendChild(dialog);
 
     // Light-DOM container projected into `<slot>` so app-provided custom body content
-    // retains access to the app's own stylesheets while the modal shell & AI card stay isolated.
+    // retains access to the app's own stylesheets while the modal shell, AI card, and footer stay isolated.
     customBody = doc.createElement("div");
     customBody.className = "kit-settings-custom-body";
     host.appendChild(customBody);
   } else {
-    shell.appendChild(dialogBody);
     dialog.appendChild(shell);
     host.appendChild(dialog);
     customBody = dialogBody;
@@ -457,16 +664,299 @@ export function createSettingsDialog(
   const modalStack = opts.modalStack ?? getDefaultModalStack();
   const stackEntryId = `kit-settings-dialog-${titleId}`;
 
-  const detachFallback = attachDialogLightDismissFallback(dialog);
+  const setError = (message: string | null): void => {
+    const clean = message?.trim() ?? "";
+    if (!clean) {
+      errorEl.hidden = true;
+      errorEl.textContent = "";
+      return;
+    }
+    errorEl.textContent = clean;
+    errorEl.hidden = false;
+  };
+
+  const hideDiscardPrompt = (): void => {
+    discardPromptVisible = false;
+    if (discardPromptEl) {
+      discardPromptEl.hidden = true;
+    }
+  };
+
+  const showDiscardPrompt = (): void => {
+    if (!discardPromptEl) {
+      return;
+    }
+    discardPromptVisible = true;
+    discardPromptEl.hidden = false;
+    discardKeepBtn?.focus?.();
+  };
+
+  const syncTransactionalControls = (): void => {
+    if (!isTransactional) {
+      return;
+    }
+    dialog.setAttribute("data-dirty", String(dirty));
+    dialog.setAttribute("closedby", dirty || saving ? "closerequest" : "any");
+    if (saveBtn) {
+      const blocked = saving || !dirty || externalSaveDisabled;
+      saveBtn.disabled = blocked;
+      saveBtn.textContent = saving ? "Saving..." : saveLabelText;
+      if (externalSaveDisabled && externalSaveDisabledReason) {
+        saveBtn.setAttribute("data-kit-tooltip", externalSaveDisabledReason);
+      } else {
+        saveBtn.removeAttribute?.("data-kit-tooltip");
+      }
+    }
+    if (cancelBtn) {
+      cancelBtn.disabled = saving;
+    }
+    closeBtn.disabled = saving;
+    if (discardKeepBtn) {
+      discardKeepBtn.disabled = saving;
+    }
+    if (discardConfirmBtn) {
+      discardConfirmBtn.disabled = saving;
+    }
+    if (scopeGeneralBtn) {
+      scopeGeneralBtn.disabled = saving;
+    }
+    if (scopeWorkspaceBtn) {
+      scopeWorkspaceBtn.disabled = saving || !workspaceBound;
+    }
+  };
+
+  let footerResizeObserver: ResizeObserver | null = null;
+  let toastResizeWin: Window | null = null;
+
+  const measureFooterToastOffset = (): number => {
+    const fallbackOffset = 92;
+    if (!footerEl || typeof footerEl.getBoundingClientRect !== "function") {
+      return fallbackOffset;
+    }
+    const win =
+      doc.defaultView ?? (typeof window !== "undefined" ? window : null);
+    const viewportH = win?.innerHeight ?? 0;
+    if (viewportH <= 0) {
+      return fallbackOffset;
+    }
+    const rect = footerEl.getBoundingClientRect();
+    if (!rect || rect.height <= 0 || rect.top <= 0) {
+      return fallbackOffset;
+    }
+    const rawOffset = Math.ceil(viewportH - rect.top + 8);
+    const maxSafe = Math.max(fallbackOffset, viewportH - 140);
+    return Math.max(fallbackOffset, Math.min(rawOffset, maxSafe));
+  };
+
+  const updateToastClearance = (): void => {
+    if (!toastClearanceHeld || !isTransactional) {
+      return;
+    }
+    setModalToastClearance(doc, stackEntryId, measureFooterToastOffset());
+  };
+
+  const acquireToastClearance = (): void => {
+    if (!isTransactional) {
+      return;
+    }
+    toastClearanceHeld = true;
+    updateToastClearance();
+    if (
+      footerEl &&
+      typeof ResizeObserver === "function" &&
+      !footerResizeObserver
+    ) {
+      footerResizeObserver = new ResizeObserver(() => {
+        updateToastClearance();
+      });
+      footerResizeObserver.observe(dialog);
+      footerResizeObserver.observe(footerEl);
+    }
+    const win =
+      doc.defaultView ?? (typeof window !== "undefined" ? window : null);
+    if (win && !toastResizeWin) {
+      toastResizeWin = win;
+      win.addEventListener("resize", updateToastClearance);
+    }
+  };
+
+  const releaseToastClearance = (): void => {
+    if (footerResizeObserver) {
+      footerResizeObserver.disconnect();
+      footerResizeObserver = null;
+    }
+    if (toastResizeWin) {
+      toastResizeWin.removeEventListener("resize", updateToastClearance);
+      toastResizeWin = null;
+    }
+    if (toastClearanceHeld) {
+      toastClearanceHeld = false;
+      setModalToastClearance(doc, stackEntryId, null);
+    }
+  };
+
+  const revertThemePreview = (): void => {
+    if (hasActiveThemePreview && baselinePreviewTheme !== null) {
+      const restore = baselinePreviewTheme;
+      hasActiveThemePreview = false;
+      opts.themePreview?.apply(restore);
+    }
+  };
+
+  const previewTheme = (preference: ThemePreference): void => {
+    if (!opts.themePreview) {
+      return;
+    }
+    if (baselinePreviewTheme === null) {
+      baselinePreviewTheme = opts.themePreview.getCurrent();
+    }
+    hasActiveThemePreview = true;
+    opts.themePreview.apply(preference);
+  };
+
+  const closeImmediately = (): void => {
+    hideDiscardPrompt();
+    setError(null);
+    if (dialog.open) {
+      dialog.close();
+    }
+  };
+
+  const discardAndClose = (): void => {
+    if (saving) {
+      return;
+    }
+    revertThemePreview();
+    dirty = false;
+    externalSaveDisabled = false;
+    externalSaveDisabledReason = "";
+    hideDiscardPrompt();
+    setError(null);
+    syncTransactionalControls();
+    opts.onDiscard?.();
+    if (dialog.open) {
+      dialog.close();
+    }
+  };
+
+  const requestClose = (): void => {
+    if (saving || !dialog.open) {
+      return;
+    }
+    if (isTransactional && dirty) {
+      showDiscardPrompt();
+      return;
+    }
+    revertThemePreview();
+    closeImmediately();
+  };
+
+  const setDirty = (nextDirty: boolean): void => {
+    dirty = Boolean(nextDirty);
+    if (!dirty) {
+      hideDiscardPrompt();
+    }
+    syncTransactionalControls();
+  };
+
+  const setSaveDisabled = (disabled: boolean, reason?: string): void => {
+    externalSaveDisabled = Boolean(disabled);
+    externalSaveDisabledReason = reason?.trim() ?? "";
+    syncTransactionalControls();
+  };
+
+  const save = async (): Promise<boolean> => {
+    if (!isTransactional || saving || !dirty || externalSaveDisabled) {
+      return false;
+    }
+    hideDiscardPrompt();
+    setError(null);
+    saving = true;
+    syncTransactionalControls();
+
+    try {
+      await opts.onSave?.();
+      dirty = false;
+      hasActiveThemePreview = false;
+      if (opts.themePreview) {
+        baselinePreviewTheme = opts.themePreview.getCurrent();
+      }
+      externalSaveDisabled = false;
+      externalSaveDisabledReason = "";
+      saving = false;
+      syncTransactionalControls();
+      if (closeOnSave && dialog.open) {
+        dialog.close();
+      }
+      return true;
+    } catch (err) {
+      saving = false;
+      setError(formatSettingsError(err, "Failed to save settings."));
+      syncTransactionalControls();
+      return false;
+    }
+  };
+
+  closeBtn.addEventListener("click", () => {
+    requestClose();
+  });
+
+  cancelBtn?.addEventListener("click", () => {
+    requestClose();
+  });
+
+  saveBtn?.addEventListener("click", () => {
+    void save();
+  });
+
+  discardKeepBtn?.addEventListener("click", () => {
+    hideDiscardPrompt();
+  });
+
+  discardConfirmBtn?.addEventListener("click", () => {
+    discardAndClose();
+  });
+
+  const detachFallback = isTransactional
+    ? (() => {
+        const onBackdropClick = (event: Event): void => {
+          if (!dialog.open || !modalStack.isTop(stackEntryId)) {
+            return;
+          }
+          if (!isDialogBackdropClick(dialog, event)) {
+            return;
+          }
+          requestClose();
+        };
+        dialog.addEventListener("click", onBackdropClick);
+        return () => {
+          dialog.removeEventListener("click", onBackdropClick);
+        };
+      })()
+    : attachDialogLightDismissFallback(dialog, {
+        force: opts.forceLightDismissFallback,
+      });
 
   const onDialogCancel = (event: Event): void => {
     if (!modalStack.isTop(stackEntryId)) {
       event.preventDefault();
+      return;
+    }
+    if (isTransactional && (saving || dirty || discardPromptVisible)) {
+      event.preventDefault();
+      if (!saving && dirty) {
+        showDiscardPrompt();
+      }
     }
   };
   dialog.addEventListener("cancel", onDialogCancel);
 
   const onDialogClose = (): void => {
+    releaseToastClearance();
+    hideDiscardPrompt();
+    if (hasActiveThemePreview) {
+      revertThemePreview();
+    }
     modalStack.remove(stackEntryId);
     opts.onClose?.();
   };
@@ -475,14 +965,23 @@ export function createSettingsDialog(
   const open = (): void => {
     if (!dialog.open) {
       dismissKitTooltips(doc);
+      hideDiscardPrompt();
+      setError(null);
+      dirty = false;
+      externalSaveDisabled = false;
+      externalSaveDisabledReason = "";
+      hasActiveThemePreview = false;
+      baselinePreviewTheme = opts.themePreview ? opts.themePreview.getCurrent() : null;
+      syncTransactionalControls();
       dialog.showModal();
+      if (isTransactional) {
+        acquireToastClearance();
+      }
       modalStack.push({
         id: stackEntryId,
         dialog,
         close: () => {
-          if (dialog.open) {
-            dialog.close();
-          }
+          requestClose();
         },
       });
       opts.onOpen?.();
@@ -490,9 +989,12 @@ export function createSettingsDialog(
   };
 
   const close = (): void => {
-    if (dialog.open) {
-      dialog.close();
-    }
+    revertThemePreview();
+    dirty = false;
+    externalSaveDisabled = false;
+    externalSaveDisabledReason = "";
+    syncTransactionalControls();
+    closeImmediately();
   };
 
   const shortcutTarget =
@@ -510,10 +1012,14 @@ export function createSettingsDialog(
       !keyEvent.altKey &&
       !keyEvent.shiftKey
     ) {
-      keyEvent.preventDefault();
       if (dialog.open) {
-        close();
+        if (!modalStack.isTop(stackEntryId)) {
+          return;
+        }
+        keyEvent.preventDefault();
+        requestClose();
       } else {
+        keyEvent.preventDefault();
         open();
       }
     }
@@ -538,7 +1044,14 @@ export function createSettingsDialog(
     const nextCard = renderAIAuthCard(
       status,
       () => {
-        close();
+        if (saving) {
+          return;
+        }
+        if (isTransactional && dirty) {
+          showDiscardPrompt();
+          return;
+        }
+        closeImmediately();
         handler?.();
       },
       doc,
@@ -552,13 +1065,24 @@ export function createSettingsDialog(
     return nextCard;
   };
 
+  syncTransactionalControls();
+
   return {
     element: host,
     dialog,
     body: customBody,
+    footer: footerEl,
     shadowRoot,
     open,
     close,
+    requestClose,
+    isDirty: () => dirty,
+    setDirty,
+    setSaveDisabled,
+    setError,
+    previewTheme,
+    revertThemePreview,
+    save,
     getScope: () => activeScope,
     setScope: (scope: SettingsScope) => {
       applyScope(scope, true);
@@ -577,6 +1101,8 @@ export function createSettingsDialog(
     renderAIAuthCard: (status, onConfigure) => mountAIAuthCard(status, onConfigure),
     setAuthStatus: (status, onConfigure) => mountAIAuthCard(status, onConfigure),
     destroy: () => {
+      releaseToastClearance();
+      revertThemePreview();
       if (shouldBindShortcut && shortcutTarget) {
         shortcutTarget.removeEventListener("keydown", onKeyDown);
       }

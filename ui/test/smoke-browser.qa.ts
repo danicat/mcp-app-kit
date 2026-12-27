@@ -1077,4 +1077,277 @@ describe("smoke-browser (opt-in local real-Chromium QA)", () => {
       await rm(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it("real Chromium (requireBrowser: true) verifies Pattern A transactional Settings, Escape/backdrop discard prompt, live theme preview revert, form-mode Model Picker Test-before-Save, and toast clearance above Settings footer", async () => {
+    const http = await import("node:http");
+    const distDir = resolve(import.meta.dirname, "../dist");
+    const tokensCss = await readFile(join(distDir, "tokens.css"), "utf8");
+    const primitivesCss = await readFile(join(distDir, "primitives.css"), "utf8");
+
+    const html = `<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="utf-8" />
+  <style>${tokensCss}\n${primitivesCss}</style>
+</head>
+<body style="margin:0;padding:16px;background:var(--ui-bg);color:var(--ui-text);">
+  <button id="open-settings" type="button" class="kit-btn">Open Settings</button>
+  <button id="fire-toast" type="button" class="kit-btn">Fire Toast</button>
+  <script type="module">
+    import { applyThemePreference } from "/dist/theme.js";
+    import { createSettingsDialog } from "/dist/settings-dialog.js";
+    import { createModelSelector } from "/dist/model-picker.js";
+    import { showToast } from "/dist/feedback.js";
+
+    let committedTheme = "light";
+    let draftTheme = "light";
+    const savedEvents = [];
+    const testedModels = [];
+
+    const settings = createSettingsDialog({
+      title: "Settings",
+      transactional: true,
+      themePreview: {
+        getCurrent: () => committedTheme,
+        apply: (pref) => applyThemePreference(pref),
+      },
+      onDiscard: () => {
+        draftTheme = committedTheme;
+        themeSelect.value = committedTheme;
+        modelSelector.revert();
+        syncDirty();
+      },
+      onSave: async () => {
+        const nextModel = modelSelector.getModelId();
+        if (modelSelector.isDirty()) {
+          if (!modelSelector.canSave()) {
+            throw new Error("Run Test before saving modified model ID.");
+          }
+          modelSelector.markSaved(nextModel);
+        }
+        committedTheme = draftTheme;
+        applyThemePreference(committedTheme);
+        savedEvents.push({ theme: committedTheme, model: modelSelector.getModelId() });
+        showToast({ id: "pattern-a-saved", tone: "success", title: "Saved", message: "Settings committed." });
+      },
+    });
+
+    function syncDirty() {
+      const modelDirty = modelSelector.isDirty();
+      settings.setDirty(modelDirty || draftTheme !== committedTheme);
+      settings.setSaveDisabled(modelDirty && !modelSelector.canSave(), "Test modified model first");
+    }
+
+    const modelSelector = createModelSelector({
+      mode: "form",
+      defaultModel: "fake-model-alpha",
+      onChange: () => syncDirty(),
+      onTest: async (modelId) => {
+        testedModels.push(modelId);
+        return { ok: true, latencyMs: 12, message: "Verified " + modelId };
+      },
+    });
+
+    const themeSelect = document.createElement("select");
+    themeSelect.id = "draft-theme-select";
+    themeSelect.className = "kit-input";
+    for (const val of ["light", "dark"]) {
+      const opt = document.createElement("option");
+      opt.value = val;
+      opt.textContent = val;
+      themeSelect.appendChild(opt);
+    }
+    themeSelect.addEventListener("change", () => {
+      draftTheme = themeSelect.value;
+      settings.previewTheme(draftTheme);
+      syncDirty();
+    });
+
+    settings.body.appendChild(modelSelector.element);
+    settings.body.appendChild(themeSelect);
+
+    document.getElementById("open-settings").addEventListener("click", () => settings.open());
+    document.getElementById("fire-toast").addEventListener("click", () => {
+      showToast({ id: "modal-toast", tone: "info", title: "Notice", message: "Toast above modal footer." });
+    });
+
+    window.__patternA = {
+      settings,
+      modelSelector,
+      savedEvents,
+      testedModels,
+      getCommittedTheme: () => committedTheme,
+      triggerToast: () => showToast({ id: "modal-toast", tone: "info", title: "Notice", message: "Toast above modal footer." }),
+    };
+  </script>
+</body>
+</html>`;
+
+    const server = http.createServer(async (req, res) => {
+      const urlPath = (req.url || "/").split("?")[0] ?? "/";
+      if (urlPath === "/" || urlPath === "/pattern-a.html") {
+        res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+        res.end(html);
+        return;
+      }
+      if (urlPath.startsWith("/dist/") && !urlPath.includes("..")) {
+        try {
+          const file = await readFile(join(distDir, urlPath.slice("/dist/".length)), "utf8");
+          res.writeHead(200, { "Content-Type": "application/javascript; charset=utf-8" });
+          res.end(file);
+          return;
+        } catch {
+          res.writeHead(404);
+          res.end("not found");
+          return;
+        }
+      }
+      res.writeHead(404);
+      res.end("not found");
+    });
+
+    await new Promise<void>((resolveListen) => server.listen(0, "127.0.0.1", () => resolveListen()));
+    const addr = server.address();
+    const port = typeof addr === "object" && addr ? addr.port : 0;
+    const baseUrl = `http://127.0.0.1:${port}/pattern-a.html`;
+
+    try {
+      const { chromium } = await import("playwright-core");
+      const execPath = await detectChromiumExecutable();
+      assert.ok(execPath, "Real Chromium executable must be available for QA test");
+      const browser = await chromium.launch({ executablePath: execPath, headless: true });
+      try {
+        for (const width of [380, 420]) {
+          const context = await browser.newContext({ viewport: { width, height: 760 } });
+          const page = await context.newPage();
+          await page.goto(baseUrl, { waitUntil: "networkidle" });
+
+          // Open Settings clean -> footer strictly last, Save disabled, zero presets, zero internal model Save
+          await page.click("#open-settings");
+          const initialAudit = await page.evaluate(() => {
+            const host = document.querySelector<HTMLElement>(".kit-settings-host");
+            const sr = host?.shadowRoot;
+            const shell = sr?.querySelector<HTMLElement>(".kit-settings-shell");
+            const footer = sr?.querySelector<HTMLElement>('footer[data-kit-settings-footer="true"]');
+            const saveBtn = sr?.querySelector<HTMLButtonElement>('button[data-kit-settings-action="save"]');
+            const presetCount = document.querySelectorAll(".kit-model-preset-btn").length;
+            const internalSaveCount = document.querySelectorAll('button[data-kit-model-action="save"]').length;
+            return {
+              footerIsLast: Boolean(shell && footer && shell.lastElementChild === footer),
+              saveDisabled: Boolean(saveBtn?.disabled),
+              presetCount,
+              internalSaveCount,
+            };
+          });
+          assert.deepEqual(initialAudit, {
+            footerIsLast: true,
+            saveDisabled: true,
+            presetCount: 0,
+            internalSaveCount: 0,
+          });
+
+          // Live theme preview dark -> Escape while dirty shows discard prompt instead of closing
+          await page.selectOption("#draft-theme-select", "dark");
+          assert.equal(await page.evaluate(() => document.documentElement.getAttribute("data-theme")), "dark");
+
+          await page.keyboard.press("Escape");
+          const afterEscape = await page.evaluate(() => {
+            const sr = document.querySelector<HTMLElement>(".kit-settings-host")?.shadowRoot;
+            const dialog = sr?.querySelector<HTMLDialogElement>("dialog.kit-settings-dialog");
+            const prompt = sr?.querySelector<HTMLElement>('[data-kit-settings-discard-prompt="true"]');
+            return { open: Boolean(dialog?.open), promptHidden: Boolean(prompt?.hidden) };
+          });
+          assert.deepEqual(afterEscape, { open: true, promptHidden: false });
+
+          // Keep editing -> then click backdrop (x=4, y=4 outside dialog) -> also shows discard prompt
+          await page.evaluate(() => {
+            const sr = document.querySelector<HTMLElement>(".kit-settings-host")?.shadowRoot;
+            sr?.querySelector<HTMLButtonElement>('button[data-kit-settings-discard-action="keep"]')?.click();
+          });
+          await page.mouse.click(4, 4);
+          const afterBackdrop = await page.evaluate(() => {
+            const sr = document.querySelector<HTMLElement>(".kit-settings-host")?.shadowRoot;
+            const dialog = sr?.querySelector<HTMLDialogElement>("dialog.kit-settings-dialog");
+            const prompt = sr?.querySelector<HTMLElement>('[data-kit-settings-discard-prompt="true"]');
+            return { open: Boolean(dialog?.open), promptHidden: Boolean(prompt?.hidden) };
+          });
+          assert.deepEqual(afterBackdrop, { open: true, promptHidden: false });
+
+          // Discard changes -> closes dialog and reverts live theme preview back to light
+          await page.evaluate(() => {
+            const sr = document.querySelector<HTMLElement>(".kit-settings-host")?.shadowRoot;
+            sr?.querySelector<HTMLButtonElement>('button[data-kit-settings-discard-action="discard"]')?.click();
+          });
+          const afterDiscard = await page.evaluate(() => {
+            const sr = document.querySelector<HTMLElement>(".kit-settings-host")?.shadowRoot;
+            const dialog = sr?.querySelector<HTMLDialogElement>("dialog.kit-settings-dialog");
+            return {
+              open: Boolean(dialog?.open),
+              theme: document.documentElement.getAttribute("data-theme"),
+            };
+          });
+          assert.deepEqual(afterDiscard, { open: false, theme: "light" });
+
+          // Reopen -> edit custom model ID -> bottom Save blocked until live Test passes -> Save commits + toast clears footer
+          await page.click("#open-settings");
+          await page.fill("input.kit-model-input", "fake-model-beta");
+          const beforeTestSaveDisabled = await page.evaluate(() => {
+            const sr = document.querySelector<HTMLElement>(".kit-settings-host")?.shadowRoot;
+            return Boolean(sr?.querySelector<HTMLButtonElement>('button[data-kit-settings-action="save"]')?.disabled);
+          });
+          assert.equal(beforeTestSaveDisabled, true, "Bottom Save must stay disabled until modified model passes Test");
+
+          // Fire toast while Settings dialog is open and verify toast clears footer cleanly
+          await page.evaluate(() => (window as unknown as { __patternA: { triggerToast: () => void } }).__patternA.triggerToast());
+          const clearance = await page.evaluate(() => {
+            const toastCard = document.querySelector<HTMLElement>(".kit-toast-host")?.shadowRoot?.querySelector<HTMLElement>(".kit-toast");
+            const footer = document.querySelector<HTMLElement>(".kit-settings-host")?.shadowRoot?.querySelector<HTMLElement>('footer[data-kit-settings-footer="true"]');
+            if (!toastCard || !footer) return null;
+            const t = toastCard.getBoundingClientRect();
+            const f = footer.getBoundingClientRect();
+            return { toastBottom: t.bottom, footerTop: f.top, overlapsFooter: t.bottom > f.top && t.top < f.bottom };
+          });
+          assert.ok(clearance, "Expected both toast and Settings footer rects");
+          assert.equal(
+            clearance.overlapsFooter,
+            false,
+            `Toast (bottom=${clearance.toastBottom}) must not overlap Settings footer (top=${clearance.footerTop}) at ${width}px`,
+          );
+
+          // Click inline Test -> unlocks bottom Save -> click bottom Save -> commits atomically
+          await page.click('button[data-kit-model-action="test"]');
+          await page.waitForFunction(() => {
+            const sr = document.querySelector<HTMLElement>(".kit-settings-host")?.shadowRoot;
+            const btn = sr?.querySelector<HTMLButtonElement>('button[data-kit-settings-action="save"]');
+            return Boolean(btn && !btn.disabled);
+          });
+          await page.evaluate(() => {
+            const sr = document.querySelector<HTMLElement>(".kit-settings-host")?.shadowRoot;
+            sr?.querySelector<HTMLButtonElement>('button[data-kit-settings-action="save"]')?.click();
+          });
+          const finalState = await page.evaluate(() => {
+            const api = (window as unknown as { __patternA: { savedEvents: unknown[]; testedModels: string[] } }).__patternA;
+            const sr = document.querySelector<HTMLElement>(".kit-settings-host")?.shadowRoot;
+            return {
+              open: Boolean(sr?.querySelector<HTMLDialogElement>("dialog.kit-settings-dialog")?.open),
+              testedModels: api.testedModels,
+              savedEvents: api.savedEvents,
+            };
+          });
+          assert.deepEqual(finalState, {
+            open: false,
+            testedModels: ["fake-model-beta"],
+            savedEvents: [{ theme: "light", model: "fake-model-beta" }],
+          });
+
+          await context.close();
+        }
+      } finally {
+        await browser.close();
+      }
+    } finally {
+      server.closeAllConnections?.();
+      await new Promise<void>((resolveClose) => server.close(() => resolveClose()));
+    }
+  });
 });

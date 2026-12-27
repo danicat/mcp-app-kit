@@ -101,6 +101,7 @@ export {
   createSettingsDialog,
   type DialogLightDismissFallbackOptions,
   type SettingsScopeConfig,
+  type SettingsThemePreviewConfig,
   type SettingsDialogOptions,
   type SettingsDialogHandle,
 } from "./settings-dialog.js";
@@ -188,6 +189,8 @@ export {
   normalizeModelId,
   isValidModelId,
   createModelSelector,
+  type ModelSelectorMode,
+  type ModelSelectorChangeState,
   type ModelTestResult,
   type ModelSelectorSnapshot,
   type ModelSelectorOptions,

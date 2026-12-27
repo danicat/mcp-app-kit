@@ -303,4 +303,86 @@ describe("model-picker: createModelSelector", () => {
 
     selector.destroy();
   });
+
+  it("supports mode: 'form' with zero internal Save button, zero presets, and onChange Test-before-Save gating", async () => {
+    const doc = createFakeDocument();
+    const events: Array<{ id: string; dirty: boolean; valid: boolean; verified: boolean; canSave: boolean }> = [];
+    const tested: string[] = [];
+
+    const selector = createModelSelector({
+      mode: "form",
+      defaultModel: "fake-model-alpha",
+      onChange: (modelId, st) => {
+        events.push({
+          id: modelId,
+          dirty: st.dirty,
+          valid: st.valid,
+          verified: st.verified,
+          canSave: st.canSave,
+        });
+      },
+      onTest: async (modelId) => {
+        tested.push(modelId);
+        if (modelId === "fake-broken-model") {
+          return { ok: false, message: "404 NOT_FOUND" };
+        }
+        return { ok: true, latencyMs: 55 };
+      },
+      document: doc,
+    });
+
+    const root = selector.element as unknown as FakeEl;
+    assert.equal(root.getAttribute("data-kit-model-mode"), "form");
+    assert.equal(findAll(root, (n) => n.getAttribute("data-kit-model-action") === "save").length, 0);
+    assert.equal(findAll(root, (n) => n.className.includes("kit-model-preset")).length, 0);
+    const testBtn = findAll(root, (n) => n.getAttribute("data-kit-model-action") === "test")[0];
+    const input = findAll(root, (n) => n.tagName === "input")[0];
+    assert.ok(testBtn && input);
+
+    // Initial state: clean & valid
+    assert.equal(selector.isDirty(), false);
+    assert.equal(selector.canSave(), true);
+
+    // Modifying model ID marks dirty & unverified (canSave=false) until live Test passes
+    input.value = "fake-model-beta";
+    input.emit("input");
+    assert.equal(selector.isDirty(), true);
+    assert.equal(selector.isVerified(), false);
+    assert.equal(selector.canSave(), false);
+    assert.equal(events[events.length - 1]?.canSave, false);
+
+    // Running live Test passes -> unlocks canSave=true and notifies parent Settings form
+    const res = await selector.testCurrentModel();
+    assert.equal(res.ok, true);
+    assert.deepEqual(tested, ["fake-model-beta"]);
+    assert.equal(selector.isVerified(), true);
+    assert.equal(selector.canSave(), true);
+    assert.equal(events[events.length - 1]?.canSave, true);
+
+    // Parent Settings calls markSaved() after atomic Save -> clean again
+    selector.markSaved("fake-model-beta");
+    assert.equal(selector.isDirty(), false);
+    assert.equal(selector.getModelId(), "fake-model-beta");
+
+    // Failed Test on another edit keeps canSave=false, and revert() restores saved model
+    input.value = "fake-broken-model";
+    input.emit("input");
+    const fail = await selector.testCurrentModel();
+    assert.equal(fail.ok, false);
+    assert.equal(selector.canSave(), false);
+
+    selector.revert();
+    assert.equal(selector.getModelId(), "fake-model-beta");
+    assert.equal(selector.isDirty(), false);
+
+    // Standalone mode without onSave fails fast
+    assert.throws(() =>
+      createModelSelector({
+        defaultModel: "fake-model-alpha",
+        document: doc,
+      }),
+    );
+
+    selector.destroy();
+  });
 });

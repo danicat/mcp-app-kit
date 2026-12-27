@@ -232,11 +232,22 @@ function bootstrap(): void {
   let pollTimer: number | null = null;
   let pollInFlight = false;
 
-  // Interactive workspace preferences managed inside Settings
+  // Interactive workspace preferences managed atomically inside Pattern A Settings
   let themePreference: ThemePreference = "system";
+  let draftThemePreference: ThemePreference = "system";
   let themeBinding: ThemeBindingHandle | null = null;
   let defaultJobSteps = DEFAULT_JOB_STEPS;
+  let draftJobSteps = DEFAULT_JOB_STEPS;
   let autoScrollLogs = true;
+  let draftAutoScrollLogs = true;
+
+  function applyLiveTheme(next: ThemePreference): void {
+    if (themeBinding) {
+      themeBinding.setPreference(next);
+    } else {
+      applyThemePreference(next);
+    }
+  }
 
   const initialStatus: AuthStatusSnapshot = {
     configured: false,
@@ -343,12 +354,80 @@ function bootstrap(): void {
     });
   }
 
-  // Mount Shadow-DOM-isolated Settings <dialog closedby="any"> host coordinated on modalStack
+  let pendingServerPrefs: ServerPreferencesSnapshot | null = null;
+
+  // Mount Shadow-DOM-isolated Pattern A transactional Settings <dialog closedby="any">
   const settings = createSettingsDialog({
     title: "Settings",
     mountParent: null,
     modalStack,
+    transactional: true,
     onConfigureAuth: () => openConfigureAppAI(),
+    themePreview: {
+      getCurrent: () => themePreference,
+      apply: (pref) => applyLiveTheme(pref),
+    },
+    onOpen: () => {
+      if (pendingServerPrefs) {
+        const queued = pendingServerPrefs;
+        pendingServerPrefs = null;
+        applyServerPreferences(queued, true);
+      } else {
+        modelSelector.revert();
+      }
+      resetDraftPreferencesToCommitted();
+    },
+    onDiscard: () => {
+      modelSelector.revert();
+      if (pendingServerPrefs) {
+        const queued = pendingServerPrefs;
+        pendingServerPrefs = null;
+        applyServerPreferences(queued, true);
+      }
+      resetDraftPreferencesToCommitted();
+    },
+    onSave: async () => {
+      const modelDirty = modelSelector.isDirty();
+      const nextModel = modelSelector.getModelId();
+      if (modelDirty) {
+        if (!modelSelector.canSave()) {
+          throw new Error(
+            modelSelector.isValid()
+              ? `Run Test to verify ${nextModel} before saving.`
+              : "Enter a valid model ID before saving.",
+          );
+        }
+        const scope = settings.getScope();
+        if (connected) {
+          const res = await callAppTool("save_ai_model", {
+            model: nextModel,
+            scope,
+          });
+          if (res.isError) {
+            throw new Error(extractToolText(res) || `Could not save model ${nextModel}.`);
+          }
+          const out = res.structuredContent as ServerSaveModelOutput | undefined;
+          if (out?.preferences) {
+            applyServerPreferences(out.preferences, true);
+          }
+        }
+        modelSelector.markSaved(nextModel);
+      }
+
+      themePreference = draftThemePreference;
+      defaultJobSteps = draftJobSteps;
+      autoScrollLogs = draftAutoScrollLogs;
+      applyLiveTheme(themePreference);
+
+      showToast({
+        id: "settings-saved",
+        tone: "success",
+        title: "Settings saved",
+        message: modelDirty
+          ? `Saved preferences and model ${nextModel}.`
+          : "Updated workspace preferences.",
+      });
+    },
   });
   document.body.appendChild(settings.element);
 
@@ -360,10 +439,18 @@ function bootstrap(): void {
     return typeof value === "string" && value.trim().length > 0 ? value.trim() : undefined;
   }
 
-  function applyServerPreferences(prefs: ServerPreferencesSnapshot | undefined): void {
+  function applyServerPreferences(
+    prefs: ServerPreferencesSnapshot | undefined,
+    force = false,
+  ): void {
     if (!prefs || typeof prefs !== "object") {
       return;
     }
+    if (!force && settings.dialog.open && modelSelector.isDirty()) {
+      pendingServerPrefs = prefs;
+      return;
+    }
+    pendingServerPrefs = null;
     const defaultModel = extractStringSetting(prefs.defaults, AI_MODEL_KEY) ?? DEFAULT_AI_MODEL;
     const globalModel = extractStringSetting(prefs.global, AI_MODEL_KEY);
     const workspaceModel = extractStringSetting(prefs.workspace, AI_MODEL_KEY);
@@ -382,31 +469,35 @@ function bootstrap(): void {
     });
   }
 
-  // Mount Shared App AI Model Picker inside Settings body
+  function syncSettingsDirtyState(): void {
+    const modelDirty = modelSelector.isDirty();
+    const prefsDirty =
+      draftThemePreference !== themePreference ||
+      draftJobSteps !== defaultJobSteps ||
+      draftAutoScrollLogs !== autoScrollLogs;
+    settings.setDirty(modelDirty || prefsDirty);
+    if (modelDirty && !modelSelector.canSave()) {
+      settings.setSaveDisabled(
+        true,
+        modelSelector.isValid()
+          ? "Select Test to verify the modified model ID before saving."
+          : "Enter a valid model ID.",
+      );
+    } else {
+      settings.setSaveDisabled(false);
+    }
+  }
+
+  // Mount Shared App AI Model Picker in Pattern A form mode (zero presets, no duplicate Save button)
   const modelSelector = createModelSelector({
     title: "App AI Model",
+    mode: "form",
     defaultModel: DEFAULT_AI_MODEL,
     description:
       "Enter any model ID. Select Test to verify the exact model before saving (zero fallback).",
     scope: settings.getScope(),
-    onSave: async (modelId: string, scope: SettingsScope) => {
-      const res = await callAppTool("save_ai_model", {
-        model: modelId,
-        scope,
-      });
-      if (res.isError) {
-        throw new Error(extractToolText(res) || `Could not save model ${modelId}.`);
-      }
-      const out = res.structuredContent as ServerSaveModelOutput | undefined;
-      if (out?.preferences) {
-        applyServerPreferences(out.preferences);
-      }
-      showToast({
-        id: "model-saved",
-        tone: "success",
-        title: "App AI model saved",
-        message: `Saved ${modelId} for ${scope === "workspace" ? "This Workspace" : "General"}.`,
-      });
+    onChange: () => {
+      syncSettingsDirtyState();
     },
     onTest: async (modelId: string): Promise<ModelTestResult> => {
       const res = await callAppTool("test_ai_model", {
@@ -459,7 +550,7 @@ function bootstrap(): void {
   const prefsList = document.createElement("div");
   prefsList.className = "pref-list";
 
-  // 1. Theme override segmented control
+  // 1. Theme override segmented control (live preview via Pattern A Settings, reverts on Cancel/Discard)
   const themeRow = document.createElement("div");
   themeRow.className = "pref-row";
   const themeLabelStack = document.createElement("div");
@@ -470,7 +561,7 @@ function bootstrap(): void {
   themeLabel.textContent = "Appearance";
   const themeHint = document.createElement("p");
   themeHint.className = "pref-hint";
-  themeHint.textContent = "Follow the host theme or force Light or Dark mode.";
+  themeHint.textContent = "Follow the host theme or preview Light or Dark mode before saving.";
   themeLabelStack.appendChild(themeLabel);
   themeLabelStack.appendChild(themeHint);
 
@@ -486,15 +577,9 @@ function bootstrap(): void {
     { value: "dark", label: "Dark", id: "pref-theme-dark" },
   ];
 
-  function updateThemePreference(next: ThemePreference): void {
-    themePreference = next;
+  function renderDraftThemeButtons(active: ThemePreference): void {
     for (const [val, btn] of themeButtons) {
-      btn.setAttribute("aria-pressed", String(val === next));
-    }
-    if (themeBinding) {
-      themeBinding.setPreference(next);
-    } else {
-      applyThemePreference(next);
+      btn.setAttribute("aria-pressed", String(val === active));
     }
   }
 
@@ -504,9 +589,12 @@ function bootstrap(): void {
     btn.id = option.id;
     btn.className = "pref-segment-btn";
     btn.textContent = option.label;
-    btn.setAttribute("aria-pressed", String(option.value === themePreference));
+    btn.setAttribute("aria-pressed", String(option.value === draftThemePreference));
     btn.addEventListener("click", () => {
-      updateThemePreference(option.value);
+      draftThemePreference = option.value;
+      renderDraftThemeButtons(option.value);
+      settings.previewTheme(option.value);
+      syncSettingsDirtyState();
     });
     themeButtons.set(option.value, btn);
     themeSegmented.appendChild(btn);
@@ -548,7 +636,8 @@ function bootstrap(): void {
   stepsSelect.addEventListener("change", () => {
     const parsed = Number(stepsSelect.value);
     if (Number.isInteger(parsed) && parsed >= 1 && parsed <= 50) {
-      defaultJobSteps = parsed;
+      draftJobSteps = parsed;
+      syncSettingsDirtyState();
     }
   });
 
@@ -577,7 +666,8 @@ function bootstrap(): void {
   autoScrollInput.className = "pref-checkbox";
   autoScrollInput.checked = autoScrollLogs;
   autoScrollInput.addEventListener("change", () => {
-    autoScrollLogs = autoScrollInput.checked;
+    draftAutoScrollLogs = autoScrollInput.checked;
+    syncSettingsDirtyState();
   });
 
   autoScrollRow.appendChild(autoScrollStack);
@@ -585,6 +675,16 @@ function bootstrap(): void {
   prefsList.appendChild(autoScrollRow);
 
   prefsCard.appendChild(prefsList);
+
+  function resetDraftPreferencesToCommitted(): void {
+    draftThemePreference = themePreference;
+    draftJobSteps = defaultJobSteps;
+    draftAutoScrollLogs = autoScrollLogs;
+    renderDraftThemeButtons(themePreference);
+    stepsSelect.value = String(defaultJobSteps);
+    autoScrollInput.checked = autoScrollLogs;
+    syncSettingsDirtyState();
+  }
 
   // Credentials File info card inside settings.body
   const envPathCard = document.createElement("section");

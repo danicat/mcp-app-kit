@@ -28,6 +28,7 @@ describe("global-ai example app.html smoke checks", () => {
       requireBrowser,
       viewports: [
         { width: 380, height: 760 },
+        { width: 420, height: 760 },
         { width: 720, height: 800 },
       ],
       themes: ["light", "dark"],
@@ -80,33 +81,40 @@ describe("global-ai example app.html smoke checks", () => {
           expectText: "App AI",
         },
         {
-          name: "verify App AI Model Picker card and Custom model ID field inside Settings with zero preset buttons",
+          name: "verify App AI Model Picker card in form mode (zero presets, zero internal Save button)",
           click: 'section[data-kit-model-picker="true"] .kit-settings-card-title',
-          expectVisible: 'section[data-kit-model-picker="true"]',
+          expectVisible: 'section[data-kit-model-picker="true"][data-kit-model-mode="form"]',
           expectHidden: ".kit-model-preset-btn",
           expectText: "Custom model ID",
         },
         {
-          name: "verify Custom model ID input and Test button are visible in App AI Model Picker",
+          name: "verify Custom model ID input and inline Test button are visible",
           click: "input.kit-model-input",
           expectVisible: 'button[data-kit-model-action="test"]',
+          expectHidden: 'button[data-kit-model-action="save"]',
           expectText: "Test",
         },
         {
-          name: "verify Save button is visible in App AI Model Picker",
+          name: "verify single sticky bottom Settings footer with disabled Save when clean",
           click: ".kit-model-default-hint",
-          expectVisible: 'button[data-kit-model-action="save"]',
+          expectVisible: 'footer[data-kit-settings-footer="true"] button[data-kit-settings-action="save"]:disabled',
           expectText: "Save",
         },
         {
-          name: "toggle Dark theme preference control inside Settings body",
+          name: "live-preview Dark theme enables bottom Save button",
           click: "#pref-theme-dark",
-          expectVisible: '#pref-theme-dark[aria-pressed="true"]',
+          expectVisible: 'footer[data-kit-settings-footer="true"] button[data-kit-settings-action="save"]:not(:disabled)',
         },
         {
-          name: "close Settings dialog via visible Close button",
-          click: 'button[aria-label="Close settings"]',
-          expectHidden: "dialog.kit-settings-dialog",
+          name: "Cancel while dirty opens Unsaved Changes discard prompt",
+          click: 'footer[data-kit-settings-footer="true"] button[data-kit-settings-action="cancel"]',
+          expectVisible: '[data-kit-settings-discard-prompt="true"]',
+          expectText: "You have unsaved changes",
+        },
+        {
+          name: "Discard changes closes Settings dialog and reverts live theme preview",
+          click: 'button[data-kit-settings-discard-action="discard"]',
+          expectHidden: "dialog.kit-settings-dialog[open]",
         },
       ],
     });
@@ -153,12 +161,13 @@ describe("global-ai example app.html smoke checks", () => {
     }
   });
 
-  it("supports connected App AI Model Test over built-in mockHost RPC bridge", async () => {
+  it("supports connected App AI Model Test and Pattern A atomic Save over built-in mockHost RPC bridge", async () => {
     const requireBrowser = process.env.REQUIRE_BROWSER === "1";
     const testedModels = [];
+    const savedModels = [];
     const result = await runSmokeChecks(APP_HTML_PATH, {
       requireBrowser,
-      viewportWidths: [720],
+      viewportWidths: [420, 720],
       themes: ["dark"],
       mockHost: {
         toolHandlers: {
@@ -174,6 +183,7 @@ describe("global-ai example app.html smoke checks", () => {
             effective: { ai_model: "fake-model-alpha" },
             workspace_bound: false,
           }),
+          app_list_jobs: () => ({ jobs: [] }),
           test_ai_model: (args) => {
             testedModels.push(String(args.model));
             return {
@@ -181,6 +191,19 @@ describe("global-ai example app.html smoke checks", () => {
               model: args.model,
               latency_ms: 18,
               message: `Verified ${args.model} via mockHost (18 ms).`,
+            };
+          },
+          save_ai_model: (args) => {
+            savedModels.push(String(args.model));
+            return {
+              model: args.model,
+              scope: args.scope ?? "global",
+              preferences: {
+                defaults: { ai_model: "fake-model-alpha" },
+                global: { ai_model: args.model },
+                effective: { ai_model: args.model },
+                workspace_bound: false,
+              },
             };
           },
         },
@@ -198,12 +221,25 @@ describe("global-ai example app.html smoke checks", () => {
           expectVisible: 'div[data-kit-model-status="true"]',
           expectText: "Verified fake-model-alpha via mockHost",
         },
+        {
+          name: "change-theme-and-commit-via-single-bottom-save",
+          click: "#pref-theme-light",
+          expectVisible: 'footer[data-kit-settings-footer="true"] button[data-kit-settings-action="save"]:not(:disabled)',
+        },
+        {
+          name: "click-bottom-save-closes-settings-and-shows-toast",
+          click: 'footer[data-kit-settings-footer="true"] button[data-kit-settings-action="save"]',
+          expectHidden: "dialog.kit-settings-dialog[open]",
+          expectVisible: ".kit-toast",
+          expectText: "Settings saved",
+        },
       ],
     });
 
     assert.equal(result.ok, true, JSON.stringify(result.browser.details, null, 2));
     if (result.browser.status === "passed") {
       assert.deepEqual(testedModels, ["fake-model-alpha"]);
+      assert.equal(savedModels.length, 0);
     }
   });
 });

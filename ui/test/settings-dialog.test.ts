@@ -405,4 +405,262 @@ describe("settings-dialog", () => {
 
     handle.destroy();
   });
+
+  it("supports Pattern A transactional mode with sticky footer last, dirty discard prompt, live theme preview revert, and atomic Save", async () => {
+    const dialog = createFakeDialog();
+    const docStyle = new Map<string, string>();
+
+    interface MockEl {
+      tagName: string;
+      id: string;
+      className: string;
+      type: string;
+      textContent: string;
+      disabled: boolean;
+      hidden: boolean;
+      parentNode: MockEl | null;
+      children: MockEl[];
+      shadowRoot: MockEl | null;
+      style: {
+        setProperty(k: string, v: string): void;
+        removeProperty(k: string): void;
+      };
+      setAttribute(k: string, v: string): void;
+      getAttribute(k: string): string | null;
+      removeAttribute(k: string): void;
+      appendChild(child: MockEl): MockEl;
+      replaceChild(next: MockEl, prev: MockEl): void;
+      addEventListener(ev: string, fn: (e: unknown) => void): void;
+      removeEventListener(ev: string, fn: (e: unknown) => void): void;
+      focus(): void;
+      click(): void;
+      remove(): void;
+      attachShadow?(init: { mode: string }): MockEl;
+    }
+
+    const makeEl = (tag: string): MockEl => {
+      if (tag === "dialog") {
+        return dialog as unknown as MockEl;
+      }
+      const attrs = new Map<string, string>();
+      const listeners = new Map<string, ((e: unknown) => void)[]>();
+      const children: MockEl[] = [];
+      const el: MockEl = {
+        tagName: tag,
+        id: "",
+        className: "",
+        type: "",
+        textContent: "",
+        disabled: false,
+        hidden: false,
+        parentNode: null,
+        children,
+        shadowRoot: null,
+        style: {
+          setProperty(k: string, v: string) {
+            docStyle.set(k, v);
+          },
+          removeProperty(k: string) {
+            docStyle.delete(k);
+          },
+        },
+        setAttribute(k, v) {
+          attrs.set(k, v);
+        },
+        getAttribute(k) {
+          return attrs.get(k) ?? null;
+        },
+        removeAttribute(k) {
+          attrs.delete(k);
+        },
+        appendChild(child) {
+          child.parentNode = el;
+          children.push(child);
+          return child;
+        },
+        replaceChild(next, prev) {
+          const idx = children.indexOf(prev);
+          if (idx >= 0) {
+            next.parentNode = el;
+            children[idx] = next;
+          }
+        },
+        addEventListener(ev, fn) {
+          const list = listeners.get(ev) ?? [];
+          list.push(fn);
+          listeners.set(ev, list);
+        },
+        removeEventListener(ev, fn) {
+          const list = listeners.get(ev) ?? [];
+          listeners.set(
+            ev,
+            list.filter((item) => item !== fn),
+          );
+        },
+        focus() {},
+        click() {
+          if (el.disabled) return;
+          for (const fn of [...(listeners.get("click") ?? [])]) {
+            fn({ target: el });
+          }
+        },
+        remove() {},
+        attachShadow(init) {
+          assert.equal(init.mode, "open");
+          const sr = makeEl("#shadow-root");
+          el.shadowRoot = sr;
+          return sr;
+        },
+      };
+      return el;
+    };
+
+    const findAll = (root: MockEl, pred: (n: MockEl) => boolean): MockEl[] => {
+      const out: MockEl[] = [];
+      const walk = (n: MockEl): void => {
+        if (pred(n)) out.push(n);
+        for (const c of n.children ?? []) {
+          walk(c);
+        }
+      };
+      walk(root);
+      return out;
+    };
+
+    const docEl = makeEl("html");
+    const fakeDoc = {
+      documentElement: docEl,
+      body: makeEl("body"),
+      createElement: (tag: string) => makeEl(tag),
+      createElementNS: (_ns: string, tag: string) => makeEl(tag),
+    } as unknown as Document;
+
+    let committedTheme: "system" | "light" | "dark" = "light";
+    let renderedTheme: "system" | "light" | "dark" = "light";
+    let shouldFailSave = false;
+    let saveCalls = 0;
+    let discardCalls = 0;
+
+    const handle = createSettingsDialog({
+      title: "Settings",
+      document: fakeDoc,
+      bindShortcut: false,
+      transactional: true,
+      themePreview: {
+        getCurrent: () => committedTheme,
+        apply: (pref) => {
+          renderedTheme = pref;
+        },
+      },
+      onDiscard: () => {
+        discardCalls++;
+      },
+      onSave: async () => {
+        saveCalls++;
+        if (shouldFailSave) {
+          throw new Error("Disk write failed");
+        }
+        committedTheme = renderedTheme;
+      },
+    });
+
+    assert.ok(handle.footer, "transactional mode must expose sticky footer");
+    const shell = (dialog.children[0] as MockEl);
+    assert.equal(
+      shell.children[shell.children.length - 1],
+      handle.footer as unknown as MockEl,
+      "sticky Cancel/Save footer must be strictly the last child of .kit-settings-shell",
+    );
+
+    const saveBtn = findAll(shell, (n) => n.getAttribute("data-kit-settings-action") === "save")[0];
+    const cancelBtn = findAll(shell, (n) => n.getAttribute("data-kit-settings-action") === "cancel")[0];
+    const closeBtn = findAll(shell, (n) => n.getAttribute("aria-label") === "Close settings")[0];
+    const discardPrompt = findAll(shell, (n) => n.getAttribute("data-kit-settings-discard-prompt") === "true")[0];
+    const keepBtn = findAll(shell, (n) => n.getAttribute("data-kit-settings-discard-action") === "keep")[0];
+    const discardBtn = findAll(shell, (n) => n.getAttribute("data-kit-settings-discard-action") === "discard")[0];
+    const errorEl = findAll(shell, (n) => n.getAttribute("data-kit-settings-error") === "true")[0];
+
+    assert.ok(saveBtn && cancelBtn && closeBtn && discardPrompt && keepBtn && discardBtn && errorEl);
+
+    // Open clean: Save disabled, toast modal offset active, clean Cancel closes without prompt
+    handle.open();
+    assert.equal(dialog.open, true);
+    assert.equal(saveBtn.disabled, true);
+    assert.equal(discardPrompt.hidden, true);
+    assert.ok(docStyle.has("--kit-toast-modal-offset"));
+
+    cancelBtn.click();
+    assert.equal(dialog.open, false);
+    assert.equal(discardCalls, 0);
+    assert.equal(docStyle.has("--kit-toast-modal-offset"), false);
+
+    // Reopen, preview dark theme, mark dirty -> Escape, backdrop, Close, and Cancel all show discard prompt
+    handle.open();
+    handle.previewTheme("dark");
+    assert.equal(renderedTheme, "dark");
+    handle.setDirty(true);
+    assert.equal(saveBtn.disabled, false);
+    assert.equal(dialog.getAttribute("closedby"), "closerequest");
+
+    // Escape (cancel event) prevented and opens discard prompt
+    let cancelPrevented = false;
+    dialog.emit("cancel", { preventDefault: () => { cancelPrevented = true; } });
+    assert.equal(cancelPrevented, true);
+    assert.equal(dialog.open, true);
+    assert.equal(discardPrompt.hidden, false);
+
+    // Keep editing dismisses prompt without reverting preview
+    keepBtn.click();
+    assert.equal(discardPrompt.hidden, true);
+    assert.equal(renderedTheme, "dark");
+
+    // Backdrop click outside dialog box opens discard prompt instead of closing
+    dialog.emit("click", { target: dialog, clientX: 10, clientY: 10 });
+    assert.equal(dialog.open, true);
+    assert.equal(discardPrompt.hidden, false);
+    keepBtn.click();
+
+    // Close button while dirty opens discard prompt
+    closeBtn.click();
+    assert.equal(dialog.open, true);
+    assert.equal(discardPrompt.hidden, false);
+
+    // Discard changes reverts live theme preview, fires onDiscard, resets dirty, and closes
+    discardBtn.click();
+    assert.equal(dialog.open, false);
+    assert.equal(renderedTheme, "light");
+    assert.equal(committedTheme, "light");
+    assert.equal(discardCalls, 1);
+    assert.equal(handle.isDirty(), false);
+
+    // Reopen, test setSaveDisabled gating and failing vs succeeding atomic Save
+    handle.open();
+    handle.previewTheme("dark");
+    handle.setDirty(true);
+    handle.setSaveDisabled(true, "Run Test before saving");
+    assert.equal(saveBtn.disabled, true);
+    assert.equal(await handle.save(), false);
+    assert.equal(saveCalls, 0);
+
+    handle.setSaveDisabled(false);
+    assert.equal(saveBtn.disabled, false);
+
+    // Failing onSave keeps dialog open with inline alert and preserves dirty state
+    shouldFailSave = true;
+    assert.equal(await handle.save(), false);
+    assert.equal(dialog.open, true);
+    assert.equal(handle.isDirty(), true);
+    assert.equal(errorEl.hidden, false);
+    assert.match(errorEl.textContent, /Disk write failed/);
+
+    // Succeeding onSave commits previewed theme without reverting and closes dialog
+    shouldFailSave = false;
+    assert.equal(await handle.save(), true);
+    assert.equal(dialog.open, false);
+    assert.equal(committedTheme, "dark");
+    assert.equal(renderedTheme, "dark");
+    assert.equal(handle.isDirty(), false);
+
+    handle.destroy();
+  });
 });

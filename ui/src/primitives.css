@@ -935,6 +935,7 @@ dialog.kit-settings-dialog::backdrop {
   border-bottom: var(--ui-border-width) solid var(--ui-border-subtle);
   background-color: var(--ui-surface-highest);
   color: var(--ui-text);
+  flex-shrink: 0;
   min-width: 0;
 }
 
@@ -955,12 +956,86 @@ dialog.kit-settings-dialog::backdrop {
   display: flex;
   flex-direction: column;
   gap: 16px;
+  flex: 1 1 auto;
+  min-height: 0;
   margin: 0;
   padding: 20px;
   background-color: var(--ui-surface-highest);
   color: var(--ui-text);
   overflow: auto;
   min-width: 0;
+}
+
+.kit-settings-error {
+  flex-shrink: 0;
+  margin: 0 20px 12px;
+}
+
+.kit-settings-error[hidden] {
+  display: none !important;
+}
+
+.kit-settings-discard-prompt {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  flex-shrink: 0;
+  margin: 0;
+  padding: 12px 20px;
+  border-top: var(--ui-border-width) solid var(--ui-toast-warning-border);
+  background-color: var(--ui-toast-warning-bg);
+  color: var(--ui-toast-warning-fg);
+  font-family: var(--ui-font-sans);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.4;
+  min-width: 0;
+}
+
+.kit-settings-discard-prompt[hidden] {
+  display: none !important;
+}
+
+.kit-settings-discard-text {
+  flex: 1 1 160px;
+  min-width: 0;
+}
+
+.kit-settings-discard-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  flex: 0 0 auto;
+}
+
+.kit-settings-footer {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+  flex-shrink: 0;
+  margin: 0;
+  padding: 14px 20px;
+  border-top: var(--ui-border-width) solid var(--ui-border-subtle);
+  background-color: var(--ui-surface-highest);
+  min-width: 0;
+}
+
+.kit-btn-danger {
+  background-color: var(--ui-toast-danger-bg);
+  color: var(--ui-toast-danger-fg);
+  border-color: var(--ui-toast-danger-border);
+  font-weight: 600;
+}
+
+.kit-btn-danger:hover:not(:disabled) {
+  border-color: var(--ui-toast-danger-fg);
 }
 
 .kit-settings-auth-slot {
@@ -1439,7 +1514,7 @@ dialog.kit-modal-dialog::backdrop {
 .kit-toast-region {
   box-sizing: border-box;
   position: fixed;
-  inset: auto 12px calc(12px + var(--kit-toast-bottom-offset, 0px)) auto;
+  inset: auto 12px calc(12px + max(var(--kit-toast-bottom-offset, 0px), var(--kit-toast-modal-offset, 0px))) auto;
   margin: 0;
   padding: 0;
   border: 0;
@@ -1450,7 +1525,7 @@ dialog.kit-modal-dialog::backdrop {
   gap: 8px;
   width: min(420px, calc(100vw - 24px));
   max-width: calc(100vw - 24px);
-  max-height: calc(100vh - 24px - var(--kit-toast-bottom-offset, 0px));
+  max-height: calc(100vh - 24px - max(var(--kit-toast-bottom-offset, 0px), var(--kit-toast-modal-offset, 0px)));
   overflow: visible;
   pointer-events: none;
   z-index: 2147483640;

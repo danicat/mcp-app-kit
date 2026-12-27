@@ -725,13 +725,85 @@ if (bindControl.overlay.parentNode !== document.body) {
   document.body.appendChild(bindControl.overlay);
 }
 
-// Shadow-DOM Native Settings <dialog closedby="any"> with Two-Tier Scope Switcher (General / This Workspace)
+let draftShowHidden = false;
+let draftTheme: ThemePreference = "system";
+let draftToolbarLayout: ToolbarLayout = "wrap";
+
+function applyLiveTheme(next: ThemePreference): void {
+  if (themeBinding) {
+    themeBinding.setPreference(next);
+  } else {
+    applyThemePreference(next);
+  }
+}
+
+function getScopedCommittedValues(scope: SettingsScope): SidepanelPrefs {
+  const showHidden = Boolean(getScopedSettingValue(state.prefs, scope, "show_hidden"));
+  const scopedTheme = getScopedSettingValue(state.prefs, scope, "theme");
+  const theme: ThemePreference =
+    scopedTheme === "light" || scopedTheme === "dark" ? scopedTheme : "system";
+  const scopedLayout = getScopedSettingValue(state.prefs, scope, "toolbar_layout");
+  const toolbarLayout: ToolbarLayout = isToolbarLayout(scopedLayout) ? scopedLayout : "wrap";
+  return {
+    show_hidden: showHidden,
+    theme,
+    toolbar_layout: toolbarLayout,
+  };
+}
+
+function syncSettingsDirtyState(): void {
+  const committed = getScopedCommittedValues(settingsDialog.getScope());
+  const dirty =
+    draftShowHidden !== committed.show_hidden ||
+    draftTheme !== committed.theme ||
+    draftToolbarLayout !== committed.toolbar_layout;
+  settingsDialog.setDirty(dirty);
+}
+
+// Shadow-DOM Pattern A Transactional Settings <dialog closedby="any"> with Two-Tier Scope Switcher
 const settingsDialog = createSettingsDialog({
   title: "Settings",
   mountParent: document.body,
+  transactional: true,
+  themePreview: {
+    getCurrent: () => state.themeOverride,
+    apply: (pref) => applyLiveTheme(pref),
+  },
+  onOpen: () => {
+    syncSettingsPrefsUI();
+  },
+  onDiscard: () => {
+    applyEffectivePrefs();
+    syncSettingsPrefsUI();
+  },
+  onSave: async () => {
+    const scope = settingsDialog.getScope();
+    const committed = getScopedCommittedValues(scope);
+    const patch: Partial<SidepanelPrefs> = {};
+    if (draftShowHidden !== committed.show_hidden) {
+      patch.show_hidden = draftShowHidden;
+    }
+    if (draftTheme !== committed.theme) {
+      patch.theme = draftTheme;
+    }
+    if (draftToolbarLayout !== committed.toolbar_layout) {
+      patch.toolbar_layout = draftToolbarLayout;
+    }
+    if (Object.keys(patch).length > 0) {
+      await savePreferencePatch(scope, patch);
+    }
+    showToast({
+      id: "sidepanel-settings-saved",
+      tone: "success",
+      title: "Settings saved",
+      message: `Saved ${scope === "workspace" ? "workspace" : "general"} preferences.`,
+    });
+  },
   scopes: {
     workspaceBound: false,
     onScopeChange: () => {
+      settingsDialog.revertThemePreview();
+      applyEffectivePrefs();
       syncSettingsPrefsUI();
     },
   },
@@ -861,8 +933,10 @@ const toolbarLayoutSetting = createToolbarLayoutSetting({
   defaultLayout: "wrap",
   scope: settingsDialog.getScope(),
   snapshot: buildToolbarLayoutSnapshot(),
-  onChange: (layout, scope) => {
-    void savePreferencePatch(scope, { toolbar_layout: layout });
+  onChange: (layout) => {
+    draftToolbarLayout = layout;
+    contextToolbar.setLayout(layout);
+    syncSettingsDirtyState();
   },
   onResetWorkspaceOverride: () => {
     void resetPreferenceKey("toolbar_layout");
@@ -890,12 +964,13 @@ function applyEffectivePrefs(): void {
 
 function syncSettingsPrefsUI(): void {
   const scope = settingsDialog.getScope();
-  settingsHiddenToggleEl.checked = Boolean(
-    getScopedSettingValue(state.prefs, scope, "show_hidden"),
-  );
-  const scopedTheme = getScopedSettingValue(state.prefs, scope, "theme");
-  settingsThemeSelectEl.value =
-    scopedTheme === "light" || scopedTheme === "dark" ? scopedTheme : "system";
+  const committed = getScopedCommittedValues(scope);
+  draftShowHidden = committed.show_hidden;
+  draftTheme = committed.theme;
+  draftToolbarLayout = committed.toolbar_layout;
+
+  settingsHiddenToggleEl.checked = draftShowHidden;
+  settingsThemeSelectEl.value = draftTheme;
 
   hiddenOverrideSlot.textContent = "";
   hiddenOverrideSlot.appendChild(
@@ -919,41 +994,36 @@ function syncSettingsPrefsUI(): void {
 
   toolbarLayoutSetting.setScope(scope);
   toolbarLayoutSetting.setSnapshot(buildToolbarLayoutSnapshot());
+  syncSettingsDirtyState();
 }
 
 async function savePreferencePatch(
   scope: SettingsScope,
   patch: Partial<SidepanelPrefs>,
 ): Promise<void> {
-  state.prefs = applySettingsPatch(state.prefs, scope, patch);
-  applyEffectivePrefs();
-  syncSettingsPrefsUI();
   if (inHostIframe) {
-    try {
-      const res = await app.callServerTool({
-        name: "app_save_settings",
-        arguments: {
-          scope,
-          workspace: state.workspace,
-          patch,
-        },
-      });
-      if (res.isError) {
-        showToast({
-          tone: "danger",
-          title: "Settings error",
-          message: extractToolText(res.content) || "Could not persist settings.",
-        });
-      } else if (res.structuredContent) {
-        hydratePrefsFromServer(res.structuredContent as Record<string, unknown>);
-      }
-    } catch (err) {
-      showToast({
-        tone: "danger",
-        title: "Settings error",
-        message: err instanceof Error ? err.message : "Could not persist settings.",
-      });
+    const res = await app.callServerTool({
+      name: "app_save_settings",
+      arguments: {
+        scope,
+        workspace: state.workspace,
+        patch,
+      },
+    });
+    if (res.isError) {
+      throw new Error(extractToolText(res.content) || "Could not persist settings.");
     }
+    if (res.structuredContent) {
+      hydratePrefsFromServer(res.structuredContent as Record<string, unknown>, true);
+    } else {
+      state.prefs = applySettingsPatch(state.prefs, scope, patch);
+      applyEffectivePrefs();
+      syncSettingsPrefsUI();
+    }
+  } else {
+    state.prefs = applySettingsPatch(state.prefs, scope, patch);
+    applyEffectivePrefs();
+    syncSettingsPrefsUI();
   }
   if (state.workspace && "show_hidden" in patch) {
     void loadDirectory(state.relPath);
@@ -962,11 +1032,8 @@ async function savePreferencePatch(
 
 async function resetPreferenceKey(key: keyof SidepanelPrefs & string): Promise<void> {
   if (!state.prefs.workspaceBound) return;
-  state.prefs = resetWorkspaceOverrideKey(state.prefs, key);
-  applyEffectivePrefs();
-  syncSettingsPrefsUI();
-  if (inHostIframe && state.workspace) {
-    try {
+  try {
+    if (inHostIframe && state.workspace) {
       const res = await app.callServerTool({
         name: "app_reset_workspace_setting",
         arguments: {
@@ -975,28 +1042,77 @@ async function resetPreferenceKey(key: keyof SidepanelPrefs & string): Promise<v
         },
       });
       if (res.isError) {
-        showToast({
-          tone: "danger",
-          title: "Settings error",
-          message: extractToolText(res.content) || "Could not reset workspace setting.",
-        });
-      } else if (res.structuredContent) {
-        hydratePrefsFromServer(res.structuredContent as Record<string, unknown>);
+        throw new Error(extractToolText(res.content) || "Could not reset workspace setting.");
       }
-    } catch (err) {
-      showToast({
-        tone: "danger",
-        title: "Settings error",
-        message: err instanceof Error ? err.message : "Could not reset workspace setting.",
-      });
+      if (res.structuredContent) {
+        const raw = res.structuredContent as Record<string, unknown>;
+        const globalObj = (raw.global as Partial<SidepanelPrefs> | undefined) ?? {};
+        const wsObj = (raw.workspace as Partial<SidepanelPrefs> | undefined) ?? {};
+        const wsBound = Boolean(raw.workspace_bound ?? state.workspace);
+        state.prefs = resolveEffectiveSettings(DEFAULT_PREFS, globalObj, wsObj, {
+          workspaceBound: wsBound,
+          globalPath: typeof raw.global_path === "string" ? raw.global_path : undefined,
+          workspacePath: typeof raw.workspace_path === "string" ? raw.workspace_path : undefined,
+        });
+      } else {
+        state.prefs = resetWorkspaceOverrideKey(state.prefs, key);
+      }
+    } else {
+      state.prefs = resetWorkspaceOverrideKey(state.prefs, key);
     }
-  }
-  if (state.workspace && key === "show_hidden") {
-    void loadDirectory(state.relPath);
+
+    // Update only the reset key's committed state, override indicator, and draft control so unrelated unsaved edits remain intact
+    const scope = settingsDialog.getScope();
+    const committed = getScopedCommittedValues(scope);
+    if (key === "show_hidden") {
+      state.includeHidden = Boolean(state.prefs.effective.show_hidden);
+      draftShowHidden = committed.show_hidden;
+      settingsHiddenToggleEl.checked = draftShowHidden;
+      hiddenOverrideSlot.textContent = "";
+      hiddenOverrideSlot.appendChild(
+        renderWorkspaceOverrideIndicator(
+          scope === "workspace" && isWorkspaceOverridden(state.prefs, "show_hidden"),
+          () => {
+            void resetPreferenceKey("show_hidden");
+          },
+        ),
+      );
+    } else if (key === "theme") {
+      const effTheme = state.prefs.effective.theme;
+      state.themeOverride =
+        effTheme === "light" || effTheme === "dark" ? effTheme : "system";
+      draftTheme = committed.theme;
+      settingsThemeSelectEl.value = draftTheme;
+      applyLiveTheme(state.themeOverride);
+      themeOverrideSlot.textContent = "";
+      themeOverrideSlot.appendChild(
+        renderWorkspaceOverrideIndicator(
+          scope === "workspace" && isWorkspaceOverridden(state.prefs, "theme"),
+          () => {
+            void resetPreferenceKey("theme");
+          },
+        ),
+      );
+    } else if (key === "toolbar_layout") {
+      draftToolbarLayout = committed.toolbar_layout;
+      contextToolbar.setLayout(draftToolbarLayout);
+      toolbarLayoutSetting.setSnapshot(buildToolbarLayoutSnapshot());
+    }
+    syncSettingsDirtyState();
+
+    if (state.workspace && key === "show_hidden") {
+      void loadDirectory(state.relPath);
+    }
+  } catch (err) {
+    showToast({
+      tone: "danger",
+      title: "Settings error",
+      message: err instanceof Error ? err.message : "Could not reset workspace setting.",
+    });
   }
 }
 
-function hydratePrefsFromServer(raw: Record<string, unknown>): void {
+function hydratePrefsFromServer(raw: Record<string, unknown>, force = false): void {
   const globalObj = (raw.global as Partial<SidepanelPrefs> | undefined) ?? {};
   const wsObj = (raw.workspace as Partial<SidepanelPrefs> | undefined) ?? {};
   const wsBound = Boolean(raw.workspace_bound ?? state.workspace);
@@ -1005,6 +1121,9 @@ function hydratePrefsFromServer(raw: Record<string, unknown>): void {
     globalPath: typeof raw.global_path === "string" ? raw.global_path : undefined,
     workspacePath: typeof raw.workspace_path === "string" ? raw.workspace_path : undefined,
   });
+  if (!force && settingsDialog.dialog.open && settingsDialog.isDirty()) {
+    return;
+  }
   applyEffectivePrefs();
   syncSettingsPrefsUI();
 }
@@ -1460,28 +1579,27 @@ dockSendBtnEl.addEventListener("click", async () => {
   }
 });
 
-// Settings interactions (Two-Tier: General / This Workspace)
+// Settings interactions (Pattern A transactional: draft until bottom Save, live preview reverts on Cancel/Discard)
 settingsHiddenToggleEl.addEventListener("change", () => {
-  void savePreferencePatch(settingsDialog.getScope(), {
-    show_hidden: settingsHiddenToggleEl.checked,
-  });
+  draftShowHidden = settingsHiddenToggleEl.checked;
+  syncSettingsDirtyState();
 });
 
 settingsThemeSelectEl.addEventListener("change", () => {
   const value = settingsThemeSelectEl.value;
   const nextPref: ThemePreference =
     value === "light" || value === "dark" ? value : "system";
-  state.themeOverride = nextPref;
-  if (themeBinding) {
-    themeBinding.setPreference(nextPref);
-  } else {
-    applyThemePreference(nextPref);
-  }
-  void savePreferencePatch(settingsDialog.getScope(), { theme: nextPref });
+  draftTheme = nextPref;
+  settingsDialog.previewTheme(nextPref);
+  syncSettingsDirtyState();
 });
 
 settingsBindBtnEl.addEventListener("click", () => {
   if (!state.canSendMessage) return;
+  if (settingsDialog.isDirty()) {
+    settingsDialog.requestClose();
+    return;
+  }
   settingsDialog.close();
   void bindControl.startBind();
 });

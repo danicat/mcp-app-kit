@@ -17,6 +17,21 @@ import { renderWorkspaceOverrideIndicator } from "./settings-dialog.js";
 
 const MAX_MODEL_ID_LENGTH = 256;
 
+export type ModelSelectorMode = "standalone" | "form";
+
+export interface ModelSelectorChangeState {
+  /** Normalized current value in the text input. */
+  modelId: string;
+  /** True when the current input differs from the last saved/baseline model ID. */
+  dirty: boolean;
+  /** True when the current input passes `isValidModelId`. */
+  valid: boolean;
+  /** True when the current input does not require a passing `Test` (either unmodified or verified by `onTest`). */
+  verified: boolean;
+  /** True when the model can safely be saved (`!busy && valid && verified`). */
+  canSave: boolean;
+}
+
 export interface ModelTestResult {
   ok: boolean;
   message?: string;
@@ -39,6 +54,13 @@ export interface ModelSelectorSnapshot {
 export interface ModelSelectorOptions {
   /** Card title. Defaults to `"App AI Model"`. */
   title?: string;
+  /**
+   * Layout mode:
+   * - `"standalone"` (default): renders inline `Test` + `Save` actions inside the card.
+   * - `"form"`: embeds cleanly inside a Pattern A transactional Settings dialog with NO
+   *   internal `Save` button (keeps the open model input + inline read-only `Test` button).
+   */
+  mode?: ModelSelectorMode;
   /** Default model identifier displayed as a hint (never silently substituted for user input). */
   defaultModel: string;
   /** Initial model identifier when no `snapshot` is supplied. */
@@ -47,8 +69,10 @@ export interface ModelSelectorOptions {
   scope?: SettingsScope;
   /** Optional initial two-tier settings snapshot. */
   snapshot?: ModelSelectorSnapshot;
-  /** Explicit Save callback invoked with the validated trimmed `modelId` and active `scope`. */
-  onSave: (modelId: string, scope: SettingsScope) => Promise<void> | void;
+  /** Explicit Save callback invoked with the validated trimmed `modelId` and active `scope` (required in `"standalone"` mode; optional in `"form"` mode). */
+  onSave?: (modelId: string, scope: SettingsScope) => Promise<void> | void;
+  /** Fired whenever the entered model ID or its dirty/valid/verified state changes (for Pattern A form integration). */
+  onChange?: (modelId: string, state: ModelSelectorChangeState) => void;
   /**
    * Optional live Test callback invoked against the exact entered `modelId` with zero fallback.
    * When provided, a modified model ID must pass `onTest` before `Save` is enabled or allowed.
@@ -69,8 +93,20 @@ export interface ModelSelectorHandle {
   readonly element: HTMLElement;
   /** Returns the current normalized model ID from the input. */
   getModelId: () => string;
+  /** Returns whether the entered model differs from the saved/baseline value. */
+  isDirty: () => boolean;
+  /** Returns whether the entered model passes `isValidModelId`. */
+  isValid: () => boolean;
+  /** Returns whether the entered model is either unmodified or verified by live `onTest`. */
+  isVerified: () => boolean;
+  /** Returns whether the current model is valid, verified, and idle for saving. */
+  canSave: () => boolean;
   /** Updates the model ID input programmatically. */
   setModelId: (id: string) => void;
+  /** Marks a model ID as saved (used by parent transactional Settings dialogs after atomic Save). */
+  markSaved: (modelId?: string) => void;
+  /** Reverts the input and verification state back to the last saved/baseline model ID. */
+  revert: () => void;
   /** Updates the active preference scope (`"global"` or `"workspace"`) and refreshes displayed value. */
   setScope: (scope: SettingsScope) => void;
   /** Updates the two-tier settings snapshot and refreshes displayed value and workspace override badge. */
@@ -158,6 +194,13 @@ function invalidModelReason(raw: string): string {
 export function createModelSelector(
   opts: ModelSelectorOptions,
 ): ModelSelectorHandle {
+  const mode: ModelSelectorMode = opts.mode ?? "standalone";
+  if (mode === "standalone" && !opts.onSave) {
+    throw new Error(
+      'createModelSelector requires onSave in "standalone" mode (pass mode: "form" when embedded inside a transactional Settings dialog).',
+    );
+  }
+
   const doc = opts.document ?? document;
   const inputId = `kit-model-picker-input-${++modelInputCounter}`;
 
@@ -211,6 +254,7 @@ export function createModelSelector(
   const card = doc.createElement("section");
   card.className = "kit-settings-card kit-model-picker";
   card.setAttribute("data-kit-model-picker", "true");
+  card.setAttribute("data-kit-model-mode", mode);
 
   // Header
   const header = doc.createElement("div");
@@ -263,6 +307,7 @@ export function createModelSelector(
     void (async () => {
       busy = true;
       syncControls();
+      notifyChange();
       try {
         await opts.onResetWorkspaceOverride?.();
         if (snapshot) {
@@ -284,6 +329,7 @@ export function createModelSelector(
       } finally {
         busy = false;
         syncControls();
+        notifyChange();
       }
     })();
   };
@@ -304,7 +350,7 @@ export function createModelSelector(
   statusEl.hidden = true;
   card.appendChild(statusEl);
 
-  // Action buttons: Test + Save
+  // Action buttons: inline Test (+ Save in standalone mode only)
   const actions = doc.createElement("div");
   actions.className = "kit-settings-card-actions kit-model-actions";
 
@@ -318,14 +364,19 @@ export function createModelSelector(
     actions.appendChild(testBtn);
   }
 
-  const saveBtn = doc.createElement("button");
-  saveBtn.type = "button";
-  saveBtn.className = "kit-btn kit-btn-primary";
-  saveBtn.setAttribute("data-kit-model-action", "save");
-  saveBtn.textContent = "Save";
-  actions.appendChild(saveBtn);
+  let saveBtn: HTMLButtonElement | null = null;
+  if (mode === "standalone") {
+    saveBtn = doc.createElement("button");
+    saveBtn.type = "button";
+    saveBtn.className = "kit-btn kit-btn-primary";
+    saveBtn.setAttribute("data-kit-model-action", "save");
+    saveBtn.textContent = "Save";
+    actions.appendChild(saveBtn);
+  }
 
-  card.appendChild(actions);
+  if (testBtn || saveBtn) {
+    card.appendChild(actions);
+  }
 
   const setStatus = (
     tone: "info" | "success" | "error",
@@ -357,12 +408,35 @@ export function createModelSelector(
     input.placeholder = defaultModel;
   };
 
+  const buildChangeState = (): ModelSelectorChangeState => {
+    const current = normalizeModelId(input.value);
+    const valid = isValidModelId(current);
+    const verified = !needsVerification(current);
+    return {
+      modelId: current,
+      dirty: current !== savedModel,
+      valid,
+      verified,
+      canSave: !busy && valid && verified,
+    };
+  };
+
+  const notifyChange = (): void => {
+    if (!opts.onChange) {
+      return;
+    }
+    const state = buildChangeState();
+    opts.onChange(state.modelId, state);
+  };
+
   const syncControls = (): void => {
     const current = normalizeModelId(input.value);
     const valid = isValidModelId(current);
 
     input.disabled = busy;
-    saveBtn.disabled = busy || !valid || needsVerification(current);
+    if (saveBtn) {
+      saveBtn.disabled = busy || !valid || needsVerification(current);
+    }
     if (testBtn) {
       testBtn.disabled = busy || !valid;
     }
@@ -372,6 +446,10 @@ export function createModelSelector(
 
   const saveCurrentModel = async (): Promise<boolean> => {
     if (busy) {
+      return false;
+    }
+    if (!opts.onSave) {
+      setStatus("error", "Save handler is managed by the parent Settings dialog.");
       return false;
     }
     const modelId = normalizeModelId(input.value);
@@ -388,6 +466,7 @@ export function createModelSelector(
 
     busy = true;
     syncControls();
+    notifyChange();
     setStatus("info", `Saving ${modelId}...`);
 
     try {
@@ -422,6 +501,7 @@ export function createModelSelector(
     } finally {
       busy = false;
       syncControls();
+      notifyChange();
     }
   };
 
@@ -445,6 +525,7 @@ export function createModelSelector(
 
     busy = true;
     syncControls();
+    notifyChange();
     setStatus("info", `Testing ${modelId}...`);
 
     try {
@@ -483,6 +564,7 @@ export function createModelSelector(
     } finally {
       busy = false;
       syncControls();
+      notifyChange();
     }
   };
 
@@ -499,13 +581,14 @@ export function createModelSelector(
       clearStatus();
     }
     syncControls();
+    notifyChange();
   };
   input.addEventListener("input", onInput);
 
   const onSaveClick = (): void => {
     void saveCurrentModel();
   };
-  saveBtn.addEventListener("click", onSaveClick);
+  saveBtn?.addEventListener("click", onSaveClick);
 
   const onTestClick = (): void => {
     void testCurrentModel();
@@ -518,21 +601,59 @@ export function createModelSelector(
   return {
     element: card,
     getModelId: () => normalizeModelId(input.value),
+    isDirty: () => normalizeModelId(input.value) !== savedModel,
+    isValid: () => isValidModelId(input.value),
+    isVerified: () => !needsVerification(normalizeModelId(input.value)),
+    canSave: () => buildChangeState().canSave,
     setModelId: (id: string) => {
       input.value = normalizeModelId(id);
       clearStatus();
       syncControls();
+      notifyChange();
+    },
+    markSaved: (modelId?: string) => {
+      const nextSaved = normalizeModelId(modelId ?? input.value);
+      if (nextSaved.length > 0) {
+        savedModel = nextSaved;
+        input.value = nextSaved;
+        if (snapshot) {
+          if (activeScope === "workspace" && snapshot.workspaceBound) {
+            snapshot = {
+              ...snapshot,
+              workspaceModel: nextSaved,
+              workspaceOverridden: true,
+            };
+          } else {
+            snapshot = {
+              ...snapshot,
+              globalModel: nextSaved,
+            };
+          }
+        }
+      }
+      lastVerifiedModel = null;
+      clearStatus();
+      syncControls();
+      notifyChange();
+    },
+    revert: () => {
+      input.value = savedModel;
+      lastVerifiedModel = null;
+      clearStatus();
+      syncControls();
+      notifyChange();
     },
     setScope: (scope: SettingsScope) => {
       activeScope = scope;
+      lastVerifiedModel = null;
       if (snapshot) {
         savedModel = resolveScopedModel();
         input.value = savedModel;
-        lastVerifiedModel = null;
       }
       clearStatus();
       syncHeaderAndHint();
       syncControls();
+      notifyChange();
     },
     setSnapshot: (snap: ModelSelectorSnapshot) => {
       snapshot = { ...snap };
@@ -545,12 +666,13 @@ export function createModelSelector(
       clearStatus();
       syncHeaderAndHint();
       syncControls();
+      notifyChange();
     },
     testCurrentModel,
     saveCurrentModel,
     destroy: () => {
       input.removeEventListener("input", onInput);
-      saveBtn.removeEventListener("click", onSaveClick);
+      saveBtn?.removeEventListener("click", onSaveClick);
       testBtn?.removeEventListener("click", onTestClick);
       card.remove?.();
     },
