@@ -191,8 +191,8 @@ const maxModelIDLen = 256
 // it is a non-empty, well-formed model identifier without embedded whitespace,
 // control characters, query/fragment delimiters ('?', '#'), parent traversal
 // (".."), or excessive length (>256 bytes). Any valid model identifier format
-// (such as "gemini-2.5-flash", "models/gemini-2.5-pro",
-// "publishers/google/models/gemini-2.5-flash", or custom tuned model names) is
+// (such as "example-model", "models/example-model",
+// "publishers/google/models/example-model", or custom tuned model names) is
 // preserved verbatim.
 func ValidateModelID(modelID string) (string, error) {
 	clean := strings.TrimSpace(modelID)

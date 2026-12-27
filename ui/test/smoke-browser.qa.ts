@@ -427,7 +427,7 @@ describe("smoke-browser (opt-in local real-Chromium QA)", () => {
                window.parent.postMessage({ jsonrpc: "2.0", method: "ui/notifications/initialized" }, "*");
              });
            document.getElementById("call-tool-btn").addEventListener("click", async () => {
-             const res = await sendRpc("tools/call", { name: "test_ai_model", arguments: { model: "gemini-2.5-pro" } });
+             const res = await sendRpc("tools/call", { name: "test_ai_model", arguments: { model: "fake-model-beta" } });
              statusEl.textContent = "tool:" + (res?.structuredContent?.verified ? res.structuredContent.model : "fail");
            });
            document.getElementById("send-msg-btn").addEventListener("click", async () => {
@@ -468,7 +468,7 @@ describe("smoke-browser (opt-in local real-Chromium QA)", () => {
             name: "connected-tool-call",
             click: "#call-tool-btn",
             expectVisible: "#rpc-status",
-            expectText: "tool:gemini-2.5-pro",
+            expectText: "tool:fake-model-beta",
           },
           {
             name: "connected-ui-message",
@@ -480,7 +480,7 @@ describe("smoke-browser (opt-in local real-Chromium QA)", () => {
       });
 
       assert.equal(report.ok, true, JSON.stringify(report.browser.details, null, 2));
-      assert.deepEqual(seenTools, ["gemini-2.5-pro"]);
+      assert.deepEqual(seenTools, ["fake-model-beta"]);
       assert.equal(seenMessages, 1);
     } finally {
       await rm(tmpDir, { recursive: true, force: true });

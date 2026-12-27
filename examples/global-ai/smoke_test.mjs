@@ -80,15 +80,11 @@ describe("global-ai example app.html smoke checks", () => {
           expectText: "App AI",
         },
         {
-          name: "verify App AI Model Picker card and Custom model ID field inside Settings",
+          name: "verify App AI Model Picker card and Custom model ID field inside Settings with zero preset buttons",
           click: 'section[data-kit-model-picker="true"] .kit-settings-card-title',
           expectVisible: 'section[data-kit-model-picker="true"]',
+          expectHidden: ".kit-model-preset-btn",
           expectText: "Custom model ID",
-        },
-        {
-          name: "select gemini-2.5-pro preset pill in App AI Model Picker",
-          click: 'button.kit-model-preset-btn[data-model-id="gemini-2.5-pro"]',
-          expectVisible: 'button.kit-model-preset-btn[data-model-id="gemini-2.5-pro"][aria-pressed="true"]',
         },
         {
           name: "verify Custom model ID input and Test button are visible in App AI Model Picker",
@@ -173,8 +169,9 @@ describe("global-ai example app.html smoke checks", () => {
             detail: "Gemini API key active.",
           }),
           app_get_preferences: () => ({
-            ai_model: "gemini-2.5-flash",
-            default_model: "gemini-2.5-flash",
+            defaults: { ai_model: "fake-model-alpha" },
+            global: { ai_model: "fake-model-alpha" },
+            effective: { ai_model: "fake-model-alpha" },
             workspace_bound: false,
           }),
           test_ai_model: (args) => {
@@ -199,14 +196,14 @@ describe("global-ai example app.html smoke checks", () => {
           name: "run-live-test-model-over-mockHost",
           click: 'button[data-kit-model-action="test"]',
           expectVisible: 'div[data-kit-model-status="true"]',
-          expectText: "Verified gemini-2.5-flash via mockHost",
+          expectText: "Verified fake-model-alpha via mockHost",
         },
       ],
     });
 
     assert.equal(result.ok, true, JSON.stringify(result.browser.details, null, 2));
     if (result.browser.status === "passed") {
-      assert.deepEqual(testedModels, ["gemini-2.5-flash"]);
+      assert.deepEqual(testedModels, ["fake-model-alpha"]);
     }
   });
 });

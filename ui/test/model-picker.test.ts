@@ -119,16 +119,17 @@ function findAll(root: FakeEl, pred: (el: FakeEl) => boolean): FakeEl[] {
 
 describe("model-picker: validation helpers", () => {
   it("accepts standard, resource-qualified, and custom fine-tuned model IDs", () => {
-    assert.equal(normalizeModelId("  gemini-2.5-flash \n"), "gemini-2.5-flash");
+    assert.equal(normalizeModelId("  fake-model-alpha \n"), "fake-model-alpha");
     for (const valid of [
-      "gemini-2.5-flash",
-      "gemini-2.5-pro",
-      "models/gemini-2.5-flash",
-      "publishers/google/models/gemini-2.5-pro",
+      "fake-model-alpha",
+      "fake-model-beta",
+      "fake-model-gamma",
+      "models/fake-model-beta",
+      "publishers/google/models/fake-model-gamma",
       "projects/acme/locations/us-central1/endpoints/1234567890",
       "tunedModels/custom-story-writer-v2",
-      "meta/llama-3.3-70b:latest",
-      "claude-sonnet-4-5@20250929",
+      "vendor/example-model:latest",
+      "example-model@20260101",
     ]) {
       assert.equal(isValidModelId(valid), true, `expected valid: ${valid}`);
     }
@@ -138,12 +139,12 @@ describe("model-picker: validation helpers", () => {
     for (const invalid of [
       "",
       "   ",
-      "gemini 2.5 flash",
-      "gemini-2.5\tflash",
-      "gemini-2.5\nflash",
-      "gemini-2.5\x00flash",
-      "models/gemini?key=1",
-      "models/gemini#frag",
+      "fake model",
+      "fake-model\tfast",
+      "fake-model\nfast",
+      "fake-model\x00fast",
+      "models/fake?key=1",
+      "models/fake#frag",
       "models/../secret",
       "a".repeat(257),
     ]) {
@@ -153,17 +154,13 @@ describe("model-picker: validation helpers", () => {
 });
 
 describe("model-picker: createModelSelector", () => {
-  it("supports preset pills, custom free-text model IDs, explicit Save, and zero-fallback Test", async () => {
+  it("renders zero preset buttons, enforces live Test before Save on modified IDs, and fails fast with zero fallback", async () => {
     const doc = createFakeDocument();
     const saved: { id: string; scope: string }[] = [];
     const tested: string[] = [];
 
     const selector = createModelSelector({
-      defaultModel: "gemini-2.5-flash",
-      presets: [
-        { id: "gemini-2.5-flash", label: "Flash" },
-        { id: "gemini-2.5-pro", label: "Pro" },
-      ],
+      defaultModel: "fake-model-alpha",
       onSave: async (modelId, scope) => {
         saved.push({ id: modelId, scope });
       },
@@ -185,50 +182,54 @@ describe("model-picker: createModelSelector", () => {
     const saveBtn = findAll(root, (n) => n.getAttribute("data-kit-model-action") === "save")[0];
     const testBtn = findAll(root, (n) => n.getAttribute("data-kit-model-action") === "test")[0];
     const statusEl = findAll(root, (n) => n.getAttribute("data-kit-model-status") === "true")[0];
-    const proPreset = findAll(root, (n) => n.getAttribute("data-model-id") === "gemini-2.5-pro")[0];
-    const flashPreset = findAll(root, (n) => n.getAttribute("data-model-id") === "gemini-2.5-flash")[0];
+    const presetButtons = findAll(root, (n) => n.className.includes("kit-model-preset"));
 
-    assert.ok(input && saveBtn && testBtn && statusEl && proPreset && flashPreset);
-    assert.equal(selector.getModelId(), "gemini-2.5-flash");
-    assert.equal(flashPreset.getAttribute("aria-pressed"), "true");
-    assert.equal(proPreset.getAttribute("aria-pressed"), "false");
+    assert.ok(input && saveBtn && testBtn && statusEl);
+    assert.equal(presetButtons.length, 0, "expected zero hardcoded model preset buttons");
+    assert.equal(selector.getModelId(), "fake-model-alpha");
+    assert.equal(saveBtn.disabled, false);
+    assert.equal(testBtn.disabled, false);
 
-    // Click preset pill -> updates input & aria-pressed
-    proPreset.click();
-    assert.equal(selector.getModelId(), "gemini-2.5-pro");
-    assert.equal(proPreset.getAttribute("aria-pressed"), "true");
-    assert.equal(flashPreset.getAttribute("aria-pressed"), "false");
-
-    // Enter arbitrary custom model ID -> unhighlights presets, tests EXACT model ID
-    input.value = "  publishers/google/models/gemini-2.5-pro  ";
+    // Enter modified custom model ID -> Save is blocked until live Test verifies the exact ID
+    input.value = "  publishers/example/models/fake-model-gamma  ";
     input.emit("input");
-    assert.equal(proPreset.getAttribute("aria-pressed"), "false");
+    assert.equal(saveBtn.disabled, true, "Save must stay disabled until modified model passes Test");
+    assert.equal(testBtn.disabled, false);
+    assert.equal(await selector.saveCurrentModel(), false, "saveCurrentModel must fail fast before Test");
+    assert.equal(saved.length, 0);
 
+    // Live Test verifies exact normalized model ID and unlocks Save
     const testRes = await selector.testCurrentModel();
     assert.equal(testRes.ok, true);
-    assert.deepEqual(tested, ["publishers/google/models/gemini-2.5-pro"]);
+    assert.deepEqual(tested, ["publishers/example/models/fake-model-gamma"]);
+    assert.equal(saveBtn.disabled, false, "Save must unlock after passing Test");
     assert.match(statusEl.className, /kit-status-success/);
-    assert.match(statusEl.textContent, /Verified publishers\/google\/models\/gemini-2\.5-pro \(142 ms\)/);
+    assert.match(statusEl.textContent, /Verified publishers\/example\/models\/fake-model-gamma \(142 ms\)/);
 
     // Save passes exact normalized model ID and active scope
     const saveOk = await selector.saveCurrentModel();
     assert.equal(saveOk, true);
     assert.deepEqual(saved, [
-      { id: "publishers/google/models/gemini-2.5-pro", scope: "global" },
+      { id: "publishers/example/models/fake-model-gamma", scope: "global" },
     ]);
 
-    // Failed live test shows exact error without altering user input or falling back
+    // Failed live test shows exact error without altering user input or unlocking Save
     input.value = "bad-custom-model";
     input.emit("input");
+    assert.equal(saveBtn.disabled, true);
     const failRes = await selector.testCurrentModel();
     assert.equal(failRes.ok, false);
     assert.deepEqual(tested, [
-      "publishers/google/models/gemini-2.5-pro",
+      "publishers/example/models/fake-model-gamma",
       "bad-custom-model",
     ]);
     assert.equal(selector.getModelId(), "bad-custom-model");
+    assert.equal(saveBtn.disabled, true, "Save must stay disabled after failed Test");
     assert.match(statusEl.className, /kit-status-error/);
     assert.match(statusEl.textContent, /404 NOT_FOUND/);
+    assert.equal(await selector.saveCurrentModel(), false);
+    assert.equal(saved.length, 1);
+    assert.match(statusEl.textContent, /Run Test to verify bad-custom-model before saving/);
 
     // Invalid input fails fast without invoking onSave or onTest
     input.value = "invalid model with spaces";
@@ -246,11 +247,11 @@ describe("model-picker: createModelSelector", () => {
     let resetCalls = 0;
 
     const selector = createModelSelector({
-      defaultModel: "gemini-2.5-flash",
+      defaultModel: "fake-model-alpha",
       scope: "global",
       snapshot: {
-        globalModel: "gemini-2.5-flash",
-        workspaceModel: "gemini-2.5-pro",
+        globalModel: "fake-model-alpha",
+        workspaceModel: "fake-model-beta",
         workspaceBound: true,
       },
       onSave: async () => {},
@@ -276,24 +277,24 @@ describe("model-picker: createModelSelector", () => {
 
     assert.ok(scopeBadge && overrideRow && resetBtn);
     assert.equal(scopeBadge.textContent, "General");
-    assert.equal(selector.getModelId(), "gemini-2.5-flash");
+    assert.equal(selector.getModelId(), "fake-model-alpha");
     assert.equal(overrideRow.hidden, false);
 
     // Switch to workspace scope -> displays workspace override value
     selector.setScope("workspace");
     assert.equal(scopeBadge.textContent, "This Workspace");
-    assert.equal(selector.getModelId(), "gemini-2.5-pro");
+    assert.equal(selector.getModelId(), "fake-model-beta");
 
     // Click "Reset to General" -> calls callback, clears override, falls back to global value
     resetBtn.click();
     await new Promise((r) => setTimeout(r, 0));
     assert.equal(resetCalls, 1);
     assert.equal(overrideRow.hidden, true);
-    assert.equal(selector.getModelId(), "gemini-2.5-flash");
+    assert.equal(selector.getModelId(), "fake-model-alpha");
 
     // setSnapshot updates state cleanly
     selector.setSnapshot({
-      globalModel: "gemini-2.5-flash",
+      globalModel: "fake-model-alpha",
       workspaceModel: "tunedModels/repo-model",
       workspaceBound: true,
     });

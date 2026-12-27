@@ -513,9 +513,11 @@ func TestValidateModelID(t *testing.T) {
 		in   string
 		want string
 	}{
-		{"gemini-2.5-flash", "gemini-2.5-flash"},
-		{"  models/gemini-2.5-pro  ", "models/gemini-2.5-pro"},
-		{"publishers/google/models/gemini-2.5-flash", "publishers/google/models/gemini-2.5-flash"},
+		{"fake-model-alpha", "fake-model-alpha"},
+		{"fake-model-beta", "fake-model-beta"},
+		{"fake-model-gamma", "fake-model-gamma"},
+		{"  models/fake-model-beta  ", "models/fake-model-beta"},
+		{"publishers/google/models/fake-model-gamma", "publishers/google/models/fake-model-gamma"},
 		{"tunedModels/my-custom-model-v1.2", "tunedModels/my-custom-model-v1.2"},
 		{"projects/demo-proj/locations/us-central1/models/custom_model@001", "projects/demo-proj/locations/us-central1/models/custom_model@001"},
 		{strings.Repeat("a", 256), strings.Repeat("a", 256)},
@@ -533,15 +535,15 @@ func TestValidateModelID(t *testing.T) {
 	invalid := []string{
 		"",
 		"   ",
-		"gemini 2.5 flash",
-		"gemini\tflash",
-		"gemini\nflash",
-		"gemini\x00flash",
-		"gemini\x7fflash",
-		"gemini-2.5-flash?key=test",
-		"gemini-2.5-flash#frag",
+		"fake model",
+		"fake\tmodel",
+		"fake\nmodel",
+		"fake\x00model",
+		"fake\x7fmodel",
+		"fake-model?key=test",
+		"fake-model#frag",
 		"models/../secret",
-		"gemini..flash",
+		"fake..model",
 		strings.Repeat("a", 257),
 	}
 	for _, raw := range invalid {
@@ -553,48 +555,119 @@ func TestValidateModelID(t *testing.T) {
 
 func TestProviderTestModel(t *testing.T) {
 	isolateTestEnv(t)
-	t.Run("valid API key and 200 response verifies exact model path", func(t *testing.T) {
+	t.Run("valid API key and 200 response verifies model paths verbatim", func(t *testing.T) {
 		const secret = "test-secret-value"
-		var gotAPIKey string
-		var gotPath string
+		cases := []struct {
+			input     string
+			wantModel string
+			wantPath  string
+		}{
+			{"  fake-model-alpha  ", "fake-model-alpha", "/v1/models/fake-model-alpha"},
+			{"fake-model-beta", "fake-model-beta", "/v1/models/fake-model-beta"},
+			{"fake-model-gamma", "fake-model-gamma", "/v1/models/fake-model-gamma"},
+			{"models/fake-model-beta", "models/fake-model-beta", "/v1/models/fake-model-beta"},
+			{"publishers/google/models/fake-model-gamma", "publishers/google/models/fake-model-gamma", "/v1/models/publishers/google/models/fake-model-gamma"},
+		}
+		for _, tc := range cases {
+			t.Run(tc.wantModel, func(t *testing.T) {
+				var gotAPIKey string
+				var gotPath string
 
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			gotAPIKey = r.Header.Get("x-goog-api-key")
-			gotPath = r.URL.Path
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"name":"models/gemini-2.5-flash"}`))
-		}))
-		defer srv.Close()
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					gotAPIKey = r.Header.Get("x-goog-api-key")
+					gotPath = r.URL.Path
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = w.Write([]byte(`{"name":"models/` + tc.wantModel + `"}`))
+				}))
+				defer srv.Close()
 
-		opts := []gemini.Option{
-			gemini.WithBaseURL(srv.URL + "/"),
-			gemini.WithHTTPClient(srv.Client()),
-		}
-		snap := auth.NewSnapshot(map[string]string{
-			auth.EnvGeminiAPIKey: secret,
-		}, gemini.NewProvider(opts...))
+				opts := []gemini.Option{
+					gemini.WithBaseURL(srv.URL + "/"),
+					gemini.WithHTTPClient(srv.Client()),
+				}
+				snap := auth.NewSnapshot(map[string]string{
+					auth.EnvGeminiAPIKey: secret,
+				}, gemini.NewProvider(opts...))
 
-		res, err := gemini.TestModel(context.Background(), snap, "  gemini-2.5-flash  ", opts...)
-		if err != nil {
-			t.Fatalf("TestModel failed: %v", err)
+				res, err := gemini.TestModel(context.Background(), snap, tc.input, opts...)
+				if err != nil {
+					t.Fatalf("TestModel(%q) failed: %v", tc.input, err)
+				}
+				if !res.Verified {
+					t.Fatalf("res.Verified = false, want true: %+v", res)
+				}
+				if res.Model != tc.wantModel {
+					t.Fatalf("res.Model = %q, want %q", res.Model, tc.wantModel)
+				}
+				if res.Backend != auth.BackendAPIKey {
+					t.Fatalf("res.Backend = %q, want %q", res.Backend, auth.BackendAPIKey)
+				}
+				if res.LatencyMS < 0 {
+					t.Fatalf("res.LatencyMS = %d, want >= 0", res.LatencyMS)
+				}
+				if gotAPIKey != secret {
+					t.Fatalf("x-goog-api-key = %q, want %q", gotAPIKey, secret)
+				}
+				if gotPath != tc.wantPath {
+					t.Fatalf("request path = %q, want exact %q", gotPath, tc.wantPath)
+				}
+			})
 		}
-		if !res.Verified {
-			t.Fatalf("res.Verified = false, want true: %+v", res)
+	})
+
+	t.Run("Enterprise ADC over HTTP verifies model paths verbatim without API key header", func(t *testing.T) {
+		t.Setenv(auth.EnvGeminiAPIKey, "host-env-dummy-value")
+		cases := []struct {
+			input     string
+			wantModel string
+			wantPath  string
+		}{
+			{"  fake-model-alpha  ", "fake-model-alpha", "/v1beta1/publishers/google/models/fake-model-alpha"},
+			{"fake-model-beta", "fake-model-beta", "/v1beta1/publishers/google/models/fake-model-beta"},
+			{"fake-model-gamma", "fake-model-gamma", "/v1beta1/publishers/google/models/fake-model-gamma"},
+			{"models/fake-model-beta", "models/fake-model-beta", "/v1beta1/projects/demo-proj/locations/global/models/fake-model-beta"},
+			{"publishers/google/models/fake-model-gamma", "publishers/google/models/fake-model-gamma", "/v1beta1/publishers/google/models/fake-model-gamma"},
 		}
-		if res.Model != "gemini-2.5-flash" {
-			t.Fatalf("res.Model = %q, want gemini-2.5-flash", res.Model)
-		}
-		if res.Backend != auth.BackendAPIKey {
-			t.Fatalf("res.Backend = %q, want %q", res.Backend, auth.BackendAPIKey)
-		}
-		if res.LatencyMS < 0 {
-			t.Fatalf("res.LatencyMS = %d, want >= 0", res.LatencyMS)
-		}
-		if gotAPIKey != secret {
-			t.Fatalf("x-goog-api-key = %q, want %q", gotAPIKey, secret)
-		}
-		if !strings.HasSuffix(gotPath, "/models/gemini-2.5-flash") {
-			t.Fatalf("request path = %q, want suffix /models/gemini-2.5-flash", gotPath)
+		for _, tc := range cases {
+			t.Run(tc.wantModel, func(t *testing.T) {
+				var gotAPIKey string
+				var gotPath string
+
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					gotAPIKey = r.Header.Get("x-goog-api-key")
+					gotPath = r.URL.Path
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = w.Write([]byte(`{"name":"` + tc.wantModel + `"}`))
+				}))
+				defer srv.Close()
+
+				opts := []gemini.Option{
+					gemini.WithBaseURL(srv.URL + "/"),
+					gemini.WithHTTPClient(srv.Client()),
+				}
+				snap := auth.NewSnapshot(map[string]string{
+					auth.EnvUseEnterprise: "true",
+					auth.EnvCloudProject:  "demo-proj",
+					auth.EnvCloudLocation: "global",
+				}, gemini.NewProvider(opts...))
+
+				res, err := gemini.TestModel(context.Background(), snap, tc.input, opts...)
+				if err != nil {
+					t.Fatalf("Enterprise TestModel(%q) failed: %v", tc.input, err)
+				}
+				if !res.Verified || res.Model != tc.wantModel || res.Backend != auth.BackendEnterprise {
+					t.Fatalf("Enterprise TestModel(%q) = %+v", tc.input, res)
+				}
+				if !strings.Contains(res.Detail, "Gemini Enterprise") {
+					t.Fatalf("Enterprise TestModel(%q) detail = %q, want Gemini Enterprise wording", tc.input, res.Detail)
+				}
+				if gotAPIKey != "" {
+					t.Fatalf("expected no x-goog-api-key header in Enterprise mode, got %q", gotAPIKey)
+				}
+				if gotPath != tc.wantPath {
+					t.Fatalf("Enterprise request path = %q, want exact %q", gotPath, tc.wantPath)
+				}
+			})
 		}
 	})
 
@@ -737,7 +810,7 @@ func TestProviderTestModel(t *testing.T) {
 					auth.EnvGeminiAPIKey: secret,
 				}, p)
 
-				res, err := p.TestModel(context.Background(), snap, "gemini-2.5-flash")
+				res, err := p.TestModel(context.Background(), snap, "fake-model-alpha")
 				if err == nil {
 					t.Fatalf("TestModel(%s) = nil, want error", tc.name)
 				}
@@ -783,7 +856,7 @@ func TestProviderTestModel(t *testing.T) {
 		}
 
 		unconfiguredSnap := auth.NewSnapshot(nil, p)
-		if _, err := p.TestModel(context.Background(), unconfiguredSnap, "gemini-2.5-flash"); err == nil {
+		if _, err := p.TestModel(context.Background(), unconfiguredSnap, "fake-model-alpha"); err == nil {
 			t.Error("TestModel(unconfigured) = nil, want error")
 		}
 
@@ -862,30 +935,46 @@ func TestClassifyErrorAndTestModelEdges(t *testing.T) {
 
 	// Nil provider rejected.
 	var nilProv *gemini.Provider
-	if _, err := nilProv.TestModel(context.Background(), auth.Snapshot{}, "gemini-2.5-flash"); err == nil {
+	if _, err := nilProv.TestModel(context.Background(), auth.Snapshot{}, "fake-model-alpha"); err == nil {
 		t.Fatal("nil Provider.TestModel = nil, want error")
 	}
 
-	// Direct ErrModelNotFound from testModelFn + Enterprise TestModel success and 404 wording.
+	// Direct ErrModelNotFound from testModelFn + Enterprise TestModel success across model forms and 404 wording.
 	entSnap := auth.NewSnapshot(map[string]string{
 		auth.EnvUseEnterprise: "true",
 		auth.EnvCloudProject:  "demo-proj",
 		auth.EnvCloudLocation: "global",
 	}, nil)
-	okProv := gemini.NewProvider(
-		gemini.WithHTTPClient(offlineHTTPClient(t)),
-		gemini.WithTestModelFunc(func(context.Context, *genai.Client, string) error { return nil }),
-	)
-	res, err := okProv.TestModel(context.Background(), entSnap, "gemini-2.5-flash")
-	if err != nil || !res.Verified || !strings.Contains(res.Detail, "Gemini Enterprise") {
-		t.Fatalf("Enterprise TestModel success = (%+v, %v)", res, err)
+	for _, modelID := range []string{
+		"fake-model-alpha",
+		"fake-model-beta",
+		"fake-model-gamma",
+		"models/fake-model-beta",
+		"publishers/google/models/fake-model-gamma",
+	} {
+		var seenModel string
+		var seenBackend genai.Backend
+		okProv := gemini.NewProvider(
+			gemini.WithHTTPClient(offlineHTTPClient(t)),
+			gemini.WithTestModelFunc(func(_ context.Context, client *genai.Client, gotModel string) error {
+				seenModel = gotModel
+				if client != nil {
+					seenBackend = client.ClientConfig().Backend
+				}
+				return nil
+			}),
+		)
+		res, err := okProv.TestModel(context.Background(), entSnap, modelID)
+		if err != nil || !res.Verified || res.Model != modelID || seenModel != modelID || seenBackend != genai.BackendVertexAI || !strings.Contains(res.Detail, "Gemini Enterprise") {
+			t.Fatalf("Enterprise TestModel(%q) = (%+v, %v), seen=%q backend=%v", modelID, res, err, seenModel, seenBackend)
+		}
 	}
 
 	nfProv := gemini.NewProvider(
 		gemini.WithHTTPClient(offlineHTTPClient(t)),
 		gemini.WithTestModelFunc(func(context.Context, *genai.Client, string) error { return gemini.ErrModelNotFound }),
 	)
-	_, err = nfProv.TestModel(context.Background(), entSnap, "custom-missing")
+	_, err := nfProv.TestModel(context.Background(), entSnap, "custom-missing")
 	if !errors.Is(err, gemini.ErrModelNotFound) || !strings.Contains(err.Error(), "Gemini Enterprise model") {
 		t.Fatalf("Enterprise TestModel ErrModelNotFound = %v", err)
 	}

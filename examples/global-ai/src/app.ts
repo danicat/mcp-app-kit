@@ -95,7 +95,7 @@ interface ToolResultLike {
 
 const POLL_INTERVAL_MS = 400;
 const DEFAULT_JOB_STEPS = 8;
-const DEFAULT_AI_MODEL = "gemini-2.5-flash";
+const DEFAULT_AI_MODEL = "gemini-helium";
 const AI_MODEL_KEY = "ai_model";
 
 function isAuthBackend(value: unknown): value is AuthBackend {
@@ -387,19 +387,7 @@ function bootstrap(): void {
     title: "App AI Model",
     defaultModel: DEFAULT_AI_MODEL,
     description:
-      "Select a preset or enter any custom model ID. Live Test validates the exact requested ID with zero fallback.",
-    presets: [
-      {
-        id: "gemini-2.5-flash",
-        label: "gemini-2.5-flash",
-        description: "Fast general-purpose Gemini model",
-      },
-      {
-        id: "gemini-2.5-pro",
-        label: "gemini-2.5-pro",
-        description: "Higher-reasoning Gemini model",
-      },
-    ],
+      "Enter any model ID. Select Test to verify the exact model before saving (zero fallback).",
     scope: settings.getScope(),
     onSave: async (modelId: string, scope: SettingsScope) => {
       const res = await callAppTool("save_ai_model", {

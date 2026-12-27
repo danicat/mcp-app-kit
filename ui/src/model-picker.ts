@@ -17,15 +17,6 @@ import { renderWorkspaceOverrideIndicator } from "./settings-dialog.js";
 
 const MAX_MODEL_ID_LENGTH = 256;
 
-export interface ModelPreset {
-  /** Exact model identifier filled into the custom input on click. */
-  id: string;
-  /** Optional display label for the preset pill. Defaults to `id`. */
-  label?: string;
-  /** Optional tooltip description shown on hover/focus. */
-  description?: string;
-}
-
 export interface ModelTestResult {
   ok: boolean;
   message?: string;
@@ -52,15 +43,16 @@ export interface ModelSelectorOptions {
   defaultModel: string;
   /** Initial model identifier when no `snapshot` is supplied. */
   initialModel?: string;
-  /** Optional quick-select preset pills. */
-  presets?: readonly ModelPreset[];
   /** Active two-tier settings scope. Defaults to `"global"`. */
   scope?: SettingsScope;
   /** Optional initial two-tier settings snapshot. */
   snapshot?: ModelSelectorSnapshot;
   /** Explicit Save callback invoked with the validated trimmed `modelId` and active `scope`. */
   onSave: (modelId: string, scope: SettingsScope) => Promise<void> | void;
-  /** Optional live Test callback invoked against the exact entered `modelId` with zero fallback. */
+  /**
+   * Optional live Test callback invoked against the exact entered `modelId` with zero fallback.
+   * When provided, a modified model ID must pass `onTest` before `Save` is enabled or allowed.
+   */
   onTest?: (
     modelId: string,
   ) => Promise<ModelTestResult | void> | ModelTestResult | void;
@@ -77,7 +69,7 @@ export interface ModelSelectorHandle {
   readonly element: HTMLElement;
   /** Returns the current normalized model ID from the input. */
   getModelId: () => string;
-  /** Updates the model ID input and preset pill highlights programmatically. */
+  /** Updates the model ID input programmatically. */
   setModelId: (id: string) => void;
   /** Updates the active preference scope (`"global"` or `"workspace"`) and refreshes displayed value. */
   setScope: (scope: SettingsScope) => void;
@@ -85,7 +77,7 @@ export interface ModelSelectorHandle {
   setSnapshot: (snap: ModelSelectorSnapshot) => void;
   /** Runs the live test callback against the exact current model ID (fails fast on invalid input). */
   testCurrentModel: () => Promise<ModelTestResult>;
-  /** Saves the current model ID via `onSave` (fails fast on invalid input). */
+  /** Saves the current model ID via `onSave` (fails fast on invalid or unverified modified input). */
   saveCurrentModel: () => Promise<boolean>;
   /** Detaches listeners and removes the card element from the DOM. */
   destroy: () => void;
@@ -101,8 +93,8 @@ export function normalizeModelId(raw: string): string {
 }
 
 /**
- * Validates any custom model identifier string (e.g. `gemini-2.5-flash`,
- * `models/gemini-2.5-flash`, `publishers/google/models/gemini-2.5-pro`, or
+ * Validates any custom model identifier string (e.g. `my-model`,
+ * `models/my-model`, `publishers/google/models/my-model`, or
  * fine-tuned IDs). Rejects empty strings, internal whitespace, control chars,
  * `?`, `#`, `..`, or lengths above 256 characters.
  */
@@ -158,9 +150,10 @@ function invalidModelReason(raw: string): string {
 
 /**
  * Creates a shared App AI Model Picker section (`.kit-settings-card.kit-model-picker`)
- * designed to mount inside `createSettingsDialog().body`, with quick preset pills,
+ * designed to mount inside `createSettingsDialog().body`, with a single default hint,
  * an open free-text custom model ID input, two-tier workspace override indicator,
- * explicit Save, and zero-fallback live Test.
+ * zero-fallback live Test, and explicit Save (gated on a passing live Test whenever
+ * `onTest` is provided and the model ID has been modified).
  */
 export function createModelSelector(
   opts: ModelSelectorOptions,
@@ -174,6 +167,7 @@ export function createModelSelector(
     ? { ...opts.snapshot }
     : null;
   let busy = false;
+  let lastVerifiedModel: string | null = null;
 
   const resolveScopedModel = (): string => {
     if (snapshot) {
@@ -191,6 +185,15 @@ export function createModelSelector(
       return normalizeModelId(opts.initialModel);
     }
     return defaultModel;
+  };
+
+  let savedModel = resolveScopedModel();
+
+  const needsVerification = (modelId: string): boolean => {
+    if (!opts.onTest) {
+      return false;
+    }
+    return modelId !== savedModel && lastVerifiedModel !== modelId;
   };
 
   const isCurrentlyOverridden = (): boolean => {
@@ -230,47 +233,6 @@ export function createModelSelector(
   hintEl.className = "kit-settings-card-detail kit-model-default-hint";
   card.appendChild(hintEl);
 
-  // Quick preset pills
-  const presetButtons: { id: string; button: HTMLButtonElement; cleanup: () => void }[] =
-    [];
-  if (opts.presets && opts.presets.length > 0) {
-    const presetsGroup = doc.createElement("div");
-    presetsGroup.className = "kit-model-presets";
-    presetsGroup.setAttribute("role", "group");
-    presetsGroup.setAttribute("aria-label", "Model presets");
-
-    for (const preset of opts.presets) {
-      const normalizedPresetId = normalizeModelId(preset.id);
-      const btn = doc.createElement("button");
-      btn.type = "button";
-      btn.className = "kit-btn kit-model-preset-btn";
-      btn.setAttribute("data-model-id", normalizedPresetId);
-      btn.setAttribute("aria-pressed", "false");
-      btn.textContent = preset.label?.trim() || normalizedPresetId;
-      if (preset.description && preset.description.trim().length > 0) {
-        btn.setAttribute("data-kit-tooltip", preset.description.trim());
-      }
-
-      const onClick = (): void => {
-        if (busy) {
-          return;
-        }
-        input.value = normalizedPresetId;
-        clearStatus();
-        syncControls();
-      };
-      btn.addEventListener("click", onClick);
-      presetButtons.push({
-        id: normalizedPresetId,
-        button: btn,
-        cleanup: () => btn.removeEventListener("click", onClick),
-      });
-      presetsGroup.appendChild(btn);
-    }
-
-    card.appendChild(presetsGroup);
-  }
-
   // Open free-text custom model ID input
   const field = doc.createElement("div");
   field.className = "kit-field";
@@ -309,7 +271,9 @@ export function createModelSelector(
             workspaceModel: undefined,
             workspaceOverridden: false,
           };
-          input.value = resolveScopedModel();
+          savedModel = resolveScopedModel();
+          input.value = savedModel;
+          lastVerifiedModel = null;
         }
         setStatus("info", "Workspace model override reset to General.");
       } catch (err) {
@@ -397,13 +361,8 @@ export function createModelSelector(
     const current = normalizeModelId(input.value);
     const valid = isValidModelId(current);
 
-    for (const preset of presetButtons) {
-      preset.button.setAttribute("aria-pressed", String(preset.id === current));
-      preset.button.disabled = busy;
-    }
-
     input.disabled = busy;
-    saveBtn.disabled = busy || !valid;
+    saveBtn.disabled = busy || !valid || needsVerification(current);
     if (testBtn) {
       testBtn.disabled = busy || !valid;
     }
@@ -421,6 +380,11 @@ export function createModelSelector(
       syncControls();
       return false;
     }
+    if (needsVerification(modelId)) {
+      setStatus("error", `Run Test to verify ${modelId} before saving.`);
+      syncControls();
+      return false;
+    }
 
     busy = true;
     syncControls();
@@ -429,6 +393,7 @@ export function createModelSelector(
     try {
       await opts.onSave(modelId, activeScope);
       input.value = modelId;
+      savedModel = modelId;
       if (snapshot) {
         if (activeScope === "workspace" && snapshot.workspaceBound) {
           snapshot = {
@@ -490,6 +455,7 @@ export function createModelSelector(
           : { ok: true };
 
       if (!result.ok) {
+        lastVerifiedModel = null;
         const failureMsg =
           result.message?.trim() ||
           `Model test failed for ${modelId}. Verify the model ID and permissions.`;
@@ -497,6 +463,7 @@ export function createModelSelector(
         return { ok: false, message: failureMsg, latencyMs: result.latencyMs };
       }
 
+      lastVerifiedModel = modelId;
       const latencySuffix =
         result.latencyMs !== undefined && Number.isFinite(result.latencyMs)
           ? ` (${Math.round(result.latencyMs)} ms)`
@@ -506,6 +473,7 @@ export function createModelSelector(
       setStatus("success", successMsg);
       return { ok: true, message: successMsg, latencyMs: result.latencyMs };
     } catch (err) {
+      lastVerifiedModel = null;
       const failureMsg = formatModelError(
         err,
         `Model test failed for ${modelId}.`,
@@ -522,7 +490,12 @@ export function createModelSelector(
     const raw = input.value;
     if (!isValidModelId(raw)) {
       setStatus("error", invalidModelReason(raw));
-    } else if (statusEl.className.includes("kit-status-error")) {
+    } else if (needsVerification(normalizeModelId(raw))) {
+      setStatus("info", "Select Test to verify this model before saving.");
+    } else if (
+      statusEl.className.includes("kit-status-error") ||
+      statusEl.className.includes("kit-status-info")
+    ) {
       clearStatus();
     }
     syncControls();
@@ -553,7 +526,9 @@ export function createModelSelector(
     setScope: (scope: SettingsScope) => {
       activeScope = scope;
       if (snapshot) {
-        input.value = resolveScopedModel();
+        savedModel = resolveScopedModel();
+        input.value = savedModel;
+        lastVerifiedModel = null;
       }
       clearStatus();
       syncHeaderAndHint();
@@ -564,7 +539,9 @@ export function createModelSelector(
       if (snap.defaultModel && snap.defaultModel.trim().length > 0) {
         defaultModel = normalizeModelId(snap.defaultModel);
       }
-      input.value = resolveScopedModel();
+      savedModel = resolveScopedModel();
+      input.value = savedModel;
+      lastVerifiedModel = null;
       clearStatus();
       syncHeaderAndHint();
       syncControls();
@@ -575,10 +552,6 @@ export function createModelSelector(
       input.removeEventListener("input", onInput);
       saveBtn.removeEventListener("click", onSaveClick);
       testBtn?.removeEventListener("click", onTestClick);
-      for (const p of presetButtons) {
-        p.cleanup();
-      }
-      presetButtons.length = 0;
       card.remove?.();
     },
   };

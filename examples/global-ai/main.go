@@ -42,7 +42,7 @@ const (
 	serverName        = "global-ai-example"
 	serverVersion     = "0.1.0"
 	appResourceURI    = "ui://global-ai-example/app.html"
-	defaultAIModel    = "gemini-2.5-flash"
+	defaultAIModel    = "gemini-helium"
 	aiModelSettingKey = "ai_model"
 	maxModelIDLength  = 256
 )

@@ -1222,32 +1222,6 @@ dialog.kit-settings-dialog::backdrop {
 }
 
 /* Shared App AI Model Picker */
-.kit-model-presets {
-  box-sizing: border-box;
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin: 0;
-  padding: 0;
-  min-width: 0;
-}
-
-.kit-model-preset-btn {
-  min-height: 30px;
-  padding: 5px 10px;
-  border-radius: var(--ui-radius-full);
-  font-size: 12px;
-  font-weight: 500;
-}
-
-.kit-model-preset-btn[aria-pressed="true"] {
-  background-color: var(--ui-info-bg);
-  color: var(--ui-info-fg);
-  border-color: var(--ui-info-border);
-  font-weight: 600;
-}
-
 .kit-model-actions {
   justify-content: flex-end;
 }

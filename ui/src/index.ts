@@ -188,7 +188,6 @@ export {
   normalizeModelId,
   isValidModelId,
   createModelSelector,
-  type ModelPreset,
   type ModelTestResult,
   type ModelSelectorSnapshot,
   type ModelSelectorOptions,

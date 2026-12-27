@@ -368,8 +368,8 @@ func TestBackgroundJobLifecycleAndUIGating(t *testing.T) {
 	for _, toolCall := range []*mcp.CallToolParams{
 		{Name: "app_get_settings", Arguments: map[string]any{}},
 		{Name: "app_get_preferences", Arguments: map[string]any{}},
-		{Name: "save_ai_model", Arguments: map[string]any{"model": "gemini-2.5-pro"}},
-		{Name: "test_ai_model", Arguments: map[string]any{"model": "gemini-2.5-pro"}},
+		{Name: "save_ai_model", Arguments: map[string]any{"model": "fake-model-beta"}},
+		{Name: "test_ai_model", Arguments: map[string]any{"model": "fake-model-beta"}},
 		{Name: "app_start_job", Arguments: map[string]any{"task": "blocked-task"}},
 		{Name: "app_list_jobs", Arguments: map[string]any{}},
 		{Name: "app_job_status", Arguments: map[string]any{"id": "job-1"}},
@@ -524,8 +524,21 @@ func TestSaveAndTestAIModelTools(t *testing.T) {
 	uiSession, _ := connectClients(t, server)
 	ctx := context.Background()
 
+	// 0. Initial preferences expose the single runtime defaultAIModel constant.
+	prefsRes, err := uiSession.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "app_get_preferences",
+		Arguments: map[string]any{},
+	})
+	if err != nil || prefsRes.IsError {
+		t.Fatalf("app_get_preferences failed: err=%v res=%+v", err, prefsRes)
+	}
+	initPrefs := decodeStructured[settings.Snapshot](t, prefsRes)
+	if got := effectiveAIModel(&initPrefs); got == "" || got != defaultAIModel {
+		t.Fatalf("initial effective model = %q, want runtime default %q", got, defaultAIModel)
+	}
+
 	// 1. test_ai_model fails fast on invalid model IDs (zero silent fallback).
-	for _, badModel := range []string{"", "   ", "gemini 2.5 flash", "gemini?x=1", "models/../bad"} {
+	for _, badModel := range []string{"", "   ", "fake model space", "fake-model?x=1", "models/../bad"} {
 		res, err := uiSession.CallTool(ctx, &mcp.CallToolParams{
 			Name:      "test_ai_model",
 			Arguments: map[string]any{"model": badModel},
@@ -544,7 +557,7 @@ func TestSaveAndTestAIModelTools(t *testing.T) {
 	// 2. test_ai_model fails fast when App AI authentication is not configured.
 	unauthRes, err := uiSession.CallTool(ctx, &mcp.CallToolParams{
 		Name:      "test_ai_model",
-		Arguments: map[string]any{"model": "gemini-2.5-flash"},
+		Arguments: map[string]any{"model": "fake-model-alpha"},
 	})
 	if err != nil {
 		t.Fatalf("test_ai_model unconfigured protocol error: %v", err)
@@ -565,7 +578,7 @@ func TestSaveAndTestAIModelTools(t *testing.T) {
 		t.Fatalf("app_configure_enterprise_auth failed: err=%v res=%+v", err, cfgRes)
 	}
 
-	const customModel = "publishers/google/models/gemini-2.5-pro-custom-001"
+	const customModel = "publishers/example/models/fake-custom-001"
 	testRes, err := uiSession.CallTool(ctx, &mcp.CallToolParams{
 		Name:      "test_ai_model",
 		Arguments: map[string]any{"model": "  " + customModel + "  "},
@@ -597,7 +610,7 @@ func TestSaveAndTestAIModelTools(t *testing.T) {
 	saveGlobalRes, err := uiSession.CallTool(ctx, &mcp.CallToolParams{
 		Name: "save_ai_model",
 		Arguments: map[string]any{
-			"model": "gemini-2.5-pro",
+			"model": "fake-model-beta",
 			"scope": string(settings.ScopeGlobal),
 		},
 	})
@@ -605,11 +618,11 @@ func TestSaveAndTestAIModelTools(t *testing.T) {
 		t.Fatalf("save_ai_model global failed: err=%v res=%+v", err, saveGlobalRes)
 	}
 	saveGlobalOut := decodeStructured[saveAIModelOutput](t, saveGlobalRes)
-	if saveGlobalOut.Model != "gemini-2.5-pro" || saveGlobalOut.Scope != settings.ScopeGlobal {
+	if saveGlobalOut.Model != "fake-model-beta" || saveGlobalOut.Scope != settings.ScopeGlobal {
 		t.Fatalf("unexpected global save output: %+v", saveGlobalOut)
 	}
-	if got := effectiveAIModel(saveGlobalOut.Preferences); got != "gemini-2.5-pro" {
-		t.Fatalf("effective global model = %q, want gemini-2.5-pro", got)
+	if got := effectiveAIModel(saveGlobalOut.Preferences); got != "fake-model-beta" {
+		t.Fatalf("effective global model = %q, want fake-model-beta", got)
 	}
 
 	saveWsRes, err := uiSession.CallTool(ctx, &mcp.CallToolParams{
@@ -643,8 +656,8 @@ func TestSaveAndTestAIModelTools(t *testing.T) {
 		t.Fatalf("save_ai_model reset failed: err=%v res=%+v", err, resetRes)
 	}
 	resetOut := decodeStructured[saveAIModelOutput](t, resetRes)
-	if !resetOut.Reset || resetOut.Model != "gemini-2.5-pro" {
-		t.Fatalf("expected reset back to global gemini-2.5-pro, got %+v", resetOut)
+	if !resetOut.Reset || resetOut.Model != "fake-model-beta" {
+		t.Fatalf("expected reset back to global fake-model-beta, got %+v", resetOut)
 	}
 	if len(resetOut.Preferences.Overrides) != 0 {
 		t.Fatalf("expected zero workspace overrides after reset, got %+v", resetOut.Preferences.Overrides)
