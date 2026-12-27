@@ -115,9 +115,9 @@ type cancelJobInput struct {
 	ID string `json:"id"`
 }
 
-// defaultAuthProvider returns a zero-cloud-SDK auth.Provider backed by
-// auth.ClassifyGemini so this example compiles inside the core module without
-// external cloud dependencies. Production Gemini apps can replace this with
+// defaultAuthProvider returns an offline-safe auth.Provider backed by
+// auth.ClassifyGemini so this example runs and tests without live cloud
+// credentials. Production Gemini apps can replace this with
 // github.com/danicat/mcp-app-kit/auth/gemini.NewProvider().
 func defaultAuthProvider() auth.Provider {
 	return auth.StaticProvider{

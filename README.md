@@ -5,7 +5,7 @@ A modular Go and TypeScript reference toolkit for building [Model Context Protoc
 ## Design Philosophy
 
 - **Composable packages, zero framework lock-in.** There is no monolithic `NewApp()` wrapper. Import only the Go packages and TypeScript subpaths your app needs alongside the official `github.com/modelcontextprotocol/go-sdk` and `@modelcontextprotocol/ext-apps` SDKs.
-- **Zero cloud SDKs in the root module.** `github.com/danicat/mcp-app-kit` depends only on `github.com/modelcontextprotocol/go-sdk` and the Go standard library. Cloud provider integrations live in separate nested Go modules (such as `auth/gemini`) so non-AI apps stay small and fast to compile.
+- **Single root Go module, package-scoped cloud SDK imports.** All Go packages (including `auth/gemini`) ship in the single root module `github.com/danicat/mcp-app-kit`. Go only compiles imported packages, so non-AI apps never link `google.golang.org/genai`.
 - **Fail fast, stay isolated.** File access is bounded by kernel-enforced `os.Root` and explicit denylists, credentials live in a per-plugin `.env` file without mutating process environment variables, and launchers never write into read-only plugin installation directories.
 
 ## Patterns: What, When, and Why
@@ -84,6 +84,7 @@ go get github.com/danicat/mcp-app-kit
 | `settings` | Two-tier non-secret UI/UX preference persistence: General (`<DataDir>/settings.json`) + optional workspace overrides (`<workspace>/.<app>/settings.json`) with `defaults <- global <- workspace` resolution and per-key reset. | `NewStore`, `Store` (`Load`, `Save`, `ResetWorkspaceKey`, `ResetWorkspace`, `GlobalPath`, `WorkspacePath`), `Options`, `Snapshot`, `Scope` (`ScopeGlobal`, `ScopeWorkspace`) |
 | `mcpui` | MCP Apps metadata builders (including legacy `ui/resourceUri` backwards compatibility), UI capability gating, workspace-binding scratch guard, static and dynamic `ui://` HTML resource registration, and bounded/app-only tool results. | `ToolMeta`, `ResourceMeta`, `Bool`, `AddAppTool`, `AddUIResource`, `AddUIResourceFunc`, `HasUICapability`, `ValidateWorkspaceBinding`, `TextResult`, `ErrorResult`, `StructuredResult`, `AppStructuredResult` |
 | `auth` | Isolated `<DataDir>/.env` credential store with monotonic snapshot revisions, secret-free status reporting, terminal setup CLI, and app-only settings tools. | `NewStore`, `Store`, `StoreOptions` (`EnvTemplate`, `OnReload`), `Snapshot` (`Revision`), `Provider`, `StaticProvider`, `ClassifyGemini`, `DefaultGeminiManagedKeys`, `RegisterAuthTools`, `RunSetupCLI` |
+| `auth/gemini` | Google GenAI auth provider (`Vertex AI / ADC` and Gemini API keys), live `TestModel` verification, and secret-free error classification. | `NewProvider`, `NewClient`, `TestModel`, `ValidateModelID`, `ModelTestResult`, `ErrModelNotFound`, `ClassifyError`, `ErrRateLimited`, `WithHTTPClient`, `WithBaseURL`, `WithAPIVersion`, `WithProbeFunc`, `WithTestModelFunc` |
 | `jobs` | Cancellable background job runner with bounded live log ring buffers, structured stage/progress/metadata reporting, log-free `List()` summaries, full-log `Status(id)`, bounded finished-job history, and `DefaultMaxConcurrent = 8`. | `NewManager`, `Manager` (`Start`, `Status`, `Cancel`, `List`, `Close`), `Reporter` (`ID`, `Log`, `Logf`, `SetStage`, `SetProgress`, `SetMeta`), `Snapshot`, `State`, `DefaultMaxConcurrent` |
 | `stdio` | Stdio server bootstrap helpers: optional leading `Subcommand`, explicit empty `Args` handling, `--version`, `--data-dir` / `--data_dir`, `PLUGIN_DATA`, placeholder rejection, stderr-only `slog`, and shutdown signals. | `Parse`, `Config` (`Subcommand`, `Args`), `Runtime`, `ResolveDataDir`, `IsUnexpandedPlaceholder`, `SignalContext` |
 
@@ -92,18 +93,9 @@ go get github.com/danicat/mcp-app-kit
 - **`pathguard`:** `ResolveRoot` canonicalizes and validates workspace directories, `OpenRoot` requires clean absolute paths without parent traversal and returns a kernel-enforced `*os.Root`, and `EnsureConfined` enforces left-to-right symlink confinement against one or more roots (`ErrOutsideRoot`). `DefaultDenyPatterns()` blocks credential directories (including `.ssh`, `.aws`, `.config/gcloud`, `AppData/Roaming/gcloud`, and `Library/Keychains`) and OS system paths (`/etc`, `/usr`, `/bin`, `/sbin`, `/Library`, `/System`, `/proc`, `/sys`, `C:/Windows`, plus conditional `/var` excluding macOS per-user temp directories `/var/folders` and `/private/var/folders`). `WriteFileAtomic` auto-creates missing parent directories (`0755`) before committing via a sibling temp file and rename.
 - **`scratch`:** Creates `0700` per-session directories with cryptographically random URL-safe IDs, writes files atomically (`0600`) via `pathguard.WriteFileAtomic`, reads files strictly through `pathguard.OpenRoot` (`*os.Root`), and prunes expired or excess sessions (`DefaultTTL = 24h`, `DefaultMaxSessions = 32`). `RegisterResourceTemplate` serves `<appScheme>://scratch/{session}/{name}` over `resources/read` as `Text` for textual MIME types and raw `Blob` bytes for binary files, while `ResourceLink` emits standard MCP `resource_link` entries.
 - **`auth`:** `Snapshot.Revision()` starts at `1` and increments monotonically whenever `.env` existence or any managed key value changes, invoking `StoreOptions.OnReload` outside the internal mutex so cached downstream clients stay consistent. `StoreOptions.EnvTemplate` writes custom initial `.env` contents verbatim in `InitEnvFile`. `auth.RegisterAuthTools` registers three app-only tools (`app_get_settings`, `app_configure_enterprise_auth`, `app_refresh_auth`), and `auth.RunSetupCLI` powers `<plugin> setup auth` (`--path`, `--check`, `--init`, `--enterprise`, with optional `--location`). API key users edit `${PLUGIN_DATA}/.env` directly rather than passing secrets through CLI flags, stdin, iframes, or chat, and `auth` never includes secrets in error messages.
+- **`auth/gemini`:** `gemini.NewProvider` implements `auth.Provider` (`Classify` and `Probe`), exposes `NewClient(ctx, snap)` to build a `*genai.Client` directly from an `auth.Snapshot` without mutating `os.Environ`, and provides `TestModel(ctx, snap, modelID)` for zero-fallback live model checks. `ClassifyError` and `ErrRateLimited` map GenAI SDK, HTTP, and transport failures into secret-free category errors (wrapping `ErrRateLimited` on HTTP 429 / `RESOURCE_EXHAUSTED` and preserving `context.Canceled` and `context.DeadlineExceeded`).
 - **`jobs`:** `Reporter` provides `ID()`, `SetStage`, `SetProgress` (clamped to `[0, 1]`), and `SetMeta` alongside `Log` and `Logf`. `Manager.List()` returns log-free summary snapshots ordered newest first (call `Status(id)` for full logs), capped at `DefaultMaxConcurrent = 8` running jobs by default.
 - **`mcpui` and `stdio`:** `mcpui.ToolMeta` writes both `_meta.ui.resourceUri` and legacy `_meta["ui/resourceUri"]` when `ResourceURI` is set for backwards compatibility across MCP hosts, `mcpui.Bool` builds pointers for optional boolean metadata fields (`PrefersBorder`, `Scrollable`), `mcpui.AddUIResourceFunc` loads dynamic single-file HTML on each resource read, `mcpui.StructuredResult` enforces the `1 MiB` conversation-trajectory cap for model-visible tools, and `mcpui.AppStructuredResult` builds structured results without the `1 MiB` cap for `visibility: ["app"]` UI hydration tools. `stdio.Parse` accepts both `--data-dir` and `--data_dir` (including single-dash and `=` forms), strips an optional leading `Subcommand` (such as `"mcp"`) before flag parsing, and parses zero arguments without falling back to `os.Args[1:]` when given a non-nil empty `Args` slice (`[]string{}`).
-
-### Optional Nested Module: `auth/gemini`
-
-Apps that call the Google GenAI API can opt into the isolated nested module without adding `google.golang.org/genai` to non-AI builds:
-
-```bash
-go get github.com/danicat/mcp-app-kit/auth/gemini
-```
-
-`gemini.NewProvider` implements `auth.Provider` (`Classify` and `Probe`), exposes `NewClient(ctx, snap)` to construct a `*genai.Client` directly from an `auth.Snapshot` with zero `os.Environ` mutation, and provides `TestModel(ctx, snap, modelID)` (`ValidateModelID`, `ModelTestResult`, `ErrModelNotFound`) to run a zero-fallback live verification check against any user-entered model ID. It supports both Vertex AI / Gemini Enterprise (ADC) and Gemini API keys, and exports `gemini.ClassifyError` and `gemini.ErrRateLimited` to map GenAI SDK, HTTP, and transport failures into secret-free category errors (wrapping `ErrRateLimited` on HTTP 429 / `RESOURCE_EXHAUSTED` and preserving `context.Canceled` and `context.DeadlineExceeded`, without echoing raw upstream bodies, query strings, or secrets). Custom transports and offline tests are supported via `WithHTTPClient`, `WithBaseURL`, `WithAPIVersion`, `WithProbeFunc`, and `WithTestModelFunc`.
 
 ## Frontend UI Primitives (`@danicat/mcp-app-kit-ui`)
 
@@ -182,7 +174,7 @@ All workflows pin Node 24-compatible `@v7` actions (`actions/checkout`, `actions
 
 | Workflow | Purpose | Key Inputs |
 | --- | --- | --- |
-| `self-ci.yml` | Fast zero-browser repository self-verification on `push` (`main`) and `pull_request` (`ubuntu-24.04` + `windows-latest`): root Go module and `auth/gemini` tests, `ui` build/typecheck/unit tests, canonical launcher tests, runnable example builds, launcher drift checks, Tier 1 static `auditHtmlBundle` checks, and a live `consumer-smoke` job calling `./.github/workflows/ci-go.yml` end-to-end against `examples/sidepanel-nonai`. | *(Triggered on push / PR)* |
+| `self-ci.yml` | Fast zero-browser repository self-verification on `push` (`main`) and `pull_request` (`ubuntu-24.04` + `windows-latest`): Go module tests, `ui` build/typecheck/unit tests, canonical launcher tests, runnable example builds, launcher drift checks, Tier 1 static `auditHtmlBundle` checks, and a live `consumer-smoke` job calling `./.github/workflows/ci-go.yml` end-to-end against `examples/sidepanel-nonai`. | *(Triggered on push / PR)* |
 | `ci-go.yml` | Lean Linux + Windows Go CI: builds/tests UI, fails fast if any `//go:embed` asset is untracked or gitignored, and checks `bin/launch.mjs` **once** on `ubuntu-24.04` only (skips Node setup and UI rebuild completely on `windows-latest`; Windows runs `go vet` and `go test -race -count=1` only). | `go-version`, `go-dir`, `go-packages`, `node-version`, `ui-dir`, `ui-build-cmd`, `ui-test-cmd`, `html-bundle-path`, `check-launcher`, `launcher-path`, `check-embedded-tracked`, `kit-repo`, `kit-ref`, `go-test-args` |
 | `ci-node.yml` | Lean Linux + Windows Node CI: runs a fail-closed `preflight` check that skips redundant code CI on SemVer-only `plugin.json`/`package.json`/`package-lock.json` version bumps (with a stable `CI Gate` check for branch protection), runs `ui-build-cmd`, `ui-test-cmd`, and static HTML checks **once** on `ubuntu-24.04` only (skips redundant UI rebuilds on `windows-latest` via `windows-build-cmd` / `windows-test-cmd`), with warm `npm` caching and clean isolated `HOME`. | `node-version`, `build-cmd`, `ui-build-cmd`, `ui-test-cmd`, `windows-build-cmd`, `test-cmd`, `windows-test-cmd`, `html-bundle-path`, `skip-version-bump` |
 | `release-go.yml` | Single-runner (`ubuntu-latest`, 4 cores) pure-Go release: validates strict SemVer + tag match, reuses `main`'s Go module cache and a shared `GOCACHE` with binary-outer ordering (so companion binaries reuse stdlib/deps per `GOOS`/`GOARCH`), builds optional UI, cross-compiles all 6 pure-Go targets (`linux`/`darwin`/`windows` x `amd64`/`arm64`, `CGO_ENABLED=0`) with bounded concurrency (`workers=floor(vCPU/2)`, `-p=floor(vCPU/workers)`, `GOGC=200`) and optional `-ldflags`, stages strictly git-tracked plugin metadata + `rules/`/`skills/`, verifies permissions + `checksums.txt` + read-only launcher smoke test, and publishes directly via `gh release create`. | `go-version`, `go-dir`, `node-version`, `cmd-path` (required), `binary-name`, `ldflags`, `ui-dir`, `ui-build-cmd`, `required-files`, `targets`, `max-workers`, `smoke-args` |
@@ -252,17 +244,18 @@ jobs:
 
 Both examples build their single-file `app.html` directly from `@danicat/mcp-app-kit-ui`:
 
-- **`examples/sidepanel-nonai`**: Minimal non-AI side-panel (`aux_pane`) MCP App using `pathguard`, `worktree`, `bind`, `mcpui`, `stdio`, and `@danicat/mcp-app-kit-ui` with zero cloud SDK dependencies.
-- **`examples/global-ai`**: Full-page (`global`) AI-enabled MCP App using `auth` with `auth.StaticProvider` (an injectable offline-safe provider that keeps root `go.mod` zero-cloud-SDK, while documenting how production Gemini plugins swap in the nested `auth/gemini` module), `jobs`, `mcpui`, `stdio`, and the Configure AI support and Settings dialog primitives from `@danicat/mcp-app-kit-ui`.
+- **`examples/sidepanel-nonai`**: Minimal non-AI side-panel (`aux_pane`) MCP App using `pathguard`, `worktree`, `bind`, `mcpui`, `stdio`, and `@danicat/mcp-app-kit-ui`.
+- **`examples/global-ai`**: Full-page (`global`) AI-enabled MCP App using `auth` with `auth.StaticProvider` (an injectable offline-safe provider for credential-free local runs, swap-in ready for `auth/gemini`), `jobs`, `mcpui`, `stdio`, and the Configure AI support and Settings dialog primitives from `@danicat/mcp-app-kit-ui`.
 
 ## Verification
 
 Run the fast zero-browser Go, TypeScript, and launcher test suites locally:
 
 ```bash
+go vet ./...
 go test -race -count=1 ./...
-(cd auth/gemini && go test -race -count=1 ./...)
 (cd ui && npm test)
+node --test distribution/workflows/workflows.test.mjs
 node --test distribution/bin/launch.test.mjs
 ```
 

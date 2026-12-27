@@ -21,8 +21,7 @@ metadata:
 
 ## Quick Install
 
-- **Go core (zero cloud SDKs):** `go get github.com/danicat/mcp-app-kit`
-- **Optional Gemini provider (nested module):** `go get github.com/danicat/mcp-app-kit/auth/gemini`
+- **Go module:** `go get github.com/danicat/mcp-app-kit`
 - **TypeScript UI primitives (GitHub Release tarball):**
   `npm install https://github.com/danicat/mcp-app-kit/releases/download/v<VERSION>/mcp-app-kit-ui-<VERSION>.tgz`
 
@@ -66,7 +65,6 @@ All Go imports below are rooted at `github.com/danicat/mcp-app-kit/...` and all 
 
 ## Wire & Security Essentials
 
-- **Keep root `go.mod` free of cloud SDKs:** Non-AI apps should only depend on `github.com/danicat/mcp-app-kit`. Import `github.com/danicat/mcp-app-kit/auth/gemini` only in AI-enabled apps.
 - **Keep secrets out of chat, CLI flags, and iframes:** `auth` reads `${PLUGIN_DATA}/.env` directly without mutating `os.Environ`. Never add password or API-key `<input>` fields in the UI.
 - **Loopback binary transfer:** Bind strictly to `127.0.0.1` on an ephemeral port, require a per-session `Authorization: Bearer <token>` header, and set `Access-Control-Allow-Origin: *` without `Access-Control-Allow-Credentials` (never use an `Origin` allowlist, because sandboxed iframes send `Origin: null`).
 - **Two-tier settings terminology:** Label embedded Gemini/Vertex capabilities **App AI** and the host conversation agent **Host AI**. Never use "Local AI" or "Local Fix".
@@ -75,7 +73,7 @@ All Go imports below are rooted at `github.com/danicat/mcp-app-kit/...` and all 
 
 Study the two runnable starters in this repository before wiring a new app from scratch:
 
-- **`examples/sidepanel-nonai/`**: Zero-cloud-SDK side-panel (`aux_pane`) app demonstrating `pathguard`, `worktree`, `bind`, `scratch`, `drafts`, `settings`, `mcpui`, `stdio`, `createFilePickerDialog`, and `createResponsiveToolbar`.
+- **`examples/sidepanel-nonai/`**: Non-AI side-panel (`aux_pane`) app demonstrating `pathguard`, `worktree`, `bind`, `scratch`, `drafts`, `settings`, `mcpui`, `stdio`, `createFilePickerDialog`, and `createResponsiveToolbar`.
 - **`examples/global-ai/`**: Full-page (`global`) AI app demonstrating lazy `auth` (`auth.StaticProvider` offline, swap-in ready for `auth/gemini`), `jobs`, `createConfigureAISupportDialog`, `createModelSelector`, `ModalStack`, `initKitTooltips`, and `showToast`.
 
 **Boundary:** This skill covers `mcp-app-kit` code primitives, server/UI wiring, launcher distribution, and CI workflows. Product design, surface selection, visual hierarchy, and UX journey contracts belong in `design/mcp-app-design`.

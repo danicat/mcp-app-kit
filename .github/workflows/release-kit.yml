@@ -44,9 +44,7 @@ jobs:
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version: '1.26'
-          cache-dependency-path: |
-            go.sum
-            auth/gemini/go.sum
+          cache-dependency-path: go.sum
 
       - name: Set up Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
@@ -87,14 +85,6 @@ jobs:
               process.exit(1);
             }
 
-            const { execFileSync } = require("node:child_process");
-            const geminiMod = JSON.parse(execFileSync("go", ["mod", "edit", "-json", "auth/gemini/go.mod"], { encoding: "utf8" }));
-            const kitReq = (geminiMod.Require || []).find((r) => r.Path === "github.com/danicat/mcp-app-kit");
-            if (!kitReq || kitReq.Version !== expectedTag) {
-              console.error(`Version mismatch in auth/gemini/go.mod: found ${kitReq ? kitReq.Version : "none"}, expected ${expectedTag}.`);
-              process.exit(1);
-            }
-
             const isPrerelease = pkg.version.includes("-");
             const tarball = `mcp-app-kit-ui-${pkg.version}.tgz`;
             const out = process.env.GITHUB_OUTPUT;
@@ -102,10 +92,10 @@ jobs:
             fs.appendFileSync(out, `tag=${expectedTag}\n`);
             fs.appendFileSync(out, `prerelease=${isPrerelease}\n`);
             fs.appendFileSync(out, `tarball=${tarball}\n`);
-            console.log(`Verified tag ${expectedTag} across ui/package.json, ui/package-lock.json, and auth/gemini/go.mod (prerelease: ${isPrerelease})`);
+            console.log(`Verified tag ${expectedTag} across ui/package.json and ui/package-lock.json (prerelease: ${isPrerelease})`);
           '
 
-      - name: Gate 2 — Verify Go modules, launcher suite, and UI package
+      - name: Gate 2 — Verify Go module, launcher suite, and UI package
         shell: bash
         run: |
           set -euo pipefail
@@ -124,15 +114,6 @@ jobs:
           mkdir -p "$CLEAN_HOME/.config" "$CLEAN_HOME/.cache"
 
           (
-            export HOME="$CLEAN_HOME"
-            export XDG_CONFIG_HOME="$CLEAN_HOME/.config"
-            export XDG_CACHE_HOME="$CLEAN_HOME/.cache"
-            go vet ./...
-            go test -race -count=1 ./...
-          )
-
-          (
-            cd auth/gemini
             export HOME="$CLEAN_HOME"
             export XDG_CONFIG_HOME="$CLEAN_HOME/.config"
             export XDG_CACHE_HOME="$CLEAN_HOME/.cache"

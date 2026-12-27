@@ -570,15 +570,14 @@ describe('release-go.yml, release-node.yml, and release-kit.yml Gate 1 checks', 
     }
   });
 
-  it('release-kit.yml Gate 1 enforces 3-file canonical version parity across ui/package.json, ui/package-lock.json, and auth/gemini/go.mod', () => {
+  it('release-kit.yml Gate 1 enforces 2-file canonical version parity across ui/package.json and ui/package-lock.json', () => {
     const script = extractStepNodeScript('release-kit.yml', 'Gate 1 — Validate tag parity across canonical version files');
     const dir = makeTempDir('mcp-kit-relkit-');
 
     try {
       fs.mkdirSync(path.join(dir, 'ui'), { recursive: true });
-      fs.mkdirSync(path.join(dir, 'auth', 'gemini'), { recursive: true });
 
-      const writeVersionFiles = ({ pkgVer, lockVer, rootLockVer, goModVer }) => {
+      const writeVersionFiles = ({ pkgVer, lockVer, rootLockVer }) => {
         fs.writeFileSync(
           path.join(dir, 'ui', 'package.json'),
           JSON.stringify({ name: '@danicat/mcp-app-kit-ui', version: pkgVer }),
@@ -587,14 +586,10 @@ describe('release-go.yml, release-node.yml, and release-kit.yml Gate 1 checks', 
           path.join(dir, 'ui', 'package-lock.json'),
           JSON.stringify({ name: '@danicat/mcp-app-kit-ui', version: lockVer, packages: { '': { version: rootLockVer } } }),
         );
-        fs.writeFileSync(
-          path.join(dir, 'auth', 'gemini', 'go.mod'),
-          `module github.com/danicat/mcp-app-kit/auth/gemini\n\ngo 1.26\n\nrequire github.com/danicat/mcp-app-kit v${goModVer}\n`,
-        );
       };
 
-      // All 3 match tag v0.4.0 -> PASS
-      writeVersionFiles({ pkgVer: '0.4.0', lockVer: '0.4.0', rootLockVer: '0.4.0', goModVer: '0.4.0' });
+      // Both files match tag v0.4.0 -> PASS
+      writeVersionFiles({ pkgVer: '0.4.0', lockVer: '0.4.0', rootLockVer: '0.4.0' });
       const ok = runInlineNodeScript(script, {
         cwd: dir,
         env: { GITHUB_REF_TYPE: 'tag', GITHUB_REF_NAME: 'v0.4.0' },
@@ -603,23 +598,22 @@ describe('release-go.yml, release-node.yml, and release-kit.yml Gate 1 checks', 
       assert.equal(ok.outputs.tarball, 'mcp-app-kit-ui-0.4.0.tgz');
       assert.equal(ok.outputs.tag, 'v0.4.0');
 
+      // Tag mismatch fails fast
+      const badTag = runInlineNodeScript(script, {
+        cwd: dir,
+        env: { GITHUB_REF_TYPE: 'tag', GITHUB_REF_NAME: 'v0.4.1' },
+      });
+      assert.notEqual(badTag.status, 0);
+      assert.match(badTag.stderr, /Tag mismatch/);
+
       // Lockfile drift fails fast
-      writeVersionFiles({ pkgVer: '0.4.0', lockVer: '0.3.6', rootLockVer: '0.4.0', goModVer: '0.4.0' });
+      writeVersionFiles({ pkgVer: '0.4.0', lockVer: '0.3.6', rootLockVer: '0.4.0' });
       const badLock = runInlineNodeScript(script, {
         cwd: dir,
         env: { GITHUB_REF_TYPE: 'tag', GITHUB_REF_NAME: 'v0.4.0' },
       });
       assert.notEqual(badLock.status, 0);
       assert.match(badLock.stderr, /Lockfile version mismatch/);
-
-      // auth/gemini/go.mod drift fails fast
-      writeVersionFiles({ pkgVer: '0.4.0', lockVer: '0.4.0', rootLockVer: '0.4.0', goModVer: '0.3.6' });
-      const badMod = runInlineNodeScript(script, {
-        cwd: dir,
-        env: { GITHUB_REF_TYPE: 'tag', GITHUB_REF_NAME: 'v0.4.0' },
-      });
-      assert.notEqual(badMod.status, 0);
-      assert.match(badMod.stderr, /Version mismatch in auth\/gemini\/go\.mod/);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
