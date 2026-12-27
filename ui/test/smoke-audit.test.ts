@@ -17,16 +17,33 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
+import type { Frame, Page } from "playwright-core";
 import {
   auditHtmlBundle,
   compositeRgba,
   computeContrastRatio,
+  createMockHostResponder,
   normalizeMockToolResult,
   parseCssColor,
+  type PlaywrightFrameLike,
+  type PlaywrightPageLike,
   runContrastAudit,
   runHeadlessSmoke,
+  runIsolatedScenarios,
   runSmokeChecks,
 } from "../dist/smoke.js";
+
+// Compile-time strict assignability check: real Playwright Page and Frame must satisfy
+// PlaywrightPageLike / PlaywrightFrameLike without casts.
+function _verifyPlaywrightAssignability(page: Page, frame: Frame): void {
+  const _pageAsPage: PlaywrightPageLike = page;
+  const _pageAsFrame: PlaywrightFrameLike = page;
+  const _frameAsFrame: PlaywrightFrameLike = frame;
+  void _pageAsPage;
+  void _pageAsFrame;
+  void _frameAsFrame;
+}
+void _verifyPlaywrightAssignability;
 import { parseSmokeCliArgs } from "../dist/smoke-cli.js";
 import {
   buildHealthyCleanHtml,
@@ -315,5 +332,142 @@ describe("smoke-audit (zero-browser unit tests)", () => {
     const arr = normalizeMockToolResult([1, 2]);
     assert.equal("structuredContent" in arr, false);
     assert.deepEqual(arr.content, [{ type: "text", text: "[1,2]" }]);
+  });
+
+  it("createMockHostResponder handles JSON-RPC lifecycle, custom handlers, theme updates, call recording, and fail-closed errors", async () => {
+    let savedModel = "fake-model-alpha";
+    const responder = createMockHostResponder({
+      hostInfo: { name: "test-host", version: "1.0.0" },
+      hostContext: { locale: "en-US" },
+      theme: "dark",
+      initialToolResult: { ready: true },
+      toolHandlers: {
+        save_ai_model: (args) => {
+          savedModel = String(args.model);
+          return { model: savedModel };
+        },
+        app_get_preferences: () => ({ effective: { ai_model: savedModel } }),
+        custom_ping: (args) => ({ pong: args.msg ?? "ok" }),
+      },
+      resourceHandlers: {
+        "app://notes": () => "hello notes",
+      },
+      onMessage: () => ({ isError: false }),
+    });
+
+    const initRes = await responder.handleMessage({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "ui/initialize",
+      params: { protocolVersion: "2025-11-21" },
+    });
+    assert.equal((initRes?.reply?.result as Record<string, unknown>)?.protocolVersion, "2025-11-21");
+    assert.deepEqual(
+      (initRes?.reply?.result as Record<string, unknown>)?.hostInfo,
+      { name: "test-host", version: "1.0.0" },
+    );
+    assert.deepEqual(
+      ((initRes?.reply?.result as Record<string, unknown>)?.hostContext as Record<string, unknown>),
+      { locale: "en-US", theme: "dark" },
+    );
+
+    const initializedRes = await responder.handleMessage({
+      jsonrpc: "2.0",
+      method: "ui/notifications/initialized",
+    });
+    assert.equal(initializedRes?.notifications?.length, 1);
+    assert.equal(initializedRes?.notifications?.[0]?.method, "ui/notifications/tool-result");
+
+    await responder.handleMessage({
+      jsonrpc: "2.0",
+      id: 2,
+      method: "tools/call",
+      params: { name: "save_ai_model", arguments: { model: "fake-model-beta" } },
+    });
+    const prefsRes = await responder.handleMessage({
+      jsonrpc: "2.0",
+      id: 3,
+      method: "tools/call",
+      params: { name: "app_get_preferences", arguments: {} },
+    });
+    assert.equal(
+      (((prefsRes?.reply?.result as Record<string, unknown>)?.structuredContent as Record<string, unknown>)?.effective as Record<string, unknown>)?.ai_model,
+      "fake-model-beta",
+    );
+
+    const customRes = await responder.handleMessage({
+      jsonrpc: "2.0",
+      id: 4,
+      method: "tools/call",
+      params: { name: "custom_ping", arguments: { msg: "hello" } },
+    });
+    assert.equal(
+      ((customRes?.reply?.result as Record<string, unknown>)?.structuredContent as Record<string, unknown>)?.pong,
+      "hello",
+    );
+
+    const resourceRes = await responder.handleMessage({
+      jsonrpc: "2.0",
+      id: 5,
+      method: "resources/read",
+      params: { uri: "app://notes" },
+    });
+    assert.equal(
+      (((resourceRes?.reply?.result as Record<string, unknown>)?.contents as Array<Record<string, unknown>>)?.[0])?.text,
+      "hello notes",
+    );
+
+    // Unknown tool returns isError: true (fail-closed)
+    const missingToolRes = await responder.handleMessage({
+      jsonrpc: "2.0",
+      id: 6,
+      method: "tools/call",
+      params: { name: "does_not_exist", arguments: {} },
+    });
+    assert.equal((missingToolRes?.reply?.result as Record<string, unknown>)?.isError, true);
+
+    // Unknown resource returns JSON-RPC error -32602 (fail-closed)
+    const missingResourceRes = await responder.handleMessage({
+      jsonrpc: "2.0",
+      id: 7,
+      method: "resources/read",
+      params: { uri: "app://missing" },
+    });
+    assert.equal((missingResourceRes?.reply?.error as Record<string, unknown>)?.code, -32602);
+
+    // Theme update applies to subsequent ui/initialize calls & call log can be inspected/reset
+    responder.setTheme("light");
+    const initLight = await responder.handleMessage({
+      jsonrpc: "2.0",
+      id: 8,
+      method: "ui/initialize",
+      params: {},
+    });
+    assert.equal(
+      ((initLight?.reply?.result as Record<string, unknown>)?.hostContext as Record<string, unknown>)?.theme,
+      "light",
+    );
+    assert.ok(responder.getCalls().some((c) => c.method === "tools/call" && c.toolName === "save_ai_model"));
+    responder.resetCalls();
+    assert.equal(responder.getCalls().length, 0);
+  });
+
+  it("runIsolatedScenarios fails closed by default when Chromium is unavailable", async () => {
+    const tmpDir = await mkdtemp(join(tmpdir(), "mcp-app-kit-isolated-failclosed-"));
+    try {
+      const htmlPath = join(tmpDir, "app.html");
+      await writeFile(htmlPath, buildHealthyCleanHtml(), "utf8");
+      await assert.rejects(
+        () =>
+          runIsolatedScenarios({
+            htmlPath,
+            executablePath: null,
+            scenarios: [{ name: "noop", run: async () => undefined }],
+          }),
+        /Fail-closed isolated scenario runner failed/i,
+      );
+    } finally {
+      await rm(tmpDir, { recursive: true, force: true });
+    }
   });
 });

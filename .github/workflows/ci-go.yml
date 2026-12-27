@@ -45,6 +45,10 @@ on:
         description: 'Optional UI test command inside ui-dir (runs on ubuntu-24.04 only)'
         type: string
         default: ''
+      ui-browser-smoke-cmd:
+        description: 'Optional Linux-only real-Chromium browser smoke command inside ui-dir (default empty; installs Playwright Chromium on ubuntu-24.04 only when configured)'
+        type: string
+        default: ''
       html-bundle-path:
         description: 'Optional built HTML bundle path for fast static verification on ubuntu-24.04 (no browser)'
         type: string
@@ -369,3 +373,54 @@ jobs:
             exit 1
           fi
           echo "OK: ${LAUNCHER_PATH} matches ${KIT_REPO}@${KIT_REF} (sha256:${GOT_SHA})"
+
+  ui-browser-smoke:
+    name: Browser Smoke (ubuntu-24.04)
+    if: inputs.ui-browser-smoke-cmd != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js (Linux only)
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: ${{ inputs.node-version }}
+
+      - name: Build UI bundle for browser smoke (Linux only)
+        if: inputs.ui-build-cmd != ''
+        shell: bash
+        working-directory: ${{ inputs.ui-dir != '' && inputs.ui-dir || '.' }}
+        env:
+          UI_BUILD_CMD: ${{ inputs.ui-build-cmd }}
+        run: |
+          set -euo pipefail
+          bash --noprofile --norc -eo pipefail -c "$UI_BUILD_CMD"
+
+      - name: Install Playwright Chromium (Linux only)
+        shell: bash
+        working-directory: ${{ inputs.ui-dir != '' && inputs.ui-dir || '.' }}
+        run: |
+          set -euo pipefail
+          if npx --no-install playwright-core --version >/dev/null 2>&1; then
+            npx --no-install playwright-core install --with-deps chromium
+          elif npx --no-install playwright --version >/dev/null 2>&1; then
+            npx --no-install playwright install --with-deps chromium
+          else
+            echo "ui-browser-smoke-cmd requires playwright-core or playwright in devDependencies (refusing unpinned npx download)." >&2
+            exit 1
+          fi
+
+      - name: Run UI browser smoke tests (Linux only)
+        shell: bash
+        working-directory: ${{ inputs.ui-dir != '' && inputs.ui-dir || '.' }}
+        env:
+          UI_BROWSER_SMOKE_CMD: ${{ inputs.ui-browser-smoke-cmd }}
+          REQUIRE_BROWSER: '1'
+        run: |
+          set -euo pipefail
+          bash --noprofile --norc -eo pipefail -c "$UI_BROWSER_SMOKE_CMD"

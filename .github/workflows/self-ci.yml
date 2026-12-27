@@ -201,6 +201,7 @@ jobs:
       node-version: '22'
       ui-dir: 'examples/sidepanel-nonai'
       ui-build-cmd: '(cd ../../ui && npm ci && npm run build) && npm ci && npm run build'
+      ui-browser-smoke-cmd: 'npm run qa:smoke'
       html-bundle-path: 'examples/sidepanel-nonai/app.html'
       check-launcher: ${{ github.event_name == 'push' }}
       launcher-path: 'examples/sidepanel-nonai/bin/launch.mjs'
