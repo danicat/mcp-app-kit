@@ -24,6 +24,7 @@ export interface HostContextLike {
     variables?: HostStyleVariables;
     css?: {
       fonts?: string;
+      [key: string]: string | undefined;
     };
   };
 }
@@ -87,6 +88,8 @@ export interface ThemeBindingHandle {
 }
 
 const HOST_FONTS_STYLE_ATTR = "data-kit-host-fonts";
+const HOST_CSS_STYLE_ATTR = "data-kit-host-css";
+const EXT_APPS_HOST_FONTS_ID = "__mcp-host-fonts";
 
 /**
  * Standard MCP host `--color-*` custom properties stripped on explicit Light/Dark overrides
@@ -168,22 +171,35 @@ function normalizeThemePreference(value?: string | null): ThemePreference {
   return "system";
 }
 
-function removeHostFontsStyle(target?: HTMLElement | null): void {
-  const doc = resolveDocumentForRoot(target);
-  if (!doc || !doc.head || typeof doc.head.querySelector !== "function") {
+function removeStyleNode(node: Element | null): void {
+  if (!node) {
     return;
   }
-  const existing = doc.head.querySelector(`style[${HOST_FONTS_STYLE_ATTR}]`);
-  if (existing && typeof existing.remove === "function") {
-    existing.remove();
-  } else if (existing && existing.parentNode) {
-    existing.parentNode.removeChild(existing);
+  if (typeof node.remove === "function") {
+    node.remove();
+  } else if (node.parentNode) {
+    node.parentNode.removeChild(node);
+  }
+}
+
+function removeHostStyles(target?: HTMLElement | null): void {
+  const doc = resolveDocumentForRoot(target);
+  if (!doc) {
+    return;
+  }
+  if (doc.head && typeof doc.head.querySelector === "function") {
+    removeStyleNode(doc.head.querySelector(`style[${HOST_FONTS_STYLE_ATTR}]`));
+    removeStyleNode(doc.head.querySelector(`style[${HOST_CSS_STYLE_ATTR}]`));
+  }
+  if (typeof doc.getElementById === "function") {
+    removeStyleNode(doc.getElementById(EXT_APPS_HOST_FONTS_ID));
   }
 }
 
 /**
  * Strips all previously applied host inline CSS custom properties, any inline `--color-*`
- * properties on `root.style`, and any host font `<style>` tag injected by `applyHostContext`.
+ * or `--shadow-*` properties on `root.style`, and any host `<style>` tags injected from
+ * `ctx.styles.css` (including `@modelcontextprotocol/ext-apps` `#__mcp-host-fonts`).
  */
 export function clearHostThemeVariables(root?: HTMLElement | null): void {
   const target = resolveRoot(root);
@@ -225,7 +241,7 @@ export function clearHostThemeVariables(root?: HTMLElement | null): void {
     target.style.removeProperty(prop);
   }
 
-  removeHostFontsStyle(target);
+  removeHostStyles(target);
 }
 
 /**
@@ -327,27 +343,48 @@ export function applyTheme(
 }
 
 /**
- * Apply host fonts CSS into a single deduplicated `<style>` tag if provided.
+ * Apply all host CSS blocks (`ctx.styles.css`, including `fonts`) into a single deduplicated
+ * `<style>` tag in `System` mode. Cleared automatically on explicit Light/Dark overrides.
  */
-function applyHostFontsIfPresent(fontCss?: string, target?: HTMLElement | null): void {
+function applyHostCssIfPresent(
+  cssBlocks?: Readonly<Record<string, string | undefined>>,
+  target?: HTMLElement | null,
+): void {
   const doc = resolveDocumentForRoot(target);
   if (!doc || !doc.head) {
     return;
   }
-  if (!fontCss) {
-    removeHostFontsStyle(target);
+  const chunks: string[] = [];
+  if (cssBlocks) {
+    if (typeof cssBlocks.fonts === "string" && cssBlocks.fonts.trim().length > 0) {
+      chunks.push(cssBlocks.fonts);
+    }
+    for (const key of Object.keys(cssBlocks).sort()) {
+      if (key === "fonts") {
+        continue;
+      }
+      const val = cssBlocks[key];
+      if (typeof val === "string" && val.trim().length > 0) {
+        chunks.push(val);
+      }
+    }
+  }
+  const combinedCss = chunks.join("\n");
+  if (!combinedCss) {
+    removeHostStyles(target);
     return;
   }
   const existing = doc.head.querySelector(`style[${HOST_FONTS_STYLE_ATTR}]`);
   if (existing) {
-    if (existing.textContent !== fontCss) {
-      existing.textContent = fontCss;
+    if (existing.textContent !== combinedCss) {
+      existing.textContent = combinedCss;
     }
     return;
   }
   const style = doc.createElement("style");
   style.setAttribute(HOST_FONTS_STYLE_ATTR, "true");
-  style.textContent = fontCss;
+  style.setAttribute(HOST_CSS_STYLE_ATTR, "true");
+  style.textContent = combinedCss;
   doc.head.appendChild(style);
 }
 
@@ -389,7 +426,7 @@ export function applyHostContext(
   // Clear previously tracked host vars so removed tokens do not linger across updates.
   clearHostThemeVariables(target);
   applyTheme(ctx.theme, ctx.styles?.variables ?? {}, target);
-  applyHostFontsIfPresent(ctx.styles?.css?.fonts, target);
+  applyHostCssIfPresent(ctx.styles?.css, target);
 }
 
 /**

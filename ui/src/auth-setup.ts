@@ -128,7 +128,7 @@ export interface ConfigureAISupportDialogHandle {
   readonly dialog: HTMLDialogElement;
   /** Open Shadow Root isolating modal and card styles, or `null` in non-Shadow-DOM mocks. */
   readonly shadowRoot: ShadowRoot | null;
-  /** Opens Configure AI support on demand; resolves with verified status on Continue or `null` on Cancel/Dismiss. */
+  /** Opens Configure App AI on demand; resolves with verified status on Continue or `null` on Cancel/Dismiss. */
   openConfigureAISupport: (
     opts?: OpenConfigureAISupportOptions,
   ) => Promise<AuthStatusSnapshot | null>;
@@ -175,7 +175,7 @@ function normalizeLocation(value?: string): string {
 }
 
 /**
- * Coordinates the centered 2-tab Configure AI support screen: directly owns state
+ * Coordinates the centered 2-tab Configure App AI screen: directly owns state
  * transitions, enforces the explicit `authSetupOpen` anti-auto-close guard across
  * Save, Test, Refresh, and incoming status updates, invokes the async tool bridge,
  * and notifies subscribers on state changes.
@@ -859,7 +859,7 @@ function buildConfigureAISupportSection(
 }
 
 /**
- * Renders the centered 2-tab Configure AI support screen inside an open Shadow Root
+ * Renders the centered 2-tab Configure App AI screen inside an open Shadow Root
  * (with automatic Light/Dark theme sync and graceful fallback when `attachShadow` is unavailable):
  * - Tab 1 (`Enterprise / ADC`): Project ID + Location (`global`), Save / Test / Continue
  * - Tab 2 (`API Key`): Exact `.env` path + Copy path + 2-line `.env` snippet, Refresh / Continue
@@ -922,9 +922,9 @@ export function createConfigureAISupportView(
 /**
  * Creates an on-demand Shadow-DOM native `<dialog closedby="any">` modal for
  * **Lazy AI Auth**: apps open directly into their main UI in degraded non-AI
- * mode (zero blocking first-launch wall), and open Configure AI support only
+ * mode (zero blocking first-launch wall), and open Configure App AI only
  * when the user explicitly clicks an AI feature without valid credentials or
- * chooses Configure AI support from Settings (`⌘,`).
+ * chooses Configure App AI from Settings (`⌘,`).
  */
 export function createConfigureAISupportDialog(
   opts: ConfigureAISupportDialogOptions,
@@ -1115,7 +1115,7 @@ export function openConfigureAISupport(
 /**
  * Convenience helper for guarding AI feature triggers under Lazy AI Auth:
  * resolves immediately with current credentials if configured, otherwise opens
- * the Shadow-DOM Configure AI support modal on demand and resolves to `null`
+ * the Shadow-DOM Configure App AI modal on demand and resolves to `null`
  * if the user cancels back to non-AI mode.
  */
 export function ensureAIAuth(

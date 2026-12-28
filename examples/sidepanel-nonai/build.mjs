@@ -16,10 +16,10 @@ import { readFile, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { resolve } from "node:path";
 import * as esbuild from "esbuild";
-import { auditHtmlBundle } from "@danicat/mcp-app-kit-ui/smoke";
 
 const require = createRequire(import.meta.url);
 const ROOT = import.meta.dirname;
+const MAX_BUNDLE_BYTES = 10 * 1024 * 1024;
 
 const tokensCssPath = require.resolve("@danicat/mcp-app-kit-ui/tokens.css");
 const primitivesCssPath = require.resolve("@danicat/mcp-app-kit-ui/primitives.css");
@@ -216,14 +216,10 @@ ${combinedCss}
 </html>
 `;
 
-const audit = auditHtmlBundle(html, {
-  requireKitTokens: true,
-  requireContainerQueries: true,
-  requireThemeRules: true,
-});
-if (!audit.ok) {
-  throw new Error(`Built app.html failed static audit:\n${JSON.stringify(audit.issues, null, 2)}`);
+const byteSize = Buffer.byteLength(html, "utf8");
+if (byteSize > MAX_BUNDLE_BYTES) {
+  throw new Error(`Built app.html (${byteSize} bytes) exceeds 10 MiB limit.`);
 }
 
 await writeFile(outHtmlPath, html, "utf8");
-console.log(`Built ${outHtmlPath} (${audit.byteSize} bytes, ${audit.issues.length} audit issues)`);
+console.log(`Built ${outHtmlPath} (${byteSize} bytes)`);

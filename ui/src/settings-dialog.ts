@@ -57,7 +57,7 @@ export interface SettingsDialogOptions {
   shortcutTarget?: EventTarget | null;
   /** Optional document override for tests. */
   document?: Document;
-  /** Optional default callback fired when the user clicks "Configure AI support". */
+  /** Optional default callback fired when the user clicks "Configure App AI". */
   onConfigureAuth?: () => void;
   /** Optional two-tier preference scope switcher (`General` / `This Workspace`). */
   scopes?: SettingsScopeConfig;

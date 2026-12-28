@@ -14,7 +14,7 @@
 
 // Command global-ai demonstrates a detached Global AI MCP App built with
 // mcp-app-kit: isolated .env credential storage, terminal setup CLI,
-// first-launch Configure AI support, and UI-gated cancellable background jobs.
+// lazy Configure App AI setup, and UI-gated cancellable background jobs.
 package main
 
 import (

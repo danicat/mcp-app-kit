@@ -41,7 +41,7 @@ All Go imports below are rooted at `github.com/danicat/mcp-app-kit/...` and all 
 | **Responsive toolbar, modals, tooltips & toasts** | *(UI-only)* | `./toolbar`, `./modal`, `./feedback` | `createResponsiveToolbar`, `createToolbarLayoutSetting`, `ModalStack`, `createFormModal`, `initKitTooltips`, `showToast` |
 | **Background jobs & local binary HTTP transfer** | `jobs` | `./loopback` | `jobs.NewManager`, `fetchLoopback`, `LoopbackFetchError` |
 | **Cross-platform binary launcher** | *(Node CLI)* | `distribution/bin/launch.mjs` | `bin/launch.config.json`, `distribution/scripts/sync-launcher.mjs`, `distribution/scripts/release.mjs` |
-| **Reusable CI, releases & UI audit** | *(Workflows)* | `./smoke` (`mcp-app-kit-smoke`) | `.github/workflows/{ci-go,ci-node,release-go,release-node}.yml`, `auditHtmlBundle`, `runSmokeChecks` |
+| **Reusable CI & releases** | *(Workflows)* | *(GitHub Actions)* | `.github/workflows/{ci-go,ci-node,release-go,release-node}.yml` |
 
 ## Critical Cross-Boundary Traps (Go + TS)
 
@@ -57,8 +57,8 @@ All Go imports below are rooted at `github.com/danicat/mcp-app-kit/...` and all 
 4. **Never write mutable state into read-only `PLUGIN_ROOT`.**
    Plugin install directories may be read-only. Store `.env` credentials, cached binaries, scratch sessions, unbound drafts, and `General` settings under `PLUGIN_DATA` (resolved via `stdio.Parse` / `ResolveDataDir`), and store workspace overrides and drafts under `<workspace>/.<app>/`. Guard server writes with `pathguard.AssertNotPluginRoot`.
 
-5. **Never run Playwright Chromium in GitHub Actions CI.**
-   Use `ci-go.yml` or `ci-node.yml` for fast, zero-browser Linux and Windows CI (`go vet`, `go test -race -count=1`, Node tests, and Tier 1 static `auditHtmlBundle` checks). Keep Tier 2 Playwright real-Chromium visual and WCAG verification strictly as an opt-in local QA script (`npm run qa:smoke` with `REQUIRE_BROWSER=1`).
+5. **Keep CI browser-free and verify UI visually.**
+   Use `ci-go.yml` or `ci-node.yml` for fast Linux and Windows CI (`go vet`, `go test -race -count=1`, server/protocol tests, and HTML bundle existence checks). Verify visual layout, contrast, and themes directly in the MCP host rather than maintaining Playwright browser smoke harnesses.
 
 6. **Never vendor `bin/launch.test.mjs` into consumer repositories.**
    Sync only `bin/launch.mjs` using `node distribution/scripts/sync-launcher.mjs <plugin-repo>`, and declare custom binary names or OS-scoped companions in `bin/launch.config.json`. Upstream `mcp-app-kit` owns and runs `distribution/bin/launch.test.mjs`; consumer repos verify SHA-256 drift in CI with `check-launcher: true`.

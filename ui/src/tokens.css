@@ -88,6 +88,7 @@
   --ui-accent: var(--color-ring-primary, #2563eb);
   --ui-accent-hover: #1d4ed8;
   --ui-accent-fg: #ffffff;
+  --ui-on-accent: var(--ui-accent-fg);
 
   --ui-info-bg: var(--color-background-info, #eff6ff);
   --ui-info-fg: var(--color-text-info, #1d4ed8);
@@ -165,19 +166,19 @@
     0 28px 56px rgba(0, 0, 0, 0.42)
   );
 
-  /* Material Design 3 tonal dark surface elevation:
-   * base (#16181f) -> toolbar/chrome (#1e212b) -> card/banner (#262a36) -> modal/popover (#2e3342) */
-  --ui-bg: var(--color-background-primary, #16181f);
-  --ui-surface: var(--color-background-secondary, #1e212b);
-  --ui-card-bg: #262a36;
-  --ui-surface-highest: #2e3342;
-  --ui-surface-subtle: #1a1d26;
+  /* Neutral dark tonal surface elevation (#181a20 -> #282c36):
+   * base (#181a20) -> toolbar/chrome (#1e2129) -> card/banner (#232730) -> modal/popover (#282c36) */
+  --ui-bg: var(--color-background-primary, #181a20);
+  --ui-surface: var(--color-background-secondary, #1e2129);
+  --ui-card-bg: #232730;
+  --ui-surface-highest: #282c36;
+  --ui-surface-subtle: #1b1e25;
 
   /* Off-white hierarchy (avoids #fff-on-#000 halation; >= 4.5:1 on every elevation step) */
   --ui-text: var(--color-text-primary, #eaeff7);
   --ui-text-secondary: var(--color-text-secondary, #b4bfd0);
   --ui-text-muted: var(--color-text-tertiary, #a3b0c4);
-  --ui-text-inverse: var(--color-text-inverse, #16181f);
+  --ui-text-inverse: var(--color-text-inverse, #181a20);
   --ui-icon: #d4dce8;
 
   /* Interactive borders & focus rings (WCAG 2.2 SC 1.4.11 >= 3.0:1 across all dark elevations) */
@@ -189,6 +190,7 @@
   --ui-accent: var(--color-ring-primary, #8ab4f8);
   --ui-accent-hover: #a8c7fa;
   --ui-accent-fg: #0d1b33;
+  --ui-on-accent: var(--ui-accent-fg);
 
   --ui-info-bg: var(--color-background-info, #1b2b48);
   --ui-info-fg: var(--color-text-info, #c2dcff);
@@ -211,7 +213,7 @@
 
   /* 100% opaque inverse tooltip tokens (Dark Mode) */
   --ui-tooltip-bg: #eaeff7;
-  --ui-tooltip-fg: #16181f;
+  --ui-tooltip-fg: #181a20;
   --ui-tooltip-kbd-bg: #d4dce8;
 
   /* 100% opaque toast surface tokens (Dark Mode; immune to translucent host --color-background-* overrides) */
@@ -254,16 +256,16 @@
       0 28px 56px rgba(0, 0, 0, 0.42)
     );
 
-    --ui-bg: var(--color-background-primary, #16181f);
-    --ui-surface: var(--color-background-secondary, #1e212b);
-    --ui-card-bg: #262a36;
-    --ui-surface-highest: #2e3342;
-    --ui-surface-subtle: #1a1d26;
+    --ui-bg: var(--color-background-primary, #181a20);
+    --ui-surface: var(--color-background-secondary, #1e2129);
+    --ui-card-bg: #232730;
+    --ui-surface-highest: #282c36;
+    --ui-surface-subtle: #1b1e25;
 
     --ui-text: var(--color-text-primary, #eaeff7);
     --ui-text-secondary: var(--color-text-secondary, #b4bfd0);
     --ui-text-muted: var(--color-text-tertiary, #a3b0c4);
-    --ui-text-inverse: var(--color-text-inverse, #16181f);
+    --ui-text-inverse: var(--color-text-inverse, #181a20);
     --ui-icon: #d4dce8;
 
     --ui-border: var(--color-border-primary, #8390a8);
@@ -273,6 +275,7 @@
     --ui-accent: var(--color-ring-primary, #8ab4f8);
     --ui-accent-hover: #a8c7fa;
     --ui-accent-fg: #0d1b33;
+    --ui-on-accent: var(--ui-accent-fg);
 
     --ui-info-bg: var(--color-background-info, #1b2b48);
     --ui-info-fg: var(--color-text-info, #c2dcff);
@@ -294,7 +297,7 @@
     --ui-disabled-fg: var(--color-text-disabled, #8b95a7);
 
     --ui-tooltip-bg: #eaeff7;
-    --ui-tooltip-fg: #16181f;
+    --ui-tooltip-fg: #181a20;
     --ui-tooltip-kbd-bg: #d4dce8;
 
     --ui-toast-info-bg: #1b2b48;

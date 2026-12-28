@@ -36,6 +36,7 @@ function toShadowHostTokens(tokensCss) {
     .replace(/:root(?=[,\s{])/g, ":host")
     .replace(/--ui-accent-hover\s*:/g, "--_kit-accent-hover:")
     .replace(/--ui-accent-fg\s*:/g, "--_kit-accent-fg:")
+    .replace(/--ui-on-accent\s*:\s*var\(--ui-accent-fg\)/g, "--_kit-on-accent: var(--_kit-accent-fg)")
     .replace(/--ui-accent\s*:/g, "--_kit-accent:")
     .replace(/--ui-ring\s*:/g, "--_kit-ring:")
     .replace(
@@ -62,6 +63,10 @@ function toShadowHostTokens(tokensCss) {
 function toShadowComponentCss(css) {
   return css
     .replace(/var\(--ui-accent-hover\)/g, "var(--ui-accent-hover, var(--_kit-accent-hover))")
+    .replace(
+      /var\(--ui-on-accent,\s*var\(--ui-accent-fg\)\)/g,
+      "var(--ui-on-accent, var(--ui-accent-fg, var(--_kit-on-accent)))",
+    )
     .replace(/var\(--ui-accent-fg\)/g, "var(--ui-accent-fg, var(--_kit-accent-fg))")
     .replace(/var\(--ui-accent\)/g, "var(--ui-accent, var(--_kit-accent))")
     .replace(/var\(--ui-ring\)/g, "var(--ui-ring, var(--_kit-ring))");

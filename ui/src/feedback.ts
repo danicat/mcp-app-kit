@@ -21,8 +21,8 @@ export const KIT_DISMISS_TOOLTIPS_EVENT = "kit:dismiss-tooltips";
 export type KitTooltipPlacement = "top" | "bottom";
 
 export interface KitTooltipsOptions {
-  /** Root element or Document to delegate pointer/focus listeners on. Defaults to `document`. */
-  root?: Document | HTMLElement;
+  /** Root Document, HTMLElement, or ShadowRoot to delegate pointer/focus listeners on. Defaults to `document`. */
+  root?: Document | HTMLElement | ShadowRoot;
   /** Optional document override for unit tests. Defaults to `root.ownerDocument ?? document`. */
   document?: Document;
   /** Mount parent element for the Shadow-DOM tooltip host. Defaults to `doc.body`. */
@@ -224,7 +224,7 @@ function isTooltipTrigger(el: HTMLElement): boolean {
 
 function findTooltipTrigger(
   target: EventTarget | null,
-  boundary: Document | HTMLElement,
+  boundary: Document | HTMLElement | ShadowRoot,
 ): HTMLElement | null {
   let node = target as (HTMLElement & { parentNode?: unknown; parentElement?: HTMLElement | null }) | null;
   while (node && typeof node === "object") {
@@ -239,6 +239,24 @@ function findTooltipTrigger(
       | null;
   }
   return null;
+}
+
+function findTooltipTriggerFromEvent(
+  event: Event,
+  boundary: Document | HTMLElement | ShadowRoot,
+): HTMLElement | null {
+  if (typeof event.composedPath === "function") {
+    const path = event.composedPath();
+    for (const entry of path) {
+      if (entry === boundary) {
+        break;
+      }
+      if (entry && typeof entry === "object" && isTooltipTrigger(entry as HTMLElement)) {
+        return entry as HTMLElement;
+      }
+    }
+  }
+  return findTooltipTrigger(event.target, boundary);
 }
 
 function extractTooltipText(trigger: HTMLElement, explicit?: string): string {
@@ -345,14 +363,14 @@ export function dismissKitTooltips(doc?: Document): void {
 export function initKitTooltips(
   opts: KitTooltipsOptions = {},
 ): KitTooltipsHandle {
-  const rootTarget: Document | HTMLElement =
+  const rootTarget: Document | HTMLElement | ShadowRoot =
     opts.root ??
     opts.document ??
     (typeof document !== "undefined" ? document : (undefined as unknown as Document));
 
   if (!rootTarget) {
     throw new Error(
-      "initKitTooltips requires a Document or HTMLElement root (pass opts.document or opts.root in non-browser environments).",
+      "initKitTooltips requires a Document, HTMLElement, or ShadowRoot root (pass opts.document or opts.root in non-browser environments).",
     );
   }
 
@@ -360,7 +378,9 @@ export function initKitTooltips(
     opts.document ??
     ("createElement" in rootTarget
       ? (rootTarget as Document)
-      : (rootTarget as HTMLElement).ownerDocument ?? document);
+      : "host" in rootTarget && rootTarget.host
+        ? rootTarget.host.ownerDocument ?? document
+        : (rootTarget as HTMLElement).ownerDocument ?? document);
 
   const win: Window | null =
     opts.window !== undefined
@@ -563,7 +583,7 @@ export function initKitTooltips(
   };
 
   const onEnterOrFocus = (event: Event): void => {
-    const trigger = findTooltipTrigger(event.target, rootTarget);
+    const trigger = findTooltipTriggerFromEvent(event, rootTarget);
     if (!trigger) {
       return;
     }
@@ -578,7 +598,10 @@ export function initKitTooltips(
     if (related && isNodeInside(activeTrigger, related)) {
       return;
     }
-    const target = event.target;
+    const target =
+      typeof event.composedPath === "function"
+        ? (event.composedPath()[0] ?? event.target)
+        : event.target;
     if (
       event.type === "pointerleave" &&
       target &&
@@ -605,7 +628,11 @@ export function initKitTooltips(
   };
 
   const managedEl = (
-    rootTarget === doc ? doc.documentElement : (rootTarget as HTMLElement)
+    rootTarget === doc
+      ? doc.documentElement
+      : "host" in rootTarget
+        ? rootTarget.host
+        : (rootTarget as HTMLElement)
   ) as HTMLElement | null;
   const registryEntry = { doc, managedEl, dismiss };
   activeTooltipDismissers.add(registryEntry);

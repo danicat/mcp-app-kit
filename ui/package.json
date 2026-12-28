@@ -4,9 +4,6 @@
   "description": "Shared TypeScript and CSS UI primitives for MCP Apps",
   "license": "Apache-2.0",
   "type": "module",
-  "bin": {
-    "mcp-app-kit-smoke": "./dist/smoke-cli.js"
-  },
   "sideEffects": [
     "./dist/tokens.css",
     "./dist/primitives.css",
@@ -77,17 +74,12 @@
     "./toolbar": {
       "types": "./dist/toolbar.d.ts",
       "import": "./dist/toolbar.js"
-    },
-    "./smoke": {
-      "types": "./dist/smoke.d.ts",
-      "import": "./dist/smoke.js"
     }
   },
   "scripts": {
     "build": "node scripts/embed-css.mjs && tsc && node -e \"import('node:fs').then(fs => { for (const f of ['tokens.css', 'primitives.css', 'auth-setup.css']) fs.copyFileSync('src/' + f, 'dist/' + f); })\"",
     "typecheck": "node scripts/embed-css.mjs && tsc --noEmit && tsc -p tsconfig.test.json --noEmit",
-    "test": "npm run build && node --test test/*.test.ts",
-    "qa:smoke": "npm run build && REQUIRE_BROWSER=1 node --test test/*.qa.ts"
+    "test": "npm run build && node --test test/*.test.ts"
   },
   "peerDependencies": {
     "@modelcontextprotocol/ext-apps": "^2.0.0"
@@ -100,7 +92,6 @@
   "devDependencies": {
     "@modelcontextprotocol/ext-apps": "^2.2.0",
     "@types/node": "^22.0.0",
-    "playwright-core": "^1.53.1",
     "typescript": "^5.8.3"
   }
 }

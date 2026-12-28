@@ -5,8 +5,7 @@
   "type": "module",
   "license": "Apache-2.0",
   "scripts": {
-    "build": "node build.mjs",
-    "qa:smoke": "REQUIRE_BROWSER=1 node --test smoke_test.mjs"
+    "build": "node build.mjs"
   },
   "dependencies": {
     "@danicat/mcp-app-kit-ui": "file:../../ui",

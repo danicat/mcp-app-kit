@@ -184,8 +184,6 @@ jobs:
               "dist/tokens.css",
               "dist/primitives.css",
               "dist/auth-setup.css",
-              "dist/smoke.js",
-              "dist/smoke-cli.js",
             ];
             for (const rel of required) {
               const full = path.join(root, rel);

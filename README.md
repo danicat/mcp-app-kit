@@ -50,14 +50,11 @@ Persist UI/UX preferences (never secrets or tokens) using Go's `settings.Store` 
 - **This Workspace (`workspace`):** Stored at `<workspace>/.<app>/settings.json` (gitignored, strictly when a workspace is bound); local keys override General keys (`defaults <- global <- workspace`) and can be reset per key back to General.
 - Pass `scopes` to `createSettingsDialog` to render the Shadow-DOM **General / This Workspace** switcher (`This Workspace` automatically disables or hides while unbound) and pair preference rows with `renderWorkspaceOverrideIndicator`.
 
-### 5. Shadow DOM Overlay Isolation & Fail-Closed Real-Browser Visual QA
+### 5. Shadow DOM Overlay Isolation
 
-Unlayered application CSS resets (such as `* { margin: 0; padding: 0 }`) beat CSS cascade layers (`@layer kit`), silently collapsing button padding, docking `<dialog>` modals to the top-left corner, and breaking contrast on shared overlays.
+Unlayered application CSS resets (such as `* { margin: 0; padding: 0 }`) beat CSS cascade layers (`@layer kit`), collapsing button padding, docking `<dialog>` modals to the top-left corner, and breaking contrast on shared overlays.
 
-To keep shared chrome predictable inside any host app:
-
-- **Shadow DOM isolation:** `createSettingsDialog`, `createConfigureAISupportView`, and the `createWorkspaceBindControl` lock overlay mount inside open Shadow DOM roots (`attachShadow({ mode: "open" })`) with embedded unlayered kit styles and `syncHostThemeAttribute`. They inherit `--color-*` and `--ui-*` CSS custom properties across the shadow boundary while staying immune to app-level resets.
-- **Zero-browser CI + opt-in local real-browser QA:** `@danicat/mcp-app-kit-ui/smoke` and the `mcp-app-kit-smoke` CLI separate fast static bundle verification (`auditHtmlBundle`, zero browser, runs in GitHub Actions CI) from optional local Playwright Chromium visual QA (`runSmokeChecks` / `runHeadlessSmoke` with `requireBrowser: true` / `--require-browser` / `REQUIRE_BROWSER=1`, run locally via `npm run qa:smoke`). Real-browser checks assert `[hidden]` visibility, box-model padding and minimum control sizes, `<dialog>` centering and `Escape` dismissal, WCAG AA text contrast (`>= 4.5:1`, or `>= 3.0:1` for large text), interactive `[role="tab"]` panels, and optional PNG visual sign-off artifacts via `--screenshots-dir`.
+To keep shared chrome predictable inside any host app, `createSettingsDialog`, `createConfigureAISupportView`, `createFilePickerDialog`, `createFormModal`, `initKitTooltips`, `createToastRegion`, and the `createWorkspaceBindControl` lock overlay mount inside open Shadow DOM roots (`attachShadow({ mode: "open" })`) with embedded unlayered kit styles and `syncHostThemeAttribute`. They inherit `--color-*` and `--ui-*` CSS custom properties across the shadow boundary while staying immune to app-level resets. Verify visual layout and contrast directly in your MCP host across System, Light, and Dark modes.
 
 ### 6. Local-IDE Loopback HTTP Transfer & `fetchLoopback()`
 
@@ -107,11 +104,11 @@ npm install https://github.com/danicat/mcp-app-kit/releases/download/v<VERSION>/
 
 | Subpath | Purpose | Key Exports |
 | --- | --- | --- |
-| `@danicat/mcp-app-kit-ui` | Main browser barrel export (free of `smoke-audit` and Node smoke tooling). | Re-exports from `./theme`, `./bind`, `./auth-setup`, `./settings`, `./settings-dialog`, `./loopback`, `./notice-banner`, `./drafts`, `./modal`, `./feedback`, `./file-picker`, `./model-picker`, and `./toolbar` |
-| `@danicat/mcp-app-kit-ui/tokens.css` | Accessible Light and Dark CSS custom properties (`:root { color-scheme: light dark; }`), Material Design 3 tonal dark elevation (`#16181f` -> `#1e212b` -> `#262a36` -> `#2e3342`), off-white text (`#eaeff7` / `#b4bfd0`), WCAG 2.2 SC 1.4.11 borders/icons (`--ui-border`, `--ui-icon`, `--ui-ring`), desaturated dark accent, and opaque inverse tooltip tokens. | `--ui-*` tokens |
+| `@danicat/mcp-app-kit-ui` | Main browser barrel export. | Re-exports from `./theme`, `./bind`, `./auth-setup`, `./settings`, `./settings-dialog`, `./loopback`, `./notice-banner`, `./drafts`, `./modal`, `./feedback`, `./file-picker`, `./model-picker`, and `./toolbar` |
+| `@danicat/mcp-app-kit-ui/tokens.css` | Accessible Light and Dark CSS custom properties (`:root { color-scheme: light dark; }`), neutral dark elevation (`#181a20` -> `#1e2129` -> `#232730` -> `#282c36`), off-white text (`#eaeff7` / `#b4bfd0`), WCAG 2.2 SC 1.4.11 borders/icons (`--ui-border`, `--ui-icon`, `--ui-ring`), `--ui-on-accent` / `--ui-accent-fg`, and opaque inverse tooltip tokens. | `--ui-*` tokens |
 | `@danicat/mcp-app-kit-ui/primitives.css` | Unlayered four-zone layout, container-query responsive rules, `[hidden] { display: none !important; }`, buttons, inputs, status banners, toolbar bind controls, responsive `Wrap`/`Scroll` toolbars, stacked modals, managed tooltips, non-clipping toasts, two-tier scope switcher, and `<dialog>` styling. | `.kit-*` classes |
 | `@danicat/mcp-app-kit-ui/auth-setup.css` | Opt-in unlayered stylesheet for Configure App AI (also embedded automatically inside the Shadow DOM dialog/view), keeping non-AI bundles free of auth CSS. | `.kit-auth-*` classes |
-| `@danicat/mcp-app-kit-ui/theme` | Applies host theme mode, style variables, and host font CSS strictly in `System` mode; isolates explicit `Light` and `Dark` overrides by stripping prior host inline `--color-*` variables and ignoring opposite-theme host updates; binds `hostcontextchanged`; mirrors `data-theme` onto Shadow DOM hosts. | `ThemePreference`, `applyTheme`, `applyHostContext`, `applyThemePreference`, `clearHostThemeVariables`, `connectAndBindTheme`, `ThemeBindingHandle`, `syncHostThemeAttribute` |
+| `@danicat/mcp-app-kit-ui/theme` | Applies host theme mode, style variables, and `ctx.styles.css` strictly in `System` mode; isolates explicit `Light` and `Dark` overrides by stripping prior host inline `--color-*` / `--shadow-*` variables and injected host CSS `<style>` tags and ignoring opposite-theme host updates; binds `hostcontextchanged`; mirrors `data-theme` onto Shadow DOM hosts. | `ThemePreference`, `applyTheme`, `applyHostContext`, `applyThemePreference`, `clearHostThemeVariables`, `connectAndBindTheme`, `ThemeBindingHandle`, `syncHostThemeAttribute` |
 | `@danicat/mcp-app-kit-ui/bind` | Non-mandatory Zone 1 `Bind to Workspace` toolbar control with auto-mounted Zone 1 notice slot (`bind_error` rejections + `showDraftRecovery`), Shadow-DOM lock overlay (`inert` + Cancel), client-side `isScratchWorkspacePath` guard, unbound modes (`scratch-resource` / `readonly-preview`), `formatUnboundEnvelope`, `24..64` char URL-safe bind tokens, and sequential long-poll wait loop. | `UnboundMode`, `UNBOUND_AGENT_SAFETY_NOTICE`, `DEFAULT_BIND_REJECT_REASON`, `isScratchWorkspacePath`, `formatUnboundEnvelope`, `createWorkspaceBindControl`, `createConnectWorkspaceView`, `MIN_BIND_TOKEN_LEN`, `MAX_BIND_TOKEN_LEN`, `isValidBindToken`, `generateBindToken`, `formatConnectMessage`, `waitForBindToken`, `BindAbortedError`, `BindTimeoutError`, `BindRejectedError` |
 | `@danicat/mcp-app-kit-ui/auth-setup` | Lazy **App AI** Shadow-DOM modal `<dialog closedby="any">` (`createConfigureAISupportDialog`, `openConfigureAISupport`, `ensureAIAuth`) and inline view (`createConfigureAISupportView`) with `Enterprise / ADC` and file-based `API Key` tabs (never blocking first launch and never rendering raw API key inputs). | `AuthSetupController`, `createConfigureAISupportDialog`, `openConfigureAISupport`, `ensureAIAuth`, `createConfigureAISupportView`, `API_KEY_ENV_SNIPPET` |
 | `@danicat/mcp-app-kit-ui/settings` | Two-tier non-secret preference resolution (`defaults <- global <- workspace`), scoped reads, patches, and per-key workspace override reset helpers. | `resolveEffectiveSettings`, `getScopedSettingValue`, `isWorkspaceOverridden`, `applySettingsPatch`, `resetWorkspaceOverrideKey`, `SettingsScope`, `TwoTierSettingsSnapshot` |
@@ -120,26 +117,10 @@ npm install https://github.com/danicat/mcp-app-kit/releases/download/v<VERSION>/
 | `@danicat/mcp-app-kit-ui/notice-banner` | Reusable non-intrusive inline toolbar banner (`info`, `warning`, `danger`, `success`) with right-aligned actions and Dismiss, sharing the bind-rejection visual language. | `createInlineNoticeBanner`, `InlineNoticeTone`, `InlineNoticeAction`, `InlineNoticeState`, `InlineNoticeBannerHandle` |
 | `@danicat/mcp-app-kit-ui/drafts` | Workspace-scoped draft scope helpers (`unbound` vs `workspace`), strict cross-scope filter, and `showDraftRecoveryBanner` glue for `"Unsaved draft found"` notices. | `resolveDraftScope`, `formatWorkspaceDraftsDir`, `filterDraftsForScope`, `showDraftRecoveryBanner`, `DraftScope`, `DraftSummary`, `DraftRecoveryBannerCallbacks` |
 | `@danicat/mcp-app-kit-ui/modal` | LIFO `ModalStack` (Escape / Cancel / backdrop click pops only the topmost modal) and standard Shadow-DOM form modal (`[Cancel] [Add / Save]` with dirty tracking in Edit mode and optional `Run immediately` checkbox defaulting to `false`). | `ModalStack`, `getDefaultModalStack`, `attachStackedDialogDismiss`, `createFormModal` |
-| `@danicat/mcp-app-kit-ui/feedback` | Managed top-layer tooltip controller (immediate auto-dismiss on click, blur, scroll, modal open, or toast) and non-clipping scrollable top-layer toasts with action rows. | `initKitTooltips`, `dismissKitTooltips`, `KIT_DISMISS_TOOLTIPS_EVENT`, `createToastRegion`, `showToast` |
+| `@danicat/mcp-app-kit-ui/feedback` | Managed top-layer Shadow-DOM tooltip controller (supports triggers in light DOM and open Shadow DOM via `composedPath()`, with immediate auto-dismiss on click, blur, scroll, modal open, or toast) and non-clipping scrollable top-layer toasts with action rows. | `initKitTooltips`, `dismissKitTooltips`, `KIT_DISMISS_TOOLTIPS_EVENT`, `createToastRegion`, `showToast` |
 | `@danicat/mcp-app-kit-ui/file-picker` | Standard Zone 1 `New · Open · Save` icon button group, slash-boundary path wrapping (`<wbr>` after `/`), and server-backed Shadow-DOM `Open / Save As / Export` folder picker rooted in `$HOME` (unbound) or active workspace (bound) with zero `<a download>`. | `createZone1FileActions`, `createFilePickerDialog`, `formatPathWithSlashBreaks`, `splitPathBreakSegments` |
 | `@danicat/mcp-app-kit-ui/model-picker` | Preset-free **App AI** model selector (`mode: "standalone" \| "form"`) with a single default hint, open free-text custom model ID input, two-tier `General` / `This Workspace` overrides, zero-fallback live `Test` gate before saving modified model IDs, and `onChange` form integration. | `createModelSelector`, `isValidModelId`, `normalizeModelId` |
 | `@danicat/mcp-app-kit-ui/toolbar` | Responsive `kit-toolbar` (`data-layout="wrap" \| "scroll"`, verified zero clipping at `380px`) and built-in two-tier `Tool bar layout: Wrap \| Scroll` Appearance setting for `createSettingsDialog`. | `createResponsiveToolbar`, `createToolbarLayoutSetting`, `isToolbarLayout` |
-| `@danicat/mcp-app-kit-ui/smoke` | Two-tier single-file HTML bundle verification for local tests and CI, fail-closed Playwright opposite-theme contrast auditing (`runContrastAudit`, RGBA + CSS `opacity` compositing, WCAG 2.2 AA `>= 4.5:1` / `>= 3.0:1`), and the `mcp-app-kit-smoke` CLI binary. | `auditHtmlBundle`, `runSmokeChecks`, `runHeadlessSmoke`, `runContrastAudit`, `HOST_LIGHT_VARIABLES`, `HOST_DARK_VARIABLES`, `parseCssColor`, `compositeRgba`, `computeContrastRatio`, `detectHeadlessBrowser`, `detectChromiumExecutable` |
-
-### Two-Tier UI Smoke Testing & `mcp-app-kit-smoke` CLI
-
-`@danicat/mcp-app-kit-ui/smoke` verifies built single-file `ui://` HTML bundles in two layers:
-
-1. **Tier 1 (zero browser, static audit):** Single-pass, minified-safe `auditHtmlBundle` validates bundle size (`<= 10 MiB`), Light/Dark `[data-theme]` and `color-scheme` rules, `[hidden] { display: none !important; }`, narrow container-query wrap rules (`<= 440px`), `<dialog closedby="any">` + accessible name + `::backdrop` semantics, opaque `--ui-surface-highest` and inverse tooltip tokens, undefined `var(--*)` tokens, `@layer kit` usage warnings (or errors with `forbidLayeredKit: true`), duplicate SVG definition IDs, OS emojis in controls, and allowlisted external CSP domains.
-2. **Tier 2 (opt-in local Playwright Chromium visual & interaction QA):** `runSmokeChecks(htmlPath, opts)` (and `runHeadlessSmoke({ htmlPath, ... })`) runs `auditHtmlBundle` and executes Playwright headless Chromium checks across `380px` and `720px` viewports and `light` and `dark` themes, piercing open Shadow DOM roots and `<slot>` assigned light DOM to assert zero horizontal overflow, `[hidden]` rendering, box-model padding and minimum dimensions, Settings `<dialog>` horizontal/vertical centering and `Escape` dismissal, WCAG 2.2 AA text contrast (`>= 4.5:1` normal / `>= 3.0:1` large text, including secondary text and banners), WCAG 2.2 SC 1.4.11 non-text contrast (`>= 3.0:1` for active interactive borders and SVG icons), interactive `[role="tab"]` panels, optional `interactions` (with automatic blocking-modal reset and `isolateInteractions`), an opt-in `mockHost` JSON-RPC 2.0 host bridge (`toolHandlers`, `resourceHandlers`, `onMessage`, `initialToolResult`) for connected E2E flows, `captureStates`, deterministic PNG screenshots (`screenshotsDir`), and optional Playwright QA video recordings (`recordVideo` / `VIDEO_DIR`, auto-locating Playwright's `ffmpeg` cache even under isolated `HOME`). When Playwright or Chromium is absent, `runSmokeChecks` reports `browser.status === "skipped"` (never `"passed"`), or fails closed when `requireBrowser: true` (or `REQUIRE_BROWSER=1`). Keep Tier 2 as an opt-in local QA script (`npm run qa:smoke`) rather than installing Chromium in GitHub Actions CI.
-
-Run the bundled CLI directly in local checks or CI:
-
-```bash
-npx mcp-app-kit-smoke --html dist/app.html --require-browser --screenshots-dir test-artifacts/smoke
-```
-
-Supported CLI flags: `--html <path>`, `--screenshots-dir <dir>`, `--video-dir <dir>` (or `VIDEO_DIR` env var; requires `npx playwright-core install ffmpeg` and saves `.webm`, or `.mp4` when `ffmpeg` is on `PATH`), `--video-format <auto|webm|mp4>`, `--prefix <name>`, `--require-browser`, `--no-require-browser`, `--require-settings-dialog`, `--forbid-layered-kit`, and `--json`.
 
 ## Distribution and CI
 
@@ -174,7 +155,7 @@ All workflows pin Node 24-compatible `@v7` actions (`actions/checkout`, `actions
 
 | Workflow | Purpose | Key Inputs |
 | --- | --- | --- |
-| `self-ci.yml` | Fast zero-browser repository self-verification on `push` (`main`) and `pull_request` (`ubuntu-24.04` + `windows-latest`): Go module tests, `ui` build/typecheck/unit tests, canonical launcher tests, runnable example builds, launcher drift checks, Tier 1 static `auditHtmlBundle` checks, and a live `consumer-smoke` job calling `./.github/workflows/ci-go.yml` end-to-end against `examples/sidepanel-nonai`. | *(Triggered on push / PR)* |
+| `self-ci.yml` | Fast zero-browser repository self-verification on `push` (`main`) and `pull_request` (`ubuntu-24.04` + `windows-latest`): Go module tests, `ui` build/typecheck and protocol tests, canonical launcher tests, runnable example builds, launcher drift checks, and live `consumer-smoke` jobs calling `./.github/workflows/ci-go.yml` and `./.github/workflows/ci-node.yml`. | *(Triggered on push / PR)* |
 | `ci-go.yml` | Lean Linux + Windows Go CI: builds/tests UI, fails fast if any `//go:embed` asset is untracked or gitignored, and checks `bin/launch.mjs` **once** on `ubuntu-24.04` only (skips Node setup and UI rebuild completely on `windows-latest`; Windows runs `go vet` and `go test -race -count=1` only). | `go-version`, `go-dir`, `go-packages`, `node-version`, `ui-dir`, `ui-build-cmd`, `ui-test-cmd`, `html-bundle-path`, `check-launcher`, `launcher-path`, `check-embedded-tracked`, `kit-repo`, `kit-ref`, `go-test-args` |
 | `ci-node.yml` | Lean Linux + Windows Node CI: runs a fail-closed `preflight` check that skips redundant code CI on SemVer-only `plugin.json`/`package.json`/`package-lock.json` version bumps (with a stable `CI Gate` check for branch protection), runs `ui-build-cmd`, `ui-test-cmd`, and static HTML checks **once** on `ubuntu-24.04` only (skips redundant UI rebuilds on `windows-latest` via `windows-build-cmd` / `windows-test-cmd`), with warm `npm` caching and clean isolated `HOME`. | `node-version`, `build-cmd`, `ui-build-cmd`, `ui-test-cmd`, `windows-build-cmd`, `test-cmd`, `windows-test-cmd`, `html-bundle-path`, `skip-version-bump` |
 | `release-go.yml` | Single-runner (`ubuntu-latest`, 4 cores) pure-Go release: validates strict SemVer + tag match, reuses `main`'s Go module cache and a shared `GOCACHE` with binary-outer ordering (so companion binaries reuse stdlib/deps per `GOOS`/`GOARCH`), builds optional UI, cross-compiles all 6 pure-Go targets (`linux`/`darwin`/`windows` x `amd64`/`arm64`, `CGO_ENABLED=0`) with bounded concurrency (`workers=floor(vCPU/2)`, `-p=floor(vCPU/workers)`, `GOGC=200`) and optional `-ldflags`, stages strictly git-tracked plugin metadata + `rules/`/`skills/`, verifies permissions + `checksums.txt` + read-only launcher smoke test, and publishes directly via `gh release create`. | `go-version`, `go-dir`, `node-version`, `cmd-path` (required), `binary-name`, `ldflags`, `ui-dir`, `ui-build-cmd`, `required-files`, `targets`, `max-workers`, `smoke-args` |
@@ -245,26 +226,18 @@ jobs:
 Both examples build their single-file `app.html` directly from `@danicat/mcp-app-kit-ui`:
 
 - **`examples/sidepanel-nonai`**: Minimal non-AI side-panel (`aux_pane`) MCP App using `pathguard`, `worktree`, `bind`, `mcpui`, `stdio`, and `@danicat/mcp-app-kit-ui`.
-- **`examples/global-ai`**: Full-page (`global`) AI-enabled MCP App using `auth` with `auth.StaticProvider` (an injectable offline-safe provider for credential-free local runs, swap-in ready for `auth/gemini`), `jobs`, `mcpui`, `stdio`, and the Configure AI support and Settings dialog primitives from `@danicat/mcp-app-kit-ui`.
+- **`examples/global-ai`**: Full-page (`global`) AI-enabled MCP App using `auth` with `auth.StaticProvider` (an injectable offline-safe provider for credential-free local runs, swap-in ready for `auth/gemini`), `jobs`, `mcpui`, `stdio`, and the Configure App AI and Settings dialog primitives from `@danicat/mcp-app-kit-ui`.
 
 ## Verification
 
-Run the fast zero-browser Go, TypeScript, and launcher test suites locally:
+Run the fast Go, TypeScript, and launcher verification suites locally:
 
 ```bash
 go vet ./...
 go test -race -count=1 ./...
-(cd ui && npm test)
+(cd ui && npm run typecheck && npm test)
 node --test distribution/workflows/workflows.test.mjs
 node --test distribution/bin/launch.test.mjs
-```
-
-Optionally run real-Chromium Tier 2 visual/interaction QA locally before releases (requires Playwright Chromium installed locally):
-
-```bash
-(cd ui && npm run qa:smoke)
-(cd examples/sidepanel-nonai && npm run qa:smoke)
-(cd examples/global-ai && npm run qa:smoke)
 ```
 
 ## License
