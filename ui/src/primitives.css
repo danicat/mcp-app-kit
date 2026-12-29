@@ -1523,7 +1523,7 @@ dialog.kit-modal-dialog::backdrop {
   flex-direction: column;
   align-items: flex-end;
   gap: 8px;
-  width: min(420px, calc(100vw - 24px));
+  width: min(380px, calc(100vw - 24px));
   max-width: calc(100vw - 24px);
   max-height: calc(100vh - 24px - max(var(--kit-toast-bottom-offset, 0px), var(--kit-toast-modal-offset, 0px)));
   overflow: visible;
@@ -1539,8 +1539,9 @@ dialog.kit-modal-dialog::backdrop {
   box-sizing: border-box;
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  width: 100%;
+  gap: 6px;
+  width: fit-content;
+  max-width: 100%;
   margin: 0;
   padding: 12px 14px;
   border-radius: 12px;
@@ -1553,6 +1554,26 @@ dialog.kit-modal-dialog::backdrop {
   box-shadow: var(--ui-shadow-lg);
   pointer-events: auto;
   min-width: 0;
+}
+
+.kit-toast-compact {
+  padding: 8px 12px;
+  border-radius: 10px;
+}
+
+.kit-toast-row {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+}
+
+.kit-toast-row > .kit-toast-body {
+  flex: 1 1 auto;
 }
 
 .kit-toast-info {
@@ -1583,7 +1604,7 @@ dialog.kit-modal-dialog::backdrop {
   box-sizing: border-box;
   display: flex;
   align-items: center;
-  justify-content: flex-end;
+  justify-content: space-between;
   gap: 8px;
   margin: 0;
   padding: 0;
@@ -1627,7 +1648,18 @@ dialog.kit-modal-dialog::backdrop {
 
 .kit-toast-dismiss {
   flex: 0 0 auto;
+  width: 24px;
+  height: 24px;
+  min-height: 24px;
+  padding: 3px;
+  border-radius: 6px;
   color: inherit;
+}
+
+.kit-toast-dismiss .kit-icon {
+  width: 15px;
+  height: 15px;
+  color: currentColor;
 }
 
 .kit-toast-body {

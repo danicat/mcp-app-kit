@@ -945,28 +945,20 @@ export function createToastRegion(
     }
 
     const id = explicitId || `kit-toast-${++toastIdCounter}`;
+    const isCompact = cleanTitle === "";
     const card = doc.createElement("div");
-    card.className = `kit-toast kit-toast-${tone}`;
+    card.className = isCompact
+      ? `kit-toast kit-toast-${tone} kit-toast-compact`
+      : `kit-toast kit-toast-${tone}`;
     card.setAttribute("role", tone === "danger" ? "alert" : "status");
     card.setAttribute("data-kit-toast-id", id);
     card.setAttribute("data-kit-toast-tone", tone);
     card.setAttribute("data-kit-toast-count", "1");
 
-    const header = doc.createElement("div");
-    header.className = "kit-toast-header";
-
-    if (cleanTitle) {
-      const titleEl = doc.createElement("strong");
-      titleEl.className = "kit-toast-title";
-      titleEl.textContent = cleanTitle;
-      header.appendChild(titleEl);
-    }
-
     const repeatBadge = doc.createElement("span");
     repeatBadge.className = "kit-toast-repeat";
     repeatBadge.setAttribute("aria-live", "off");
     repeatBadge.hidden = true;
-    header.appendChild(repeatBadge);
 
     const dismissThis = (): void => {
       dismiss(id);
@@ -978,13 +970,31 @@ export function createToastRegion(
     dismissBtn.setAttribute("aria-label", "Dismiss notification");
     dismissBtn.appendChild(createCloseIcon(doc));
     dismissBtn.addEventListener("click", dismissThis);
-    header.appendChild(dismissBtn);
-    card.appendChild(header);
 
     const bodyEl = doc.createElement("div");
     bodyEl.className = "kit-toast-body";
     bodyEl.textContent = toast.message;
-    card.appendChild(bodyEl);
+
+    if (isCompact) {
+      const row = doc.createElement("div");
+      row.className = "kit-toast-row";
+      row.appendChild(bodyEl);
+      row.appendChild(repeatBadge);
+      row.appendChild(dismissBtn);
+      card.appendChild(row);
+    } else {
+      const header = doc.createElement("div");
+      header.className = "kit-toast-header";
+
+      const titleEl = doc.createElement("strong");
+      titleEl.className = "kit-toast-title";
+      titleEl.textContent = cleanTitle;
+      header.appendChild(titleEl);
+      header.appendChild(repeatBadge);
+      header.appendChild(dismissBtn);
+      card.appendChild(header);
+      card.appendChild(bodyEl);
+    }
 
     const actions = toast.actions ?? [];
     if (actions.length > 0) {
