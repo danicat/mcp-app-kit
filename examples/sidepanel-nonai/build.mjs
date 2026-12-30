@@ -90,7 +90,7 @@ ${combinedCss}
       </div>
       <div class="kit-zone-header-actions">
         <div id="file-actions-mount" class="sp-file-actions-mount"></div>
-        <div id="bind-control-mount" class="sp-bind-mount"></div>
+        <div id="folder-switcher-mount" class="sp-folder-mount"></div>
         <button
           id="refresh-btn"
           type="button"

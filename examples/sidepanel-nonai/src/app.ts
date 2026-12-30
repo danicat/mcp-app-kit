@@ -18,13 +18,12 @@ import {
   applyThemePreference,
   connectAndBindTheme,
   createFilePickerDialog,
+  createFolderSwitcher,
+  createInlineNoticeBanner,
   createResponsiveToolbar,
   createSettingsDialog,
   createToolbarLayoutSetting,
-  createWorkspaceBindControl,
   createZone1FileActions,
-  formatUnboundEnvelope,
-  generateBindToken,
   getScopedSettingValue,
   initKitTooltips,
   isToolbarLayout,
@@ -32,28 +31,27 @@ import {
   renderWorkspaceOverrideIndicator,
   resetWorkspaceOverrideKey,
   resolveEffectiveSettings,
+  showDraftRecoveryBanner,
   showToast,
-  type BindWaitBurstResult,
-  type BoundWorkspacePayload,
   type FilePickerDirectoryListing,
   type FilePickerEntry,
+  type FolderState,
+  type FolderSwitcherHandle,
   type SettingsScope,
   type ThemeBindingHandle,
   type ThemePreference,
   type ToolbarLayout,
   type ToolbarLayoutSnapshot,
   type TwoTierSettingsSnapshot,
-  type WorkspaceBindControlHandle,
 } from "@danicat/mcp-app-kit-ui";
 
 const APP_NAME = "Sidepanel Example";
 const APP_VERSION = "0.1.0";
-const ENTRYPOINT_TOOL = "open_sidepanel";
 const RESOURCE_URI = "ui://sidepanel-nonai-example/app.html";
 const DEFAULT_SCRATCH_FILE = "notes.md";
 const DEFAULT_SCRATCH_URI = "sidepanel://scratch/local/notes.md";
 const DEFAULT_SCRATCH_CONTENT =
-  "# Scratchpad\n\nStart drafting notes here — no workspace binding required.\n\nClick **Bind to Workspace** in the header whenever you want to browse files in a repository.\n";
+  "# Scratchpad\n\nStart drafting notes here right away.\n\nUse the **Folder Switcher** in the header whenever you want to browse files in any folder under your home directory.\n";
 
 interface FileEntry {
   name: string;
@@ -70,14 +68,12 @@ interface WorktreeInfo {
   branch?: string;
 }
 
-interface WorkspacePayload extends BoundWorkspacePayload {
+interface WorkspacePayload {
   workspace: string;
+  home_dir?: string;
   target?: string;
   worktree?: WorktreeInfo;
   files?: FileEntry[];
-  status?: string;
-  reason?: string;
-  bind_error?: string;
   scratch_session_id?: string;
   scratch_file?: string;
   scratch_uri?: string;
@@ -144,6 +140,7 @@ interface SavePickerFilePayload {
 
 interface AppState {
   workspace: string;
+  homeDir: string;
   relPath: string;
   worktree: WorktreeInfo;
   entries: FileEntry[];
@@ -165,6 +162,7 @@ interface AppState {
 
 const state: AppState = {
   workspace: "",
+  homeDir: "",
   relPath: ".",
   worktree: { kind: "none" },
   entries: [],
@@ -193,10 +191,9 @@ function requireEl<T extends HTMLElement>(id: string): T {
 }
 
 // Shell & Zone 1, 2, 3, 4 DOM refs
-const appShellEl = requireEl<HTMLDivElement>("app-shell");
 const workspaceTitleEl = requireEl<HTMLSpanElement>("workspace-title");
 const fileActionsMountEl = requireEl<HTMLDivElement>("file-actions-mount");
-const bindControlMountEl = requireEl<HTMLDivElement>("bind-control-mount");
+const folderSwitcherMountEl = requireEl<HTMLDivElement>("folder-switcher-mount");
 const refreshBtnEl = requireEl<HTMLButtonElement>("refresh-btn");
 const settingsBtnEl = requireEl<HTMLButtonElement>("settings-btn");
 const zoneStripEl = requireEl<HTMLDivElement>("zone-strip");
@@ -276,18 +273,15 @@ function updateScratchStats(): void {
 function formatDockEnvelope(contextType: string): string {
   const note = dockNoteEl.value.trim();
   if (!state.workspace) {
-    return formatUnboundEnvelope(
+    const lines: string[] = [
+      `[${APP_NAME} · ${contextType}]`,
       note || `Review scratchpad notes (${state.scratchFile}).`,
-      {
-        appName: APP_NAME,
-        contextType,
-        mode: "scratch-resource",
-        resourceUri: state.scratchUri,
-        context: state.scratchSessionId
-          ? `scratch_session=${state.scratchSessionId}`
-          : undefined,
-      },
-    );
+      `Resource: ${state.scratchUri}`,
+    ];
+    if (state.scratchSessionId) {
+      lines.push(`Context: scratch_session=${state.scratchSessionId}`);
+    }
+    return lines.join("\n");
   }
 
   const lines: string[] = [`[${APP_NAME} · ${contextType}]`];
@@ -662,68 +656,140 @@ const fileActions = createZone1FileActions({
 });
 fileActionsMountEl.appendChild(fileActions.element);
 
-// App-only wait tool bridge for Zone 1 Bind to Workspace handshake
-async function callWaitBindTool(
-  params: { bind_token: string; timeout_ms: number },
-  signal: AbortSignal,
-): Promise<BindWaitBurstResult<WorkspacePayload>> {
-  const res = await app.callServerTool(
-    {
-      name: "app_wait_bind",
-      arguments: {
-        bind_token: params.bind_token,
-        timeout_ms: params.timeout_ms,
-      },
-    },
-    { signal },
-  );
-  if (res.isError) {
-    return {
-      status: "error",
-      message: extractToolText(res.content) || "Workspace connection failed.",
-    };
-  }
-  const sc = res.structuredContent as WorkspacePayload | undefined;
-  if (sc && sc.status === "rejected") {
-    return {
-      status: "rejected",
-      reason:
-        sc.reason ||
-        sc.bind_error ||
-        "No active workspace is attached to this conversation.",
-    };
-  }
-  if (sc && sc.status === "bound" && sc.workspace) {
-    return { status: "bound", payload: sc };
-  }
-  return { status: "pending" };
+// Reusable Zone 1 inline notice banner (used for draft recovery notices)
+const noticeBanner = createInlineNoticeBanner();
+const headerEl = document.querySelector<HTMLElement>(".kit-zone-header");
+if (headerEl?.parentNode) {
+  const noticeSlot = document.createElement("div");
+  noticeSlot.className = "kit-notice-banner-slot";
+  noticeSlot.hidden = true;
+  noticeSlot.appendChild(noticeBanner.element);
+  headerEl.parentNode.insertBefore(noticeSlot, headerEl.nextSibling);
+  const syncSlot = (): void => {
+    noticeSlot.hidden = !noticeBanner.isVisible();
+  };
+  const origShow = noticeBanner.show.bind(noticeBanner);
+  const origHide = noticeBanner.hide.bind(noticeBanner);
+  noticeBanner.show = (nextState) => {
+    origShow(nextState);
+    syncSlot();
+  };
+  noticeBanner.hide = () => {
+    origHide();
+    syncSlot();
+  };
 }
 
-// Zone 1 Workspace Bind Control using its built-in auto-mounted Zone 1 notice slot
-const bindControl: WorkspaceBindControlHandle<WorkspacePayload> =
-  createWorkspaceBindControl<WorkspacePayload>({
-    appName: APP_NAME,
-    entrypointTool: ENTRYPOINT_TOOL,
-    canSendMessage: state.canSendMessage,
-    unboundMode: "scratch-resource",
-    lockTarget: appShellEl,
-    overlayParent: document.body,
-    allowRebind: true,
-    generateToken: () => generateBindToken(),
-    sendMessage: async (text) =>
-      app.sendMessage({
-        role: "user",
-        content: [{ type: "text", text }],
-      }),
-    callWaitTool: callWaitBindTool,
-    onBound: (payload) => {
-      applyBoundPayload(payload);
+// Server-backed $HOME folder selection helper for the shared Folder Switcher
+async function selectFolderOnServer(folderPath: string): Promise<FolderState> {
+  if (!inHostIframe) {
+    const simulated: WorkspacePayload = {
+      workspace: folderPath,
+      home_dir: state.homeDir || undefined,
+      worktree: { kind: "none" },
+      files: [],
+    };
+    applyFolderPayload(simulated);
+    return {
+      path: folderPath,
+      homeDir: state.homeDir || undefined,
+    };
+  }
+  const res = await app.callServerTool({
+    name: "app_select_folder",
+    arguments: {
+      path: folderPath,
+      include_hidden: state.includeHidden,
     },
   });
-bindControlMountEl.appendChild(bindControl.element);
-if (bindControl.overlay.parentNode !== document.body) {
-  document.body.appendChild(bindControl.overlay);
+  if (res.isError) {
+    throw new Error(extractToolText(res.content) || "Could not open folder.");
+  }
+  const sc = (res.structuredContent ?? {}) as WorkspacePayload;
+  if (!sc.workspace) {
+    throw new Error("Server returned an empty folder path.");
+  }
+  applyFolderPayload(sc);
+  return {
+    path: sc.workspace,
+    homeDir: sc.home_dir || state.homeDir || undefined,
+    worktree: sc.worktree
+      ? {
+          kind: sc.worktree.kind,
+          repoName: sc.worktree.repo_name,
+          branch: sc.worktree.branch,
+        }
+      : undefined,
+  };
 }
+
+// Dedicated $HOME-rooted folder browser dialog for the Folder Switcher's "Browse..." action
+let pendingFolderBrowseResolve: ((value: FolderState | null) => void) | null = null;
+const folderBrowserDialog = createFilePickerDialog({
+  mode: "folder",
+  title: "Choose Folder",
+  workspaceBound: false,
+  mountParent: document.body,
+  listDirectory: async (dirPath) => {
+    if (!inHostIframe) {
+      throw new Error("Open in an MCP host to browse local folders under $HOME.");
+    }
+    const res = await app.callServerTool({
+      name: "list_picker_dir",
+      arguments: {
+        workspace: "",
+        dir: dirPath ?? "",
+        include_hidden: state.includeHidden,
+      },
+    });
+    if (res.isError) {
+      throw new Error(extractToolText(res.content) || "Failed to list directory.");
+    }
+    const sc = (res.structuredContent ?? {}) as PickerListPayload;
+    return {
+      currentDir: sc.current_dir || dirPath || "",
+      parentDir: sc.parent_dir || null,
+      rootLabel: sc.root_label || "Home ($HOME)",
+      entries: (sc.entries ?? []).map((entry): FilePickerEntry => ({
+        name: entry.name,
+        path: entry.path,
+        kind: entry.kind,
+        size: entry.size,
+        modifiedAt: entry.modified_at,
+      })),
+    };
+  },
+  onConfirm: async (targetPath) => {
+    const selected = await selectFolderOnServer(targetPath);
+    const resolve = pendingFolderBrowseResolve;
+    pendingFolderBrowseResolve = null;
+    resolve?.(selected);
+  },
+  onClose: () => {
+    const resolve = pendingFolderBrowseResolve;
+    pendingFolderBrowseResolve = null;
+    resolve?.(null);
+  },
+});
+if (folderBrowserDialog.element.parentNode !== document.body) {
+  document.body.appendChild(folderBrowserDialog.element);
+}
+
+// Zone 1 Shared Folder Switcher (Browse... + direct path + Recent folders)
+const folderSwitcher: FolderSwitcherHandle = createFolderSwitcher({
+  placeholder: "Select folder",
+  ariaLabel: "Switch folder",
+  onSelectFolder: async (folderPath) => selectFolderOnServer(folderPath),
+  onBrowse: () =>
+    new Promise<FolderState | null>((resolve) => {
+      pendingFolderBrowseResolve = resolve;
+      void folderBrowserDialog.open({
+        mode: "folder",
+        initialDir: state.workspace || state.homeDir || null,
+      });
+    }),
+});
+folderSwitcherMountEl.appendChild(folderSwitcher.element);
 
 let draftShowHidden = false;
 let draftTheme: ThemePreference = "system";
@@ -837,7 +903,7 @@ wsCard.appendChild(wsCardHeader);
 const settingsWsDetailEl = document.createElement("p");
 settingsWsDetailEl.className = "kit-settings-card-detail";
 settingsWsDetailEl.textContent =
-  "Working in an isolated scratchpad session. Bind to a workspace anytime to browse repository files.";
+  "Working in an isolated scratchpad session. Choose any folder under your home directory to browse files.";
 wsCard.appendChild(settingsWsDetailEl);
 
 const settingsWsPathEl = document.createElement("code");
@@ -848,10 +914,10 @@ wsCard.appendChild(settingsWsPathEl);
 const wsCardActions = document.createElement("div");
 wsCardActions.className = "kit-settings-card-actions";
 
-const settingsBindBtnEl = document.createElement("button");
-settingsBindBtnEl.type = "button";
-settingsBindBtnEl.className = "kit-btn kit-btn-primary";
-settingsBindBtnEl.textContent = "Bind to Workspace";
+const settingsSwitchFolderBtnEl = document.createElement("button");
+settingsSwitchFolderBtnEl.type = "button";
+settingsSwitchFolderBtnEl.className = "kit-btn kit-btn-primary";
+settingsSwitchFolderBtnEl.textContent = "Choose Folder";
 
 const settingsDisconnectBtnEl = document.createElement("button");
 settingsDisconnectBtnEl.type = "button";
@@ -859,7 +925,7 @@ settingsDisconnectBtnEl.className = "kit-btn";
 settingsDisconnectBtnEl.textContent = "Return to Scratchpad";
 settingsDisconnectBtnEl.hidden = true;
 
-wsCardActions.appendChild(settingsBindBtnEl);
+wsCardActions.appendChild(settingsSwitchFolderBtnEl);
 wsCardActions.appendChild(settingsDisconnectBtnEl);
 wsCard.appendChild(wsCardActions);
 settingsDialog.body.appendChild(wsCard);
@@ -1183,10 +1249,9 @@ function render(): void {
     settingsWsPillEl.textContent = "Scratchpad";
     settingsWsPillEl.className = "kit-pill kit-pill-success";
     settingsWsDetailEl.textContent =
-      "Editing an isolated session scratchpad. Bind to a workspace anytime to browse repository files.";
+      "Editing an isolated session scratchpad. Choose any folder under your home directory to browse files.";
     settingsWsPathEl.textContent = state.activeDiskPath || state.scratchUri;
-    settingsBindBtnEl.textContent = "Bind to Workspace";
-    settingsBindBtnEl.disabled = !state.canSendMessage;
+    settingsSwitchFolderBtnEl.textContent = "Choose Folder";
     settingsDisconnectBtnEl.hidden = true;
     return;
   }
@@ -1264,12 +1329,14 @@ function render(): void {
     settingsWsDetailEl.textContent = "Connected to local workspace folder.";
   }
   settingsWsPathEl.textContent = state.workspace;
-  settingsBindBtnEl.textContent = "Switch Workspace";
-  settingsBindBtnEl.disabled = !state.canSendMessage;
+  settingsSwitchFolderBtnEl.textContent = "Switch Folder";
   settingsDisconnectBtnEl.hidden = false;
 }
 
-function applyBoundPayload(payload: WorkspacePayload): void {
+function applyFolderPayload(payload: WorkspacePayload): void {
+  if (payload.home_dir) {
+    state.homeDir = payload.home_dir;
+  }
   if (!payload.workspace) return;
   setStageError("");
   setScratchStatus("", "");
@@ -1281,12 +1348,14 @@ function applyBoundPayload(payload: WorkspacePayload): void {
   state.boundViewMode = "files";
 
   const repoName = state.worktree.repo_name || basenameOfPath(state.workspace);
-  bindControl.setState({
-    bound: true,
-    workspace: state.workspace,
-    repoName,
-    branch: state.worktree.branch,
-    isLinkedWorktree: state.worktree.kind === "linked",
+  folderSwitcher.setFolder({
+    path: state.workspace,
+    homeDir: state.homeDir || undefined,
+    worktree: {
+      kind: state.worktree.kind,
+      repoName: state.worktree.repo_name,
+      branch: state.worktree.branch,
+    },
   });
   filePicker.setWorkspaceBound(true, repoName);
   settingsDialog.setWorkspaceBound(true, repoName);
@@ -1321,6 +1390,9 @@ function applyBoundPayload(payload: WorkspacePayload): void {
 }
 
 function applyScratchPayload(payload: WorkspacePayload): void {
+  if (payload.home_dir) {
+    state.homeDir = payload.home_dir;
+  }
   state.workspace = "";
   state.relPath = ".";
   state.entries = [];
@@ -1336,7 +1408,7 @@ function applyScratchPayload(payload: WorkspacePayload): void {
   state.scratchDirty = false;
   setScratchStatus("", "");
   setStageError("");
-  bindControl.setState({ bound: false });
+  folderSwitcher.setFolder(null, { recordRecent: false });
   filePicker.setWorkspaceBound(false);
   settingsDialog.setWorkspaceBound(false);
   state.prefs = resolveEffectiveSettings(
@@ -1352,20 +1424,8 @@ function applyScratchPayload(payload: WorkspacePayload): void {
 function handleToolResult(params: { structuredContent?: unknown }): void {
   const sc = params.structuredContent as WorkspacePayload | undefined;
   if (!sc || typeof sc !== "object") return;
-  if (sc.status === "rejected" || sc.bind_error) {
-    bindControl.failBind(
-      sc.bind_error ||
-        sc.reason ||
-        "No active workspace is attached to this conversation.",
-    );
-    return;
-  }
   if (sc.workspace) {
-    if (bindControl.isBinding() || !bindControl.getState().bound) {
-      bindControl.notifyExternalBound(sc);
-    } else {
-      applyBoundPayload(sc);
-    }
+    applyFolderPayload(sc);
   } else if (sc.scratch_session_id || sc.scratch_uri) {
     applyScratchPayload(sc);
   }
@@ -1594,18 +1654,16 @@ settingsThemeSelectEl.addEventListener("change", () => {
   syncSettingsDirtyState();
 });
 
-settingsBindBtnEl.addEventListener("click", () => {
-  if (!state.canSendMessage) return;
+settingsSwitchFolderBtnEl.addEventListener("click", () => {
   if (settingsDialog.isDirty()) {
     settingsDialog.requestClose();
     return;
   }
   settingsDialog.close();
-  void bindControl.startBind();
+  folderSwitcher.open();
 });
 
 settingsDisconnectBtnEl.addEventListener("click", () => {
-  bindControl.cancelBind();
   state.workspace = "";
   state.relPath = ".";
   state.entries = [];
@@ -1615,7 +1673,7 @@ settingsDisconnectBtnEl.addEventListener("click", () => {
   filterInputEl.value = "";
   setDockFeedback("", "");
   setStageError("");
-  bindControl.setState({ bound: false });
+  folderSwitcher.setFolder(null, { recordRecent: false });
   filePicker.setWorkspaceBound(false);
   settingsDialog.setWorkspaceBound(false);
   state.prefs = resolveEffectiveSettings(
@@ -1629,23 +1687,22 @@ settingsDisconnectBtnEl.addEventListener("click", () => {
   render();
 });
 
-// Expose demo hooks for deterministic real-Chromium visual QA state capture
+// Expose demo hooks for deterministic visual QA state capture
 (
   globalThis as unknown as {
     __sidepanelDemo?: {
-      simulateBindRejected: (reason?: string) => void;
+      openFolderSwitcher: () => void;
       simulateDraftRecoveryBanner: () => void;
       simulateWorkspaceOverrideSettings: () => void;
     };
   }
 ).__sidepanelDemo = {
-  simulateBindRejected: (
-    reason = "No active workspace is attached to this conversation. Open a project folder or continue in unbound scratchpad mode.",
-  ) => {
-    bindControl.failBind(reason);
+  openFolderSwitcher: () => {
+    folderSwitcher.open();
   },
   simulateDraftRecoveryBanner: () => {
-    bindControl.showDraftRecovery(
+    showDraftRecoveryBanner(
+      noticeBanner,
       {
         name: "notes.md",
         scope: state.workspace ? "workspace" : "unbound",
@@ -1668,6 +1725,7 @@ settingsDisconnectBtnEl.addEventListener("click", () => {
   },
   simulateWorkspaceOverrideSettings: () => {
     state.workspace = "/workspace/demo-repo";
+    folderSwitcher.setFolder({ path: state.workspace, label: "demo-repo" });
     filePicker.setWorkspaceBound(true, "demo-repo");
     settingsDialog.setWorkspaceBound(true, "demo-repo");
     state.prefs = resolveEffectiveSettings(
@@ -1717,7 +1775,6 @@ async function init(): Promise<void> {
       const caps = app.getHostCapabilities();
       state.canSendMessage = Boolean(caps?.message);
       state.canUpdateContext = Boolean(caps?.updateModelContext);
-      bindControl.setCanSendMessage(state.canSendMessage);
       render();
     }
   } catch {

@@ -155,7 +155,7 @@ describe("loopback fetch helper", () => {
         assert.equal(err.causeKind, "auth");
         assert.equal(err.status, 403);
         assert.match(err.detail, /Workspace path outside root/);
-        assert.match(err.recovery, /workspace binding/i);
+        assert.match(err.recovery, /active folder/i);
         return true;
       },
     );

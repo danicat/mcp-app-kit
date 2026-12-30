@@ -316,7 +316,63 @@ func (g *Guard) ResolveWrite(rootDir, rel string) (string, error) {
 	return resolved, nil
 }
 
-// ResolveStandaloneRead validates an unbound standalone file path rooted under
+// ResolveHomeDir validates target as an existing directory strictly confined
+// inside homeDir (defaulting to os.UserHomeDir() when homeDir is empty).
+// Target may be:
+//   - empty, ".", or "~" (resolving to homeDir itself),
+//   - a relative path under homeDir (e.g. "projects/my-app"),
+//   - a tilde path ("~/projects/my-app"), or
+//   - an absolute path already contained within homeDir.
+//
+// Symlinks are canonicalized, escapes outside homeDir are rejected, the
+// sensitive-path denylist (.ssh, .aws, .config/gcloud, etc.) is enforced, and
+// target is verified to exist and be a directory.
+func (g *Guard) ResolveHomeDir(homeDir, target string) (string, error) {
+	resolvedHome, err := g.resolveHomeRoot(homeDir)
+	if err != nil {
+		return "", err
+	}
+	if strings.ContainsRune(target, 0) {
+		return "", errors.New("pathguard: folder path contains null byte")
+	}
+
+	trimmed := strings.TrimSpace(target)
+	normalized := strings.ReplaceAll(trimmed, "\\", "/")
+
+	var candidate string
+	switch {
+	case trimmed == "" || normalized == "." || normalized == "~" || normalized == "~/":
+		candidate = resolvedHome
+	case strings.HasPrefix(normalized, "~/"):
+		rel := strings.TrimPrefix(normalized, "~/")
+		candidate = filepath.Join(resolvedHome, filepath.FromSlash(rel))
+	case filepath.IsAbs(trimmed) || hasDrivePrefix(normalized):
+		candidate = filepath.Clean(trimmed)
+	default:
+		candidate = filepath.Join(resolvedHome, filepath.FromSlash(normalized))
+	}
+
+	resolvedTarget, err := evalDeepest(candidate)
+	if err != nil {
+		return "", fmt.Errorf("pathguard: resolve folder %q under home: %w", target, err)
+	}
+	if !isWithin(resolvedHome, resolvedTarget) {
+		return "", fmt.Errorf("%w: folder %q escapes home directory %q", ErrOutsideRoot, target, resolvedHome)
+	}
+	info, err := os.Stat(resolvedTarget)
+	if err != nil {
+		return "", fmt.Errorf("pathguard: stat folder %q: %w", target, err)
+	}
+	if !info.IsDir() {
+		return "", fmt.Errorf("pathguard: path %q is not a directory", target)
+	}
+	if err := g.checkDenied(resolvedTarget); err != nil {
+		return "", err
+	}
+	return resolvedTarget, nil
+}
+
+// ResolveStandaloneRead validates a standalone file path rooted under
 // homeDir (defaulting to os.UserHomeDir() when homeDir is empty). Target may be:
 //   - a relative path under homeDir (e.g. "Desktop/notes.md"),
 //   - a tilde path ("~/Desktop/notes.md"), or

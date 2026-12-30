@@ -78,8 +78,7 @@ function clearElementChildren(el: HTMLElement): void {
 }
 
 /**
- * Creates a reusable, non-intrusive inline toolbar banner using the same compact
- * design language as the bind-rejection banner—ideal for recovery notices
+ * Creates a reusable, non-intrusive inline toolbar banner for recovery notices
  * (for example, `"Unsaved draft found"` with **Open draft** + **Dismiss**),
  * status alerts, and actionable errors in Light and Dark themes.
  */

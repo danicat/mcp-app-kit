@@ -26,8 +26,8 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/danicat/mcp-app-kit/bind"
 	"github.com/danicat/mcp-app-kit/mcpui"
+	"github.com/danicat/mcp-app-kit/scratch"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -760,7 +760,7 @@ func TestAddUIResourceFunc(t *testing.T) {
 	}
 }
 
-func TestValidateWorkspaceBinding(t *testing.T) {
+func TestValidateWorkspacePath(t *testing.T) {
 	t.Parallel()
 
 	dataDir := t.TempDir()
@@ -782,18 +782,18 @@ func TestValidateWorkspaceBinding(t *testing.T) {
 		filepath.Join(sessionDir, "nested"),
 		filepath.Join(scratchRoot, "nonexistent", "leaf"),
 	} {
-		if err := mcpui.ValidateWorkspaceBinding(bad, scratchRoot); !errors.Is(err, bind.ErrScratchWorkspace) {
-			t.Errorf("ValidateWorkspaceBinding(%q, %q) = %v, want bind.ErrScratchWorkspace", bad, scratchRoot, err)
+		if err := mcpui.ValidateWorkspacePath(bad, scratchRoot); !errors.Is(err, scratch.ErrScratchPath) {
+			t.Errorf("ValidateWorkspacePath(%q, %q) = %v, want scratch.ErrScratchPath", bad, scratchRoot, err)
 		}
 	}
 
-	if err := mcpui.ValidateWorkspaceBinding("", scratchRoot); err == nil {
-		t.Error("ValidateWorkspaceBinding(\"\") = nil, want error")
+	if err := mcpui.ValidateWorkspacePath("", scratchRoot); err == nil {
+		t.Error("ValidateWorkspacePath(\"\") = nil, want error")
 	}
 
 	for _, okDir := range []string{workspaceDir, siblingDir} {
-		if err := mcpui.ValidateWorkspaceBinding(okDir, scratchRoot); err != nil {
-			t.Errorf("ValidateWorkspaceBinding(%q, %q) = %v, want nil", okDir, scratchRoot, err)
+		if err := mcpui.ValidateWorkspacePath(okDir, scratchRoot); err != nil {
+			t.Errorf("ValidateWorkspacePath(%q, %q) = %v, want nil", okDir, scratchRoot, err)
 		}
 	}
 
@@ -802,8 +802,8 @@ func TestValidateWorkspaceBinding(t *testing.T) {
 		if err := os.Symlink(sessionDir, linkDir); err != nil {
 			t.Fatalf("symlink: %v", err)
 		}
-		if err := mcpui.ValidateWorkspaceBinding(linkDir, scratchRoot); !errors.Is(err, bind.ErrScratchWorkspace) {
-			t.Errorf("ValidateWorkspaceBinding(symlink) = %v, want bind.ErrScratchWorkspace", err)
+		if err := mcpui.ValidateWorkspacePath(linkDir, scratchRoot); !errors.Is(err, scratch.ErrScratchPath) {
+			t.Errorf("ValidateWorkspacePath(symlink) = %v, want scratch.ErrScratchPath", err)
 		}
 	}
 }

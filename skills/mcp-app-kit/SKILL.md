@@ -3,8 +3,8 @@ name: mcp-app-kit
 description: >
   Build, wire, distribute, and verify Go and TypeScript MCP Apps using
   github.com/danicat/mcp-app-kit and @danicat/mcp-app-kit-ui. Activate when
-  implementing an MCP App's Go stdio server, UI primitives (file picker,
-  settings, lazy App AI auth, model picker, bind handshake, toolbar, modals,
+  implementing an MCP App's Go stdio server, UI primitives (folder switcher,
+  file picker, settings, lazy App AI auth, model picker, toolbar, modals,
   tooltips, toasts), cross-platform launcher, or reusable GitHub Actions CI.
 license: Apache-2.0
 metadata:
@@ -34,7 +34,7 @@ All Go imports below are rooted at `github.com/danicat/mcp-app-kit/...` and all 
 | **MCP UI tools, `ui://` HTML & stdio startup** | `mcpui`, `stdio` | `./theme`, `./tokens.css`, `./primitives.css` | `mcpui.AddAppTool`, `mcpui.AddUIResource`, `stdio.Parse`, `connectAndBindTheme` |
 | **File picker (New / Open / Save As / Export)** | `pathguard` | `./file-picker` | `ResolveModeRead`, `ResolveModeWrite`, `WriteFileAtomic`, `createZone1FileActions`, `createFilePickerDialog` |
 | **Path confinement & symlink protection** | `pathguard` | *(server-only)* | `OpenRoot`, `EnsureConfined`, `AssertNotPluginRoot`, `DefaultDenyPatterns` |
-| **Workspace/worktree bind & `bind_error`** | `bind`, `worktree`, `scratch` | `./bind`, `./notice-banner` | `bind.NewStore`, `bind.FailBind`, `worktree.Detect`, `createWorkspaceBindControl`, `formatUnboundEnvelope` |
+| **Folder Switcher (`$HOME`-confined) & worktree detection** | `pathguard`, `worktree`, `scratch` | `./folder-switcher`, `./file-picker`, `./notice-banner` | `ResolveHomeDir`, `mcpui.ValidateWorkspacePath`, `worktree.Detect`, `createFolderSwitcher`, `createFilePickerDialog` (`mode: "folder"`) |
 | **Workspace-scoped unsaved drafts** | `drafts` | `./drafts` | `drafts.NewStore`, `filterDraftsForScope`, `showDraftRecoveryBanner` |
 | **Two-tier settings (`General` / `This Workspace`)** | `settings` | `./settings`, `./settings-dialog` | `settings.NewStore`, `resolveEffectiveSettings`, `createSettingsDialog`, `renderWorkspaceOverrideIndicator` |
 | **Lazy App AI auth & model picker** | `auth`, `auth/gemini` | `./auth-setup`, `./auth-setup.css`, `./model-picker` | `auth.RegisterAuthTools`, `gemini.NewProvider`, `gemini.TestModel`, `createConfigureAISupportDialog`, `ensureAIAuth`, `createModelSelector` |
@@ -51,8 +51,8 @@ All Go imports below are rooted at `github.com/danicat/mcp-app-kit/...` and all 
 2. **Mount overlays strictly inside kit Shadow-DOM primitives.**
    Unlayered host or app CSS resets (such as `* { margin: 0; padding: 0 }`) collapse padding, break text contrast, dock `<dialog>` elements to the top-left corner, and break stacking order. Always use `createSettingsDialog`, `createConfigureAISupportDialog`, `createFilePickerDialog`, `createFormModal`, `ModalStack`, `initKitTooltips`, and `showToast` instead of raw light-DOM overlays or native `title` tooltips.
 
-3. **Reject scratch workspaces and handle `bind_error` immediately.**
-   Launch directly into the main UI with zero blocking Connect Workspace wall. Reject scratch directories as bound workspaces on both sides (`bind.RejectScratchWorkspace` / `mcpui.ValidateWorkspaceBinding` in Go; `isScratchWorkspacePath` in TS). When a conversation has no active workspace, respond with `bind_error` (`bind.Store.Fail` / `bind.FailBind`) so `Wait` wakes with `*bind.RejectedError` and the UI clears `inert` immediately instead of spinning until timeout.
+3. **Launch directly with the shared Folder Switcher and reject scratch workspaces.**
+   Launch directly into the main UI with zero blocking Connect Workspace wall or `Preview` vs. `Bound` mode badge. Support an optional silent `workspace` parameter on `open_*` tools so chat-triggered launches open directly on the active repo or worktree, validate folder switches with `pathguard.Guard.ResolveHomeDir`, and reject scratch directories with `mcpui.ValidateWorkspacePath`.
 
 4. **Never write mutable state into read-only `PLUGIN_ROOT`.**
    Plugin install directories may be read-only. Store `.env` credentials, cached binaries, scratch sessions, unbound drafts, and `General` settings under `PLUGIN_DATA` (resolved via `stdio.Parse` / `ResolveDataDir`), and store workspace overrides and drafts under `<workspace>/.<app>/`. Guard server writes with `pathguard.AssertNotPluginRoot`.
@@ -73,7 +73,7 @@ All Go imports below are rooted at `github.com/danicat/mcp-app-kit/...` and all 
 
 Study the two runnable starters in this repository before wiring a new app from scratch:
 
-- **`examples/sidepanel-nonai/`**: Non-AI side-panel (`aux_pane`) app demonstrating `pathguard`, `worktree`, `bind`, `scratch`, `drafts`, `settings`, `mcpui`, `stdio`, `createFilePickerDialog`, and `createResponsiveToolbar`.
+- **`examples/sidepanel-nonai/`**: Non-AI side-panel (`aux_pane`) app demonstrating `pathguard`, `worktree`, `scratch`, `settings`, `mcpui`, `stdio`, `createFolderSwitcher`, `createFilePickerDialog`, and `createResponsiveToolbar`.
 - **`examples/global-ai/`**: Full-page (`global`) AI app demonstrating lazy `auth` (`auth.StaticProvider` offline, swap-in ready for `auth/gemini`), `jobs`, `createConfigureAISupportDialog`, `createModelSelector`, `ModalStack`, `initKitTooltips`, and `showToast`.
 
 **Boundary:** This skill covers `mcp-app-kit` code primitives, server/UI wiring, launcher distribution, and CI workflows. Product design, surface selection, visual hierarchy, and UX journey contracts belong in `design/mcp-app-design`.

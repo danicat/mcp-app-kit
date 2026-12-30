@@ -27,9 +27,9 @@
       "types": "./dist/theme.d.ts",
       "import": "./dist/theme.js"
     },
-    "./bind": {
-      "types": "./dist/bind.d.ts",
-      "import": "./dist/bind.js"
+    "./folder-switcher": {
+      "types": "./dist/folder-switcher.d.ts",
+      "import": "./dist/folder-switcher.js"
     },
     "./auth-setup": {
       "types": "./dist/auth-setup.d.ts",

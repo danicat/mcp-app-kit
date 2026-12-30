@@ -14,13 +14,34 @@
 
 package mcpui
 
-import "github.com/danicat/mcp-app-kit/bind"
+import (
+	"errors"
+	"fmt"
+	"strings"
 
-// ValidateWorkspaceBinding verifies that workspaceDir is a non-empty, valid
+	"github.com/danicat/mcp-app-kit/scratch"
+)
+
+// ValidateWorkspacePath verifies that workspaceDir is a non-empty, valid
 // workspace path that does not resolve to or inside scratchRoot. MCP tool
-// handlers should call this before binding a workspace so ephemeral scratch
+// handlers should call this before opening a workspace so ephemeral scratch
 // directories are rejected mechanically with an error wrapping
-// bind.ErrScratchWorkspace.
-func ValidateWorkspaceBinding(workspaceDir string, scratchRoot string) error {
-	return bind.ValidateWorkspacePath(workspaceDir, scratchRoot)
+// scratch.ErrScratchPath.
+func ValidateWorkspacePath(workspaceDir string, scratchRoot string) error {
+	if strings.TrimSpace(workspaceDir) == "" {
+		return errors.New("mcpui: workspace directory must not be empty")
+	}
+	if strings.ContainsRune(workspaceDir, 0) {
+		return errors.New("mcpui: workspace directory contains null byte")
+	}
+	if strings.ContainsRune(scratchRoot, 0) {
+		return errors.New("mcpui: scratch root contains null byte")
+	}
+	if strings.TrimSpace(scratchRoot) == "" {
+		return nil
+	}
+	if scratch.IsPathUnderRoot(scratchRoot, workspaceDir) {
+		return fmt.Errorf("%w: %q cannot be used as a workspace directory (inside %q)", scratch.ErrScratchPath, workspaceDir, scratchRoot)
+	}
+	return nil
 }

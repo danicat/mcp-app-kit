@@ -236,7 +236,7 @@ async function classifyHttpError(
         "Access to this local server endpoint was denied (HTTP 403).",
       ),
       recovery:
-        "Verify the active workspace binding and session token, then retry.",
+        "Verify the active folder and session token, then retry.",
     });
   }
 

@@ -77,7 +77,7 @@ export interface Zone1FileActionsHandle {
   destroy: () => void;
 }
 
-export type FilePickerMode = "open" | "save" | "export";
+export type FilePickerMode = "open" | "save" | "export" | "folder";
 
 export interface FilePickerEntry {
   name: string;
@@ -632,6 +632,8 @@ function defaultTitleForMode(mode: FilePickerMode): string {
       return "Save As";
     case "export":
       return "Export";
+    case "folder":
+      return "Choose Folder";
     case "open":
     default:
       return "Open File";
@@ -644,6 +646,8 @@ function confirmLabelForMode(mode: FilePickerMode): string {
       return "Save";
     case "export":
       return "Export";
+    case "folder":
+      return "Select Folder";
     case "open":
     default:
       return "Open";
@@ -963,7 +967,7 @@ export function createFilePickerDialog(
   const syncModeUI = (): void => {
     heading.textContent = customTitle?.trim() || defaultTitleForMode(mode);
     confirmBtn.textContent = confirmLabelForMode(mode);
-    fileNameField.hidden = mode === "open";
+    fileNameField.hidden = mode === "open" || mode === "folder";
     renderScopePill();
     syncActionState();
   };
@@ -992,15 +996,23 @@ export function createFilePickerDialog(
       return;
     }
 
-    if (entries.length === 0) {
+    const visibleEntries =
+      mode === "folder"
+        ? entries.filter((e) => e.kind === "directory")
+        : entries;
+
+    if (visibleEntries.length === 0) {
       const msg = doc.createElement("p");
       msg.className = "kit-file-picker-empty";
-      msg.textContent = "This folder is empty.";
+      msg.textContent =
+        mode === "folder"
+          ? "No subfolders here. Click Select Folder to open this folder."
+          : "This folder is empty.";
       listEl.appendChild(msg);
       return;
     }
 
-    for (const entry of entries) {
+    for (const entry of visibleEntries) {
       const item = doc.createElement("button");
       item.type = "button";
       item.className = "kit-file-picker-item";
@@ -1113,6 +1125,12 @@ export function createFilePickerDialog(
       }
       targetPath = selectedFilePath;
       fileName = selectedFileName;
+    } else if (mode === "folder") {
+      if (!currentDir) {
+        setStatusText("error", "Select a folder.");
+        return;
+      }
+      targetPath = currentDir;
     } else {
       const rawName = fileNameInput.value;
       const errMsg = validateFileName(rawName);
@@ -1128,7 +1146,11 @@ export function createFilePickerDialog(
     syncActionState();
     setStatusText(
       "info",
-      mode === "open" ? "Opening file..." : "Saving file...",
+      mode === "open"
+        ? "Opening file..."
+        : mode === "folder"
+          ? "Opening folder..."
+          : "Saving file...",
     );
 
     try {
@@ -1154,7 +1176,7 @@ export function createFilePickerDialog(
       const shouldAutoClose =
         opts.autoCloseOnConfirm !== undefined
           ? opts.autoCloseOnConfirm
-          : mode === "open";
+          : mode === "open" || mode === "folder";
       if (shouldAutoClose) {
         close();
       }
@@ -1165,7 +1187,11 @@ export function createFilePickerDialog(
         "error",
         formatErrorMessage(
           err,
-          mode === "open" ? "Failed to open file." : "Failed to save file.",
+          mode === "open"
+            ? "Failed to open file."
+            : mode === "folder"
+              ? "Failed to select folder."
+              : "Failed to save file.",
         ),
       );
     }

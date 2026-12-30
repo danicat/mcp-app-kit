@@ -1237,3 +1237,93 @@ func TestSeleneSecurityBoundaries(t *testing.T) {
 		}
 	})
 }
+
+func TestResolveHomeDir(t *testing.T) {
+	isolatedHome := isolateTestEnv(t)
+
+	g, err := New(Config{})
+	if err != nil {
+		t.Fatalf("New() error: %v", err)
+	}
+
+	resolvedHome, err := g.ResolveRoot(isolatedHome)
+	if err != nil {
+		t.Fatalf("ResolveRoot(isolatedHome) error: %v", err)
+	}
+
+	projectDir := filepath.Join(isolatedHome, "projects", "demo")
+	if err := os.MkdirAll(projectDir, 0o755); err != nil {
+		t.Fatalf("mkdir projectDir: %v", err)
+	}
+	resolvedProject, err := g.ResolveRoot(projectDir)
+	if err != nil {
+		t.Fatalf("ResolveRoot(projectDir) error: %v", err)
+	}
+
+	regularFile := filepath.Join(projectDir, "README.md")
+	if err := os.WriteFile(regularFile, []byte("# demo\n"), 0o600); err != nil {
+		t.Fatalf("write README.md: %v", err)
+	}
+
+	sshDir := filepath.Join(isolatedHome, ".ssh")
+	if err := os.MkdirAll(sshDir, 0o700); err != nil {
+		t.Fatalf("mkdir .ssh: %v", err)
+	}
+
+	outsideDir := t.TempDir()
+
+	// Valid home root and subdirectory targets.
+	for _, tc := range []struct {
+		name   string
+		target string
+		want   string
+	}{
+		{name: "empty_defaults_to_home", target: "", want: resolvedHome},
+		{name: "dot_defaults_to_home", target: ".", want: resolvedHome},
+		{name: "tilde_defaults_to_home", target: "~", want: resolvedHome},
+		{name: "tilde_slash_defaults_to_home", target: "~/", want: resolvedHome},
+		{name: "tilde_subdir", target: "~/projects/demo", want: resolvedProject},
+		{name: "relative_subdir", target: "projects/demo", want: resolvedProject},
+		{name: "absolute_subdir", target: projectDir, want: resolvedProject},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := g.ResolveHomeDir("", tc.target)
+			if err != nil {
+				t.Fatalf("ResolveHomeDir(%q) error: %v", tc.target, err)
+			}
+			if got != tc.want {
+				t.Fatalf("ResolveHomeDir(%q) = %q, want %q", tc.target, got, tc.want)
+			}
+		})
+	}
+
+	// Rejected targets: outside $HOME, denylisted dirs, regular files, missing dirs, null bytes.
+	for _, bad := range []string{
+		outsideDir,
+		"../outside",
+		"~/../outside",
+		sshDir,
+		"~/.ssh",
+		regularFile,
+		filepath.Join(isolatedHome, "does-not-exist"),
+		"bad\x00path",
+	} {
+		if got, err := g.ResolveHomeDir("", bad); err == nil {
+			t.Errorf("ResolveHomeDir(%q) = %q, want error", bad, got)
+		}
+	}
+
+	if _, err := g.ResolveHomeDir("", outsideDir); !errors.Is(err, ErrOutsideRoot) {
+		t.Fatalf("ResolveHomeDir(outsideDir) error = %v, want errors.Is(ErrOutsideRoot)", err)
+	}
+
+	if runtime.GOOS != "windows" {
+		escapeLink := filepath.Join(isolatedHome, "escape-link")
+		if err := os.Symlink(outsideDir, escapeLink); err != nil {
+			t.Fatalf("symlink: %v", err)
+		}
+		if got, err := g.ResolveHomeDir("", escapeLink); !errors.Is(err, ErrOutsideRoot) {
+			t.Fatalf("ResolveHomeDir(symlink outside) = (%q, %v), want ErrOutsideRoot", got, err)
+		}
+	}
+}

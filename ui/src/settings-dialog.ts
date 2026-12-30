@@ -35,7 +35,7 @@ export interface SettingsScopeConfig {
   initialScope?: SettingsScope;
   /** Hide the "This Workspace" button instead of disabling it while unbound. Defaults to `false`. */
   hideWorkspaceWhenUnbound?: boolean;
-  /** Fired whenever the active preference tier changes (including automatic fallback to `"global"` on unbind). */
+  /** Fired whenever the active preference tier changes (including automatic fallback to `"global"` when no folder is selected). */
   onScopeChange?: (scope: SettingsScope) => void;
 }
 
@@ -481,7 +481,7 @@ export function createSettingsDialog(
     if (isGeneral) {
       scopeHintEl.textContent = workspaceBound
         ? "General preferences apply across all sessions unless overridden for this workspace."
-        : "General preferences apply across all sessions. Bind a workspace to add workspace-local overrides.";
+        : "General preferences apply across all sessions. Select a folder to add workspace-local overrides.";
     } else {
       const targetName = workspaceLabel ? ` (${workspaceLabel})` : "";
       scopeHintEl.textContent = `Workspace overrides${targetName} take precedence over General preferences and stay local to this repository.`;

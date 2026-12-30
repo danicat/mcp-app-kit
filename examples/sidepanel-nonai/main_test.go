@@ -16,7 +16,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -24,9 +23,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
-	"github.com/danicat/mcp-app-kit/bind"
 	"github.com/danicat/mcp-app-kit/mcpui"
 	"github.com/danicat/mcp-app-kit/pathguard"
 	"github.com/danicat/mcp-app-kit/scratch"
@@ -64,7 +61,7 @@ func isolateTestEnv(t *testing.T) string {
 	return home
 }
 
-func connectTestServer(t *testing.T, caps *mcp.ClientCapabilities) (*mcp.ClientSession, *bind.Store[workspaceBinding], *scratch.Store) {
+func connectTestServer(t *testing.T, caps *mcp.ClientCapabilities) (*mcp.ClientSession, *scratch.Store) {
 	t.Helper()
 
 	guard, err := pathguard.New(pathguard.Config{})
@@ -80,15 +77,6 @@ func connectTestServer(t *testing.T, caps *mcp.ClientCapabilities) (*mcp.ClientS
 	if err != nil {
 		t.Fatalf("scratch.NewStore() error = %v", err)
 	}
-	bindStore := bind.NewStoreWithValidator[workspaceBinding](
-		bind.Options{
-			TTL:     5 * time.Second,
-			MaxWait: 2 * time.Second,
-		},
-		bind.RejectScratchWorkspace(scratchStore.RootDir(), func(b workspaceBinding) string {
-			return b.Workspace
-		}),
-	)
 	settingsStore, err := settings.NewStore(settings.Options{
 		AppName: "sidepanel-example",
 		DataDir: dataDir,
@@ -103,7 +91,7 @@ func connectTestServer(t *testing.T, caps *mcp.ClientCapabilities) (*mcp.ClientS
 	}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 
-	server, err := newServer(guard, bindStore, scratchStore, settingsStore, logger)
+	server, err := newServer(guard, scratchStore, settingsStore, logger)
 	if err != nil {
 		t.Fatalf("newServer() error = %v", err)
 	}
@@ -128,7 +116,7 @@ func connectTestServer(t *testing.T, caps *mcp.ClientCapabilities) (*mcp.ClientS
 	}
 	t.Cleanup(func() { _ = clientSession.Close() })
 
-	return clientSession, bindStore, scratchStore
+	return clientSession, scratchStore
 }
 
 func makeSampleWorkspace(t *testing.T) string {
@@ -174,7 +162,7 @@ func TestOpenSidepanelScratchIsolationAndResources(t *testing.T) {
 	isolateTestEnv(t)
 
 	ctx := context.Background()
-	cs, _, _ := connectTestServer(t, uiExtensionsCaps())
+	cs, _ := connectTestServer(t, uiExtensionsCaps())
 	ws := makeSampleWorkspace(t)
 
 	// 1. Empty {} launch opens directly in an isolated scratchpad session.
@@ -307,7 +295,7 @@ func TestAppSaveScratchCapabilitiesAndValidation(t *testing.T) {
 	ctx := context.Background()
 
 	t.Run("non_ui_client_rejected", func(t *testing.T) {
-		cs, _, _ := connectTestServer(t, &mcp.ClientCapabilities{})
+		cs, _ := connectTestServer(t, &mcp.ClientCapabilities{})
 
 		openRes, err := cs.CallTool(ctx, &mcp.CallToolParams{
 			Name:      "open_sidepanel",
@@ -339,7 +327,7 @@ func TestAppSaveScratchCapabilitiesAndValidation(t *testing.T) {
 	})
 
 	t.Run("rejects_traversal_and_unknown_session", func(t *testing.T) {
-		cs, _, _ := connectTestServer(t, uiExtensionsCaps())
+		cs, _ := connectTestServer(t, uiExtensionsCaps())
 
 		openRes, err := cs.CallTool(ctx, &mcp.CallToolParams{
 			Name:      "open_sidepanel",
@@ -385,93 +373,78 @@ func TestAppSaveScratchCapabilitiesAndValidation(t *testing.T) {
 	})
 }
 
-func TestConnectWorkspaceBindTokenRendezvous(t *testing.T) {
-	isolateTestEnv(t)
+func TestSelectFolderHomeConfined(t *testing.T) {
+	homeDir := isolateTestEnv(t)
 
 	ctx := context.Background()
-	cs, _, _ := connectTestServer(t, uiExtensionsCaps())
-	ws := makeSampleWorkspace(t)
-	resolvedWS, err := canonicalWorkspace(ws)
+	cs, _ := connectTestServer(t, uiExtensionsCaps())
+
+	projectDir := filepath.Join(homeDir, "projects", "demo")
+	if err := os.MkdirAll(projectDir, 0o755); err != nil {
+		t.Fatalf("mkdir projectDir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(projectDir, "README.md"), []byte("# Demo\n"), 0o600); err != nil {
+		t.Fatalf("write README.md: %v", err)
+	}
+	resolvedProject, err := canonicalWorkspace(projectDir)
 	if err != nil {
-		t.Fatalf("canonicalWorkspace() error = %v", err)
+		t.Fatalf("canonicalWorkspace(projectDir) error = %v", err)
+	}
+	resolvedHome, err := canonicalWorkspace(homeDir)
+	if err != nil {
+		t.Fatalf("canonicalWorkspace(homeDir) error = %v", err)
 	}
 
-	t.Run("fulfill_before_wait_and_single_use_deletion", func(t *testing.T) {
-		token := "tok_fulfill_first_0123456789"
+	sshDir := filepath.Join(homeDir, ".ssh")
+	if err := os.MkdirAll(sshDir, 0o700); err != nil {
+		t.Fatalf("mkdir .ssh: %v", err)
+	}
+	outsideDir := t.TempDir()
 
-		openRes, err := cs.CallTool(ctx, &mcp.CallToolParams{
-			Name: "open_sidepanel",
-			Arguments: map[string]any{
-				"workspace":  ws,
-				"target":     "README.md",
-				"bind_token": token,
-			},
-		})
-		if err != nil {
-			t.Fatalf("CallTool(open_sidepanel) error = %v", err)
-		}
-		if openRes.IsError {
-			t.Fatalf("open_sidepanel returned error: %#v", openRes.Content)
-		}
-
-		waitRes, err := cs.CallTool(ctx, &mcp.CallToolParams{
-			Name: "app_wait_bind",
-			Arguments: map[string]any{
-				"bind_token": token,
-				"timeout_ms": 500,
-			},
-		})
-		if err != nil {
-			t.Fatalf("CallTool(app_wait_bind #1) error = %v", err)
-		}
-		if waitRes.IsError {
-			t.Fatalf("app_wait_bind #1 returned error: %#v", waitRes.Content)
-		}
-		sc := waitRes.StructuredContent.(map[string]any)
-		if sc["status"] != "bound" {
-			t.Fatalf("status = %#v, want bound", sc["status"])
-		}
-		if sc["workspace"] != resolvedWS {
-			t.Fatalf("workspace = %#v, want %q", sc["workspace"], resolvedWS)
-		}
-		if sc["target"] != "README.md" {
-			t.Fatalf("target = %#v, want README.md", sc["target"])
-		}
-
-		// Replaying the same bind_token must NOT return the consumed binding.
-		replayRes, err := cs.CallTool(ctx, &mcp.CallToolParams{
-			Name: "app_wait_bind",
-			Arguments: map[string]any{
-				"bind_token": token,
-				"timeout_ms": 40,
-			},
-		})
-		if err != nil {
-			t.Fatalf("CallTool(app_wait_bind replay) error = %v", err)
-		}
-		if replayRes.IsError {
-			t.Fatalf("app_wait_bind replay returned error: %#v", replayRes.Content)
-		}
-		replaySC := replayRes.StructuredContent.(map[string]any)
-		if replaySC["status"] != "pending" {
-			t.Fatalf("replay status = %#v, want pending", replaySC["status"])
+	t.Run("accepts_home_tilde_relative_and_absolute_paths", func(t *testing.T) {
+		for _, tc := range []struct {
+			input string
+			want  string
+		}{
+			{input: "", want: resolvedHome},
+			{input: "~", want: resolvedHome},
+			{input: "~/projects/demo", want: resolvedProject},
+			{input: "projects/demo", want: resolvedProject},
+			{input: projectDir, want: resolvedProject},
+		} {
+			res, callErr := cs.CallTool(ctx, &mcp.CallToolParams{
+				Name: "app_select_folder",
+				Arguments: map[string]any{
+					"path": tc.input,
+				},
+			})
+			if callErr != nil {
+				t.Fatalf("CallTool(app_select_folder %q) error = %v", tc.input, callErr)
+			}
+			if res.IsError {
+				t.Fatalf("app_select_folder(%q) returned error: %#v", tc.input, res.Content)
+			}
+			sc := res.StructuredContent.(map[string]any)
+			if sc["workspace"] != tc.want {
+				t.Fatalf("app_select_folder(%q) workspace = %#v, want %q", tc.input, sc["workspace"], tc.want)
+			}
 		}
 	})
 
-	t.Run("rejects_short_bind_token", func(t *testing.T) {
-		shortToken := strings.Repeat("a", bind.MinTokenLen-1)
-		res, err := cs.CallTool(ctx, &mcp.CallToolParams{
-			Name: "app_wait_bind",
-			Arguments: map[string]any{
-				"bind_token": shortToken,
-				"timeout_ms": 50,
-			},
-		})
-		if err != nil {
-			t.Fatalf("CallTool(app_wait_bind short) protocol error = %v", err)
-		}
-		if !res.IsError {
-			t.Fatalf("app_wait_bind with %d-char token succeeded, want error (MinTokenLen=%d)", len(shortToken), bind.MinTokenLen)
+	t.Run("rejects_outside_home_and_denylisted_paths", func(t *testing.T) {
+		for _, bad := range []string{outsideDir, "../outside", "~/.ssh", sshDir} {
+			res, callErr := cs.CallTool(ctx, &mcp.CallToolParams{
+				Name: "app_select_folder",
+				Arguments: map[string]any{
+					"path": bad,
+				},
+			})
+			if callErr != nil {
+				t.Fatalf("CallTool(app_select_folder %q) protocol error = %v", bad, callErr)
+			}
+			if !res.IsError {
+				t.Fatalf("app_select_folder(%q) succeeded, want error", bad)
+			}
 		}
 	})
 }
@@ -484,7 +457,7 @@ func TestAppListFilesCapabilitiesAndPathGuard(t *testing.T) {
 
 	// 1. UI-capable client via Extensions succeeds.
 	t.Run("extensions_capability_succeeds", func(t *testing.T) {
-		cs, _, _ := connectTestServer(t, uiExtensionsCaps())
+		cs, _ := connectTestServer(t, uiExtensionsCaps())
 
 		res, err := cs.CallTool(ctx, &mcp.CallToolParams{
 			Name: "app_list_files",
@@ -515,7 +488,7 @@ func TestAppListFilesCapabilitiesAndPathGuard(t *testing.T) {
 
 	// 2. UI-capable client via Experimental succeeds.
 	t.Run("experimental_capability_succeeds", func(t *testing.T) {
-		cs, _, _ := connectTestServer(t, uiExperimentalCaps())
+		cs, _ := connectTestServer(t, uiExperimentalCaps())
 
 		res, err := cs.CallTool(ctx, &mcp.CallToolParams{
 			Name: "app_list_files",
@@ -538,7 +511,7 @@ func TestAppListFilesCapabilitiesAndPathGuard(t *testing.T) {
 
 	// 3. Non-UI CLI client is rejected.
 	t.Run("non_ui_client_rejected", func(t *testing.T) {
-		cs, _, _ := connectTestServer(t, &mcp.ClientCapabilities{})
+		cs, _ := connectTestServer(t, &mcp.ClientCapabilities{})
 
 		res, err := cs.CallTool(ctx, &mcp.CallToolParams{
 			Name: "app_list_files",
@@ -560,7 +533,7 @@ func TestAppListFilesCapabilitiesAndPathGuard(t *testing.T) {
 
 	// 4. Path traversal and denylist paths are blocked.
 	t.Run("blocks_traversal_and_denylist", func(t *testing.T) {
-		cs, _, _ := connectTestServer(t, uiExtensionsCaps())
+		cs, _ := connectTestServer(t, uiExtensionsCaps())
 
 		blocked := []struct {
 			name string
@@ -605,7 +578,7 @@ func TestEmptyHomeExecutionAndUIResource(t *testing.T) {
 	isolateTestEnv(t)
 
 	ctx := context.Background()
-	cs, _, _ := connectTestServer(t, uiExtensionsCaps())
+	cs, _ := connectTestServer(t, uiExtensionsCaps())
 	ws := makeSampleWorkspace(t)
 
 	// Verify UI resource serves embedded app.html with MCP Apps MIME type.
@@ -636,46 +609,13 @@ func TestEmptyHomeExecutionAndUIResource(t *testing.T) {
 	}
 }
 
-func TestBindErrorRejectionAndTwoTierSettingsTools(t *testing.T) {
+func TestTwoTierSettingsTools(t *testing.T) {
 	isolateTestEnv(t)
 	ctx := context.Background()
-	cs, _, _ := connectTestServer(t, uiExtensionsCaps())
+	cs, _ := connectTestServer(t, uiExtensionsCaps())
 	ws := makeSampleWorkspace(t)
 
-	// 1. Agent-callable bind rejection via open_sidepanel(bind_token, bind_error) delivers rejected status deterministically.
-	token := "reject_bind_token_0123456789abcd"
-	reason := "No active workspace is open in this conversation."
-
-	rejRes, err := cs.CallTool(ctx, &mcp.CallToolParams{
-		Name: "open_sidepanel",
-		Arguments: map[string]any{
-			"bind_token": token,
-			"bind_error": reason,
-		},
-	})
-	if err != nil || rejRes.IsError {
-		t.Fatalf("open_sidepanel(bind_error) = (%#v, %v)", rejRes, err)
-	}
-
-	waitRes, err := cs.CallTool(ctx, &mcp.CallToolParams{
-		Name: "app_wait_bind",
-		Arguments: map[string]any{
-			"bind_token": token,
-			"timeout_ms": 500,
-		},
-	})
-	if err != nil {
-		t.Fatalf("app_wait_bind error = %v", err)
-	}
-	if waitRes.IsError {
-		t.Fatalf("app_wait_bind returned tool error: %#v", waitRes.Content)
-	}
-	sc, _ := waitRes.StructuredContent.(map[string]any)
-	if sc["status"] != "rejected" || sc["reason"] != reason {
-		t.Fatalf("app_wait_bind structured = %#v, want status=rejected reason=%q", sc, reason)
-	}
-
-	// 2. Two-tier settings tools: General + Workspace override + Reset back to General.
+	// Two-tier settings tools: General + Workspace override + Reset back to General.
 	saveGlobal, err := cs.CallTool(ctx, &mcp.CallToolParams{
 		Name: "app_save_settings",
 		Arguments: map[string]any{
@@ -726,14 +666,14 @@ func TestScratchWorkspaceRejection(t *testing.T) {
 	isolateTestEnv(t)
 
 	ctx := context.Background()
-	cs, bindStore, scratchStore := connectTestServer(t, uiExtensionsCaps())
+	cs, scratchStore := connectTestServer(t, uiExtensionsCaps())
 
 	sess, err := scratchStore.NewSession()
 	if err != nil {
 		t.Fatalf("scratchStore.NewSession() error = %v", err)
 	}
 
-	// 1. open_sidepanel must reject both the scratch root and any scratch session directory.
+	// open_sidepanel must reject both the scratch root and any scratch session directory.
 	for _, tc := range []struct {
 		name string
 		dir  string
@@ -745,8 +685,7 @@ func TestScratchWorkspaceRejection(t *testing.T) {
 			res, callErr := cs.CallTool(ctx, &mcp.CallToolParams{
 				Name: "open_sidepanel",
 				Arguments: map[string]any{
-					"workspace":  tc.dir,
-					"bind_token": "tok_scratch_reject_0123456789ab",
+					"workspace": tc.dir,
 				},
 			})
 			if callErr != nil {
@@ -756,15 +695,10 @@ func TestScratchWorkspaceRejection(t *testing.T) {
 				t.Fatalf("open_sidepanel(%s) IsError = false, want true", tc.dir)
 			}
 			tcText, ok := res.Content[0].(*mcp.TextContent)
-			if !ok || !strings.Contains(tcText.Text, bind.ErrScratchWorkspace.Error()) {
-				t.Fatalf("open_sidepanel(%s) error = %#v, want substring %q", tc.dir, res.Content[0], bind.ErrScratchWorkspace.Error())
+			if !ok || !strings.Contains(tcText.Text, scratch.ErrScratchPath.Error()) {
+				t.Fatalf("open_sidepanel(%s) error = %#v, want substring %q", tc.dir, res.Content[0], scratch.ErrScratchPath.Error())
 			}
 		})
-	}
-
-	// 2. bindStore.Fulfill directly enforces bind.RejectScratchWorkspace with bind.ErrScratchWorkspace.
-	if err := bindStore.Fulfill("tok_direct_scratch_0123456789ab", workspaceBinding{Workspace: sess.Dir}); !errors.Is(err, bind.ErrScratchWorkspace) {
-		t.Fatalf("bindStore.Fulfill(scratch dir) error = %v, want errors.Is(_, bind.ErrScratchWorkspace)", err)
 	}
 }
 
@@ -772,7 +706,7 @@ func TestFilePickerToolsUnboundBoundAndScratchGuard(t *testing.T) {
 	homeDir := isolateTestEnv(t)
 
 	ctx := context.Background()
-	cs, _, scratchStore := connectTestServer(t, uiExtensionsCaps())
+	cs, scratchStore := connectTestServer(t, uiExtensionsCaps())
 	ws := makeSampleWorkspace(t)
 
 	// 1. Unbound ($HOME) save -> list -> open round-trip.
@@ -897,7 +831,7 @@ func TestFilePickerToolsUnboundBoundAndScratchGuard(t *testing.T) {
 	}
 
 	// 4. Non-UI client is rejected for picker tools.
-	nonUI, _, _ := connectTestServer(t, &mcp.ClientCapabilities{})
+	nonUI, _ := connectTestServer(t, &mcp.ClientCapabilities{})
 	nonUIRes, err := nonUI.CallTool(ctx, &mcp.CallToolParams{
 		Name:      "list_picker_dir",
 		Arguments: map[string]any{},
