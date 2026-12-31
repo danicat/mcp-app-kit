@@ -444,6 +444,7 @@ zoneStripEl.appendChild(contextToolbar.element);
 // Server-backed File Picker Dialog (Open & Save As, zero <a download>, zero mock listings)
 async function listPickerDirectoryFromServer(
   dirPath: string | null,
+  workspaceOverride?: string,
 ): Promise<FilePickerDirectoryListing> {
   if (!inHostIframe) {
     throw new Error(
@@ -453,7 +454,7 @@ async function listPickerDirectoryFromServer(
   const res = await app.callServerTool({
     name: "list_picker_dir",
     arguments: {
-      workspace: state.workspace,
+      workspace: workspaceOverride ?? state.workspace,
       dir: dirPath ?? "",
       include_hidden: state.includeHidden,
     },
@@ -477,7 +478,7 @@ async function listPickerDirectoryFromServer(
   return {
     currentDir: sc.current_dir,
     parentDir: sc.parent_dir || null,
-    rootLabel: sc.root_label,
+    rootLabel: sc.root_label || (workspaceOverride === "" ? "Home ($HOME)" : undefined),
     entries,
   };
 }
@@ -689,7 +690,7 @@ async function selectFolderOnServer(folderPath: string): Promise<FolderState> {
       worktree: { kind: "none" },
       files: [],
     };
-    applyFolderPayload(simulated);
+    applyFolderPayload(simulated, { syncSwitcher: false });
     return {
       path: folderPath,
       homeDir: state.homeDir || undefined,
@@ -709,7 +710,7 @@ async function selectFolderOnServer(folderPath: string): Promise<FolderState> {
   if (!sc.workspace) {
     throw new Error("Server returned an empty folder path.");
   }
-  applyFolderPayload(sc);
+  applyFolderPayload(sc, { syncSwitcher: false });
   return {
     path: sc.workspace,
     homeDir: sc.home_dir || state.homeDir || undefined,
@@ -730,35 +731,7 @@ const folderBrowserDialog = createFilePickerDialog({
   title: "Choose Folder",
   workspaceBound: false,
   mountParent: document.body,
-  listDirectory: async (dirPath) => {
-    if (!inHostIframe) {
-      throw new Error("Open in an MCP host to browse local folders under $HOME.");
-    }
-    const res = await app.callServerTool({
-      name: "list_picker_dir",
-      arguments: {
-        workspace: "",
-        dir: dirPath ?? "",
-        include_hidden: state.includeHidden,
-      },
-    });
-    if (res.isError) {
-      throw new Error(extractToolText(res.content) || "Failed to list directory.");
-    }
-    const sc = (res.structuredContent ?? {}) as PickerListPayload;
-    return {
-      currentDir: sc.current_dir || dirPath || "",
-      parentDir: sc.parent_dir || null,
-      rootLabel: sc.root_label || "Home ($HOME)",
-      entries: (sc.entries ?? []).map((entry): FilePickerEntry => ({
-        name: entry.name,
-        path: entry.path,
-        kind: entry.kind,
-        size: entry.size,
-        modifiedAt: entry.modified_at,
-      })),
-    };
-  },
+  listDirectory: (dirPath) => listPickerDirectoryFromServer(dirPath, ""),
   onConfirm: async (targetPath) => {
     const selected = await selectFolderOnServer(targetPath);
     const resolve = pendingFolderBrowseResolve;
@@ -771,9 +744,6 @@ const folderBrowserDialog = createFilePickerDialog({
     resolve?.(null);
   },
 });
-if (folderBrowserDialog.element.parentNode !== document.body) {
-  document.body.appendChild(folderBrowserDialog.element);
-}
 
 // Zone 1 Shared Folder Switcher (Browse... + direct path + Recent folders)
 const folderSwitcher: FolderSwitcherHandle = createFolderSwitcher({
@@ -1333,7 +1303,10 @@ function render(): void {
   settingsDisconnectBtnEl.hidden = false;
 }
 
-function applyFolderPayload(payload: WorkspacePayload): void {
+function applyFolderPayload(
+  payload: WorkspacePayload,
+  opts?: { syncSwitcher?: boolean },
+): void {
   if (payload.home_dir) {
     state.homeDir = payload.home_dir;
   }
@@ -1348,15 +1321,17 @@ function applyFolderPayload(payload: WorkspacePayload): void {
   state.boundViewMode = "files";
 
   const repoName = state.worktree.repo_name || basenameOfPath(state.workspace);
-  folderSwitcher.setFolder({
-    path: state.workspace,
-    homeDir: state.homeDir || undefined,
-    worktree: {
-      kind: state.worktree.kind,
-      repoName: state.worktree.repo_name,
-      branch: state.worktree.branch,
-    },
-  });
+  if (opts?.syncSwitcher !== false) {
+    folderSwitcher.setFolder({
+      path: state.workspace,
+      homeDir: state.homeDir || undefined,
+      worktree: {
+        kind: state.worktree.kind,
+        repoName: state.worktree.repo_name,
+        branch: state.worktree.branch,
+      },
+    });
+  }
   filePicker.setWorkspaceBound(true, repoName);
   settingsDialog.setWorkspaceBound(true, repoName);
   state.prefs = resolveEffectiveSettings(

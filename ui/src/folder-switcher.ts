@@ -601,7 +601,13 @@ export function createFolderSwitcher(
       removeBtn.textContent = "×";
       removeBtn.addEventListener("click", (ev) => {
         ev.stopPropagation?.();
-        recentFolders = removeRecentFolder(folderPath, storageKey, storage);
+        const normTarget = normalizeFolderPath(folderPath);
+        recentFolders = saveRecentFolders(
+          recentFolders.filter((p) => p !== normTarget),
+          storageKey,
+          storage,
+          maxRecent,
+        );
         renderRecentList();
       });
 
@@ -626,7 +632,12 @@ export function createFolderSwitcher(
         homeDir: next.homeDir ?? (homeDir || undefined),
       };
       if (recordRecent) {
-        recentFolders = addRecentFolder(norm, storageKey, storage, maxRecent);
+        recentFolders = saveRecentFolders(
+          [norm, ...recentFolders],
+          storageKey,
+          storage,
+          maxRecent,
+        );
       }
     } else {
       currentFolder = null;
@@ -635,12 +646,38 @@ export function createFolderSwitcher(
     renderRecentList();
   };
 
+  const clampMenuToViewport = (): void => {
+    if (!menu.style || typeof menu.getBoundingClientRect !== "function") {
+      return;
+    }
+    menu.style.transform = "";
+    const viewportWidth =
+      doc.defaultView?.innerWidth || doc.documentElement?.clientWidth || 0;
+    if (!viewportWidth) {
+      return;
+    }
+    const margin = 12;
+    const rect = menu.getBoundingClientRect();
+    let dx = 0;
+    if (rect.right > viewportWidth - margin) {
+      dx = viewportWidth - margin - rect.right;
+    } else if (rect.left < margin) {
+      dx = margin - rect.left;
+    }
+    if (dx !== 0) {
+      menu.style.transform = `translateX(${Math.round(dx)}px)`;
+    }
+  };
+
   const close = (): void => {
     if (!openState) {
       return;
     }
     openState = false;
     menu.hidden = true;
+    if (menu.style) {
+      menu.style.transform = "";
+    }
     triggerBtn.setAttribute("aria-expanded", "false");
     setError(null);
   };
@@ -663,6 +700,7 @@ export function createFolderSwitcher(
       ? shortenHomePath(currentFolder.path, effectiveHome)
       : "";
     renderRecentList();
+    clampMenuToViewport();
     pathInput.focus?.();
   };
 

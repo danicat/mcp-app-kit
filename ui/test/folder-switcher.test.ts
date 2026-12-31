@@ -378,10 +378,79 @@ describe("createFolderSwitcher UI control", () => {
     switcher.destroy();
   });
 
+  it("preserves in-memory recent folders when storage is null (sandboxed webview)", async () => {
+    const doc = createMockDocument();
+
+    const switcher = createFolderSwitcher({
+      document: doc,
+      storage: null,
+      homeDir: "/Users/dev",
+      initialFolder: { path: "/Users/dev/projects/alpha", homeDir: "/Users/dev" },
+      initialRecentFolders: ["/Users/dev/projects/legacy"],
+      onSelectFolder: async (folderPath) => ({
+        path: folderPath.replace(/^~/, "/Users/dev"),
+        homeDir: "/Users/dev",
+      }),
+      onBrowse: async () => ({
+        path: "/Users/dev/projects/gamma",
+        homeDir: "/Users/dev",
+      }),
+    });
+
+    const trigger = switcher.triggerButton as unknown as MockElement;
+    const menu = switcher.menuElement as unknown as MockElement;
+
+    assert.deepEqual(switcher.getRecentFolders(), [
+      "/Users/dev/projects/alpha",
+      "/Users/dev/projects/legacy",
+    ]);
+
+    // Selecting via direct path prepends without wiping existing entries
+    trigger.click();
+    const form = menu.findByClass("kit-folder-path-form")!;
+    const input = menu.findByClass("kit-folder-path-input")!;
+    input.value = "~/projects/beta";
+    form.dispatch("submit");
+    await new Promise((r) => setTimeout(r, 0));
+    assert.deepEqual(switcher.getRecentFolders(), [
+      "/Users/dev/projects/beta",
+      "/Users/dev/projects/alpha",
+      "/Users/dev/projects/legacy",
+    ]);
+
+    // Selecting via Browse... prepends without wiping existing entries
+    trigger.click();
+    menu.findByClass("kit-folder-browse-btn")!.click();
+    await new Promise((r) => setTimeout(r, 0));
+    assert.deepEqual(switcher.getRecentFolders(), [
+      "/Users/dev/projects/gamma",
+      "/Users/dev/projects/beta",
+      "/Users/dev/projects/alpha",
+      "/Users/dev/projects/legacy",
+    ]);
+
+    // Removing one recent folder keeps all other in-memory entries intact
+    trigger.click();
+    const removeButtons = menu.findAllByClass("kit-folder-recent-remove");
+    assert.equal(removeButtons.length, 4);
+    removeButtons[1]!.click();
+    assert.deepEqual(switcher.getRecentFolders(), [
+      "/Users/dev/projects/gamma",
+      "/Users/dev/projects/alpha",
+      "/Users/dev/projects/legacy",
+    ]);
+
+    switcher.destroy();
+  });
+
   it("embeds accessible token-based Folder Switcher CSS and retires bind/connect CSS", () => {
     assert.match(KIT_PRIMITIVES_CSS, /\.kit-folder-switcher\b/);
     assert.match(KIT_PRIMITIVES_CSS, /\.kit-folder-pill\b/);
     assert.match(KIT_PRIMITIVES_CSS, /\.kit-folder-menu\b/);
+    assert.match(
+      KIT_PRIMITIVES_CSS,
+      /\.kit-folder-menu\s*\{[^}]*right:\s*0;[^}]*left:\s*auto;/s,
+    );
     assert.match(KIT_PRIMITIVES_CSS, /\.kit-folder-recent-item\b/);
     assert.match(KIT_PRIMITIVES_CSS, /var\(--ui-surface-highest\)/);
     assert.match(KIT_PRIMITIVES_CSS, /var\(--ui-text\)/);
